@@ -44,7 +44,7 @@ public sealed partial class ActivationViewModel : ObservableObject
     {
         IsBusy = true;
         ActivateCommand.NotifyCanExecuteChanged();
-        StatusMessage = "Verifying license with BusinessOS…";
+        StatusMessage = "Verifying license with Darmaltoon…";
 
         try
         {
