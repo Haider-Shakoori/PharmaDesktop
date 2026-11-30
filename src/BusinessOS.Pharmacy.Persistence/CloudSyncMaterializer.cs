@@ -57,6 +57,9 @@ internal static class CloudSyncMaterializer
                 case "purchase_invoices":
                     await ApplyPurchaseInvoiceAsync(context, data, cancellationToken);
                     break;
+                case "supplier_payments":
+                    await ApplySupplierPaymentAsync(context, data, cancellationToken);
+                    break;
             }
         }
 
@@ -184,6 +187,32 @@ internal static class CloudSyncMaterializer
         entity.Email = ReadString(data, "email");
         entity.CreditLimit = ReadDecimal(data, "credit_limit");
         entity.IsActive = ReadBool(data, "is_active", true);
+        entity.Notes = ReadString(data, "notes");
+        entity.UpdatedAt = ReadDate(data, "server_updated_at") ?? DateTimeOffset.UtcNow;
+        context.Update(entity);
+    }
+
+    private static async Task ApplySupplierPaymentAsync(PharmacyDbContext context, JsonElement data, CancellationToken cancellationToken)
+    {
+        var id = Required(data, "id");
+        var invoiceId = Required(data, "purchase_invoice_id");
+        var supplierId = Required(data, "supplier_id");
+        if (!await context.Set<PurchaseInvoiceEntity>().AnyAsync(x => x.Id == invoiceId, cancellationToken) ||
+            !await context.Set<SupplierEntity>().AnyAsync(x => x.Id == supplierId, cancellationToken))
+            return;
+
+        var entity = await context.Set<SupplierPaymentEntity>().SingleOrDefaultAsync(x => x.Id == id, cancellationToken)
+            ?? new SupplierPaymentEntity { Id = id, PurchaseInvoiceId = invoiceId, SupplierId = supplierId, CreatedAt = ReadDate(data, "server_created_at") ?? DateTimeOffset.UtcNow };
+        entity.PurchaseInvoiceId = invoiceId;
+        entity.SupplierId = supplierId;
+        entity.PaymentNumber = ReadString(data, "payment_number") ?? entity.PaymentNumber;
+        entity.Amount = ReadDecimal(data, "amount");
+        entity.Currency = ReadString(data, "currency") ?? entity.Currency;
+        entity.Method = ReadString(data, "method") ?? entity.Method;
+        entity.Reference = ReadString(data, "reference");
+        entity.PaidAt = ReadDate(data, "paid_at") ?? entity.PaidAt;
+        entity.IdempotencyKey = ReadString(data, "idempotency_key");
+        entity.CreatedBy = ReadString(data, "created_by") ?? entity.CreatedBy;
         entity.Notes = ReadString(data, "notes");
         entity.UpdatedAt = ReadDate(data, "server_updated_at") ?? DateTimeOffset.UtcNow;
         context.Update(entity);
