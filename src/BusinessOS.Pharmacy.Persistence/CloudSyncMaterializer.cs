@@ -445,11 +445,21 @@ internal static class CloudSyncMaterializer
         if (!await context.Set<SupplierEntity>().AnyAsync(x => x.Id == supplierId, cancellationToken))
             return;
 
+        var purchaseOrderId = ReadString(data, "purchase_order_id");
+        if (!string.IsNullOrWhiteSpace(purchaseOrderId) &&
+            !await context.Set<PurchaseOrderEntity>().AnyAsync(x => x.Id == purchaseOrderId, cancellationToken))
+            purchaseOrderId = null;
+
+        var goodsReceiptId = ReadString(data, "goods_receipt_id");
+        if (!string.IsNullOrWhiteSpace(goodsReceiptId) &&
+            !await context.Set<GoodsReceiptEntity>().AnyAsync(x => x.Id == goodsReceiptId, cancellationToken))
+            goodsReceiptId = null;
+
         var entity = await context.Set<PurchaseInvoiceEntity>().SingleOrDefaultAsync(x => x.Id == id, cancellationToken)
             ?? new PurchaseInvoiceEntity { Id = id, CreatedAt = ReadDate(data, "server_created_at") ?? DateTimeOffset.UtcNow };
         entity.SupplierId = supplierId;
-        entity.PurchaseOrderId = ReadString(data, "purchase_order_id");
-        entity.GoodsReceiptId = ReadString(data, "goods_receipt_id");
+        entity.PurchaseOrderId = purchaseOrderId;
+        entity.GoodsReceiptId = goodsReceiptId;
         entity.InvoiceNumber = ReadString(data, "invoice_number") ?? entity.InvoiceNumber;
         entity.SupplierInvoiceNumber = ReadString(data, "supplier_invoice_number");
         entity.InvoiceDate = ReadDateOnly(data, "invoice_date") ?? DateOnly.FromDateTime(DateTime.UtcNow);
