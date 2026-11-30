@@ -543,20 +543,17 @@ public sealed partial class DashboardViewModel : ObservableObject
     {
         LicenseFeatures.Clear();
 
-        if (mode == DeploymentMode.Client)
+        if (activation is null)
         {
-            PlanLabel = Translate("Main Server", "سرور اصلی", "اصلي سرور");
-            LicenseValidityText = Translate(
-                "License is managed by the Main Pharmacy Server",
-                "مجوز توسط سرور اصلی دواخانه مدیریت می‌شود",
-                "جواز د اصلي درملتون سرور لخوا اداره کېږي");
-            LicenseDaysRemainingText = string.Empty;
-            LicenseProgressValue = 100;
-        }
-        else if (activation is null)
-        {
-            PlanLabel = Translate("License", "مجوز", "جواز");
-            LicenseValidityText = Translate("Activation required", "فعال‌سازی لازم است", "فعالول اړین دي");
+            PlanLabel = mode == DeploymentMode.Client
+                ? Translate("Main Server", "سرور اصلی", "اصلي سرور")
+                : Translate("License", "مجوز", "جواز");
+            LicenseValidityText = mode == DeploymentMode.Client
+                ? Translate(
+                    "License is managed by the Darmaltoon Main Server",
+                    "مجوز توسط سرور اصلی درملتون مدیریت می‌شود",
+                    "جواز د درملتون اصلي سرور لخوا اداره کېږي")
+                : Translate("Activation required", "فعال‌سازی لازم است", "فعالول اړین دي");
             LicenseDaysRemainingText = string.Empty;
             LicenseProgressValue = 0;
         }
