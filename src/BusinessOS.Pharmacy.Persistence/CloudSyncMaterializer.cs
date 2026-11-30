@@ -21,6 +21,16 @@ internal static class CloudSyncMaterializer
             if (data.ValueKind != JsonValueKind.Object)
                 continue;
 
+            var localId = ReadString(data, "local_id") ?? record.ServerId;
+            var hasPendingLocalChange = await context.Set<CloudSyncOutboxEntity>()
+                .AsNoTracking()
+                .AnyAsync(
+                    x => x.Status == "pending" &&
+                         x.PayloadJson.Contains($"\"local_id\":\"{localId}\""),
+                    cancellationToken);
+            if (hasPendingLocalChange)
+                continue;
+
             switch (stream)
             {
                 case "branches":
