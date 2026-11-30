@@ -336,6 +336,12 @@ public sealed class CloudSyncStore(
             await InventoryWriteTransaction.BeginAsync(context, cancellationToken);
 
         var now = DateTimeOffset.UtcNow;
+        await CloudSyncMaterializer.ApplyAsync(
+            context,
+            stream,
+            records,
+            cancellationToken);
+
         foreach (var record in records)
         {
             var serverId = Required(record.ServerId, nameof(record.ServerId));
