@@ -13,7 +13,7 @@ public sealed partial class SyncConflictItemViewModel : ObservableObject
         IdempotencyKey = item.IdempotencyKey;
         EventType = item.EventType;
         ErrorCode = item.ErrorCode ?? "rejected";
-        ErrorMessage = item.ErrorMessage ?? "BusinessOS cloud rejected this synchronization event.";
+        ErrorMessage = item.ErrorMessage ?? "Darmaltoon cloud sync rejected this synchronization event.";
         Reference = BuildReference(item);
         RaisedText = item.CreatedAt.ToLocalTime().ToString("g", CultureInfo.CurrentCulture);
         CanRetry = item.CanRetry;

@@ -11,6 +11,7 @@ using BusinessOS.Pharmacy.Infrastructure;
 using BusinessOS.Pharmacy.Infrastructure.Storage;
 using BusinessOS.Pharmacy.Persistence;
 using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
@@ -18,6 +19,59 @@ namespace BusinessOS.Pharmacy.IntegrationTests.Persistence;
 
 public sealed class PosSalesTests
 {
+    [Fact]
+    public async Task Cloud_sync_remote_page_is_idempotent_and_does_not_advance_cursor_on_failure()
+    {
+        var root = CreateTemporaryRoot();
+        try
+        {
+            await using var provider = BuildProvider(root);
+            await InitializeAsync(provider);
+            var store = provider.GetRequiredService<ICloudSyncStore>();
+
+            var duplicate = new CloudSyncRemoteRecord(
+                "remote-branch-1",
+                """{"id":"remote-branch-1","code":"MAIN","name":"Main","is_default":true,"is_active":true}""",
+                DateTimeOffset.UtcNow);
+
+            await store.SaveRemotePageAsync(
+                "tenant-pos",
+                "branches",
+                "cursor-1",
+                [duplicate, duplicate]);
+            await store.SaveRemotePageAsync(
+                "tenant-pos",
+                "branches",
+                "cursor-1",
+                [duplicate]);
+
+            Assert.Equal("cursor-1", await store.GetCursorAsync("tenant-pos", "branches"));
+
+            await Assert.ThrowsAsync<JsonException>(() => store.SaveRemotePageAsync(
+                "tenant-pos",
+                "branches",
+                "cursor-bad",
+                [new CloudSyncRemoteRecord(
+                    "remote-invalid",
+                    """{"code":"missing-id"}""",
+                    DateTimeOffset.UtcNow)]));
+
+            Assert.Equal("cursor-1", await store.GetCursorAsync("tenant-pos", "branches"));
+
+            var factory = provider.GetRequiredService<IDbContextFactory<PharmacyDbContext>>();
+            await using var context = await factory.CreateDbContextAsync();
+            var count = await context.Database.SqlQueryRaw<long>(
+                "SELECT COUNT(*) AS Value FROM cloud_sync_remote_records WHERE tenant_id = 'tenant-pos' AND stream = 'branches' AND server_id = 'remote-branch-1'")
+                .SingleAsync();
+            Assert.Equal(1, count);
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            DeleteTemporaryRoot(root);
+        }
+    }
+
     [Fact]
     public async Task Product_search_returns_only_sellable_stock_in_fefo_order()
     {

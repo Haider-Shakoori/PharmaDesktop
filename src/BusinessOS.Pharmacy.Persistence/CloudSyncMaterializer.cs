@@ -92,7 +92,7 @@ internal static class CloudSyncMaterializer
         entity.IsDefault = ReadBool(data, "is_default");
         entity.IsActive = ReadBool(data, "is_active", true);
         entity.UpdatedAt = ReadDate(data, "server_updated_at") ?? DateTimeOffset.UtcNow;
-        context.Update(entity);
+        Upsert(context, entity);
     }
 
     private static async Task ApplyLocationAsync(PharmacyDbContext context, JsonElement data, CancellationToken cancellationToken)
@@ -110,7 +110,7 @@ internal static class CloudSyncMaterializer
         entity.IsDefault = ReadBool(data, "is_default");
         entity.IsActive = ReadBool(data, "is_active", true);
         entity.UpdatedAt = ReadDate(data, "server_updated_at") ?? DateTimeOffset.UtcNow;
-        context.Update(entity);
+        Upsert(context, entity);
     }
 
     private static async Task ApplyMedicineAsync(PharmacyDbContext context, JsonElement data, CancellationToken cancellationToken)
@@ -136,7 +136,7 @@ internal static class CloudSyncMaterializer
         entity.IsActive = ReadBool(data, "is_active", true);
         entity.Notes = ReadString(data, "notes");
         entity.UpdatedAt = ReadDate(data, "server_updated_at") ?? DateTimeOffset.UtcNow;
-        context.Update(entity);
+        Upsert(context, entity);
     }
 
     private static async Task ApplyBatchAsync(PharmacyDbContext context, JsonElement data, CancellationToken cancellationToken)
@@ -168,7 +168,7 @@ internal static class CloudSyncMaterializer
         entity.Status = ReadString(data, "status") ?? entity.Status;
         entity.LastMovementAt = ReadDate(data, "last_movement_at");
         entity.UpdatedAt = ReadDate(data, "server_updated_at") ?? DateTimeOffset.UtcNow;
-        context.Update(entity);
+        Upsert(context, entity);
     }
 
     private static async Task ApplySupplierAsync(PharmacyDbContext context, JsonElement data, CancellationToken cancellationToken)
@@ -189,7 +189,7 @@ internal static class CloudSyncMaterializer
         entity.IsActive = ReadBool(data, "is_active", true);
         entity.Notes = ReadString(data, "notes");
         entity.UpdatedAt = ReadDate(data, "server_updated_at") ?? DateTimeOffset.UtcNow;
-        context.Update(entity);
+        Upsert(context, entity);
     }
 
     private static async Task ApplyCustomerAsync(PharmacyDbContext context, JsonElement data, CancellationToken cancellationToken)
@@ -204,7 +204,7 @@ internal static class CloudSyncMaterializer
         entity.IsActive = ReadBool(data, "is_active", true);
         entity.Notes = ReadString(data, "notes");
         entity.UpdatedAt = ReadDate(data, "server_updated_at") ?? DateTimeOffset.UtcNow;
-        context.Update(entity);
+        Upsert(context, entity);
     }
 
     private static async Task ApplyPurchaseOrderAsync(PharmacyDbContext context, JsonElement data, CancellationToken cancellationToken)
@@ -251,10 +251,10 @@ internal static class CloudSyncMaterializer
                 local.LineTotal = ReadDecimal(line, "line_total");
                 local.CreatedAt = ReadDate(line, "server_created_at") ?? entity.CreatedAt;
                 local.UpdatedAt = ReadDate(line, "server_updated_at") ?? entity.UpdatedAt;
-                context.Update(local);
+                Upsert(context, local);
             }
         }
-        context.Update(entity);
+        Upsert(context, entity);
     }
 
     private static async Task ApplyExpenseAsync(PharmacyDbContext context, JsonElement data, CancellationToken cancellationToken)
@@ -284,7 +284,7 @@ internal static class CloudSyncMaterializer
         entity.PostedAt = ReadDate(data, "posted_at") ?? entity.PostedAt;
         entity.ReversedAt = ReadDate(data, "reversed_at");
         entity.UpdatedAt = ReadDate(data, "server_updated_at") ?? DateTimeOffset.UtcNow;
-        context.Update(entity);
+        Upsert(context, entity);
     }
 
     private static async Task ApplyCashierShiftAsync(PharmacyDbContext context, JsonElement data, CancellationToken cancellationToken)
@@ -308,7 +308,7 @@ internal static class CloudSyncMaterializer
         entity.ClosedAt = ReadDate(data, "closed_at");
         entity.ClosingNotes = ReadString(data, "closing_notes");
         entity.UpdatedAt = ReadDate(data, "server_updated_at") ?? DateTimeOffset.UtcNow;
-        context.Update(entity);
+        Upsert(context, entity);
     }
 
     private static async Task ApplyDailyClosingAsync(PharmacyDbContext context, JsonElement data, CancellationToken cancellationToken)
@@ -360,11 +360,11 @@ internal static class CloudSyncMaterializer
                 local.OccurredAt = ReadDate(item, "occurred_at") ?? entity.UpdatedAt;
                 local.CreatedAt = entity.CreatedAt;
                 local.UpdatedAt = entity.UpdatedAt;
-                context.Update(local);
+                Upsert(context, local);
             }
         }
 
-        context.Update(entity);
+        Upsert(context, entity);
     }
 
     private static async Task ApplyInventoryAdjustmentAsync(PharmacyDbContext context, JsonElement data, CancellationToken cancellationToken)
@@ -400,11 +400,11 @@ internal static class CloudSyncMaterializer
                 local.Reason = ReadString(line, "reason");
                 local.CreatedAt = ReadDate(line, "created_at") ?? entity.CreatedAt;
                 local.UpdatedAt = ReadDate(line, "updated_at") ?? entity.UpdatedAt;
-                context.Update(local);
+                Upsert(context, local);
             }
         }
 
-        context.Update(entity);
+        Upsert(context, entity);
     }
 
     private static async Task ApplySupplierPaymentAsync(PharmacyDbContext context, JsonElement data, CancellationToken cancellationToken)
@@ -430,7 +430,7 @@ internal static class CloudSyncMaterializer
         entity.CreatedBy = ReadString(data, "created_by") ?? entity.CreatedBy;
         entity.Notes = ReadString(data, "notes");
         entity.UpdatedAt = ReadDate(data, "server_updated_at") ?? DateTimeOffset.UtcNow;
-        context.Update(entity);
+        Upsert(context, entity);
     }
 
     private static async Task ApplyPurchaseInvoiceAsync(PharmacyDbContext context, JsonElement data, CancellationToken cancellationToken)
@@ -460,7 +460,7 @@ internal static class CloudSyncMaterializer
         entity.CreatedBy = ReadString(data, "created_by") ?? entity.CreatedBy;
         entity.Notes = ReadString(data, "notes");
         entity.UpdatedAt = ReadDate(data, "server_updated_at") ?? DateTimeOffset.UtcNow;
-        context.Update(entity);
+        Upsert(context, entity);
     }
 
     private static async Task ApplySaleAsync(PharmacyDbContext context, JsonElement data, CancellationToken cancellationToken)
@@ -517,7 +517,7 @@ internal static class CloudSyncMaterializer
                 local.PrescriptionRequired = ReadBool(line, "prescription_required");
                 local.CreatedAt = ReadDate(line, "created_at") ?? entity.CreatedAt;
                 local.UpdatedAt = ReadDate(line, "updated_at") ?? entity.UpdatedAt;
-                context.Update(local);
+                Upsert(context, local);
             }
         }
 
@@ -537,15 +537,24 @@ internal static class CloudSyncMaterializer
                 local.CreatedBy = ReadString(payment, "created_by") ?? local.CreatedBy;
                 local.CreatedAt = ReadDate(payment, "created_at") ?? entity.CreatedAt;
                 local.UpdatedAt = ReadDate(payment, "updated_at") ?? entity.UpdatedAt;
-                context.Update(local);
+                Upsert(context, local);
             }
         }
 
-        context.Update(entity);
+        Upsert(context, entity);
     }
 
     private static string Required(JsonElement data, string name) =>
         ReadString(data, name) ?? throw new JsonException($"Missing synchronized field '{name}'.");
+
+    private static void Upsert<TEntity>(PharmacyDbContext context, TEntity entity)
+        where TEntity : class
+    {
+        if (context.Entry(entity).State == EntityState.Detached)
+            context.Add(entity);
+        else
+            context.Update(entity);
+    }
 
     private static string? ReadString(JsonElement data, string name) =>
         data.TryGetProperty(name, out var value) && value.ValueKind != JsonValueKind.Null
