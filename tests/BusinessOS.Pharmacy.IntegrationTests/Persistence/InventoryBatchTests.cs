@@ -235,10 +235,10 @@ public sealed class InventoryBatchTests
             var location = (await inventory.GetReferenceDataAsync()).Locations.Single();
             var medicineId = await CreateMedicineAsync(catalog, "INV-FEFO", "FEFO Medicine");
 
-            var expired = await OpenAsync(inventory, medicineId, location.Id, "EXPIRED", new DateOnly(2026, 9, 29), 5m);
-            var quarantined = await OpenAsync(inventory, medicineId, location.Id, "QUAR", new DateOnly(2026, 10, 10), 5m);
-            var early = await OpenAsync(inventory, medicineId, location.Id, "EARLY", new DateOnly(2026, 10, 20), 5m);
-            var late = await OpenAsync(inventory, medicineId, location.Id, "LATE", new DateOnly(2026, 12, 1), 5m);
+            var expired = await OpenAsync(inventory, medicineId, location.Id, "EXPIRED", new DateOnly(2020, 9, 29), 5m);
+            var quarantined = await OpenAsync(inventory, medicineId, location.Id, "QUAR", new DateOnly(2030, 10, 10), 5m);
+            var early = await OpenAsync(inventory, medicineId, location.Id, "EARLY", new DateOnly(2030, 10, 20), 5m);
+            var late = await OpenAsync(inventory, medicineId, location.Id, "LATE", new DateOnly(2030, 12, 1), 5m);
 
             await inventory.ChangeBatchStatusAsync(
                 new ChangeBatchStatusRequest(
