@@ -136,6 +136,7 @@ public sealed partial class DashboardViewModel : ObservableObject
     public IRelayCommand<string> NavigateCommand { get; }
 
     public event Action<string>? NavigationRequested;
+    public event Action? SyncCompleted;
 
     public ObservableCollection<DashboardStatViewModel> Stats { get; } = new();
     public ObservableCollection<DashboardQuickActionViewModel> QuickActions { get; } = new();
@@ -516,6 +517,8 @@ public sealed partial class DashboardViewModel : ObservableObject
             var result = await _cloudSync.SyncOnceAsync();
             SyncStatusText = result.Message;
             StatusText = result.Message;
+            if (result.State == BusinessOS.Pharmacy.Application.Abstractions.Sync.CloudSyncRunState.Synced)
+                SyncCompleted?.Invoke();
 
             var kind = result.State switch
             {

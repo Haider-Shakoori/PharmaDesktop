@@ -136,6 +136,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         PasswordChange.SetLanguage(SelectedLanguage);
         BarcodePrint.SetLanguage(SelectedLanguage);
         Dashboard.NavigationRequested += OnDashboardNavigationRequested;
+        Dashboard.SyncCompleted += OnSyncCompleted;
 
         if (_connectionMonitor is not null)
         {
@@ -150,6 +151,12 @@ public sealed partial class MainWindowViewModel : ObservableObject
         ToggleSidebarCommand = new RelayCommand(ToggleSidebar);
         ToggleFullScreenCommand = new RelayCommand(ToggleFullScreen);
         RefreshNavigation();
+    }
+
+    private void OnSyncCompleted()
+    {
+        if (IsPosMode)
+            _ = Pos.LoadAsync();
     }
 
     public event EventHandler? LogoutRequested;
