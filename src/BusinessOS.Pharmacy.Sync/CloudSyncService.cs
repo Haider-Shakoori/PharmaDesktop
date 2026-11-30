@@ -10,7 +10,7 @@ namespace BusinessOS.Pharmacy.Sync;
 public sealed class CloudSyncService : ICloudSyncService
 {
     private static readonly string[] PullStreams =
-        ["medicines", "customers", "inventory"];
+        ["branches", "stock_locations", "medicines", "inventory", "purchase_orders", "suppliers", "customers", "permissions", "roles", "users"];
 
     private readonly ICloudSyncStore _store;
     private readonly ICloudSyncTransport _transport;
@@ -72,7 +72,7 @@ public sealed class CloudSyncService : ICloudSyncService
         {
             return new(
                 CloudSyncRunState.DisabledForClientTerminal,
-                "Client Terminals synchronize through the Main Pharmacy Server, not directly with BusinessOS cloud.",
+                "Client Terminals synchronize through the Main Pharmacy Server, not directly with Darmaltoon cloud.",
                 AttemptedAt: now);
         }
 
@@ -234,7 +234,7 @@ public sealed class CloudSyncService : ICloudSyncService
                         entitlement.TenantId,
                         item.IdempotencyKey,
                         "missing_ack",
-                        "BusinessOS cloud did not acknowledge this synchronization event.",
+                        "Darmaltoon cloud did not acknowledge this synchronization event.",
                         retryable: true,
                         nextAttemptAt: now + RetryDelay(item.AttemptCount + 1),
                         cancellationToken);
@@ -264,7 +264,7 @@ public sealed class CloudSyncService : ICloudSyncService
                     item.IdempotencyKey,
                     acknowledgement.Code ?? "rejected",
                     acknowledgement.Message ??
-                    "BusinessOS cloud rejected this synchronization event.",
+                    "Darmaltoon cloud rejected this synchronization event.",
                     acknowledgement.Retryable,
                     acknowledgement.Retryable
                         ? now + RetryDelay(item.AttemptCount + 1)
@@ -348,7 +348,7 @@ public sealed class CloudSyncService : ICloudSyncService
                 : CloudSyncRunState.Synced,
             totalConflicts > 0
                 ? $"{totalConflicts} cloud synchronization conflict(s) require review; local pharmacy data was not changed."
-                : "BusinessOS cloud synchronization completed.",
+                : "Darmaltoon cloud synchronization completed.",
             AttemptedAt: now,
             SucceededAt: _clock.UtcNow,
             Pushed: pushed,
