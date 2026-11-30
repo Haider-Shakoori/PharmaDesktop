@@ -54,7 +54,7 @@
                               VerticalAlignment="Center" />
                     </Border>
                     <StackPanel Margin="14,0,0,0" VerticalAlignment="Center">
-                        <TextBlock Text="BusinessOS Pharmacy" FontSize="21" FontWeight="Bold" Foreground="{DynamicResource TextPrimaryBrush}" />
+                        <TextBlock Text="Darmaltoon" FontSize="21" FontWeight="Bold" Foreground="{DynamicResource TextPrimaryBrush}" />
                         <TextBlock Text="Darmaltoon · darmaltoon.com"
                                    Style="{StaticResource MutedText}"
                                    Margin="0,2,0,0" />
