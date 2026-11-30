@@ -21,7 +21,7 @@
 #endif
 
 #define MyAppName "Darmaltoon"
-#define MyPublisher "BusinessOS.af"
+#define MyPublisher "Darmaltoon"
 #define MyAppExeName "Darmaltoon.exe"
 #define MyServiceName "BusinessOS Pharmacy Local Server"
 #define MyServiceExe "{app}\Server\BusinessOS.Pharmacy.LocalServer.exe"
@@ -32,10 +32,10 @@ AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppVerName={#MyAppName} {#MyAppVersion} - {#ModeLabel}
 AppPublisher={#MyPublisher}
-AppPublisherURL=https://businessos.af
-AppSupportURL=https://businessos.af
-DefaultDirName={autopf64}\BusinessOS\Darmaltoon
-DefaultGroupName=BusinessOS
+AppPublisherURL=https://darmaltoon.com
+AppSupportURL=https://darmaltoon.com
+DefaultDirName={autopf64}\Darmaltoon
+DefaultGroupName=Darmaltoon
 DisableProgramGroupPage=yes
 PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
@@ -49,6 +49,7 @@ SetupLogging=yes
 UninstallDisplayName=Darmaltoon - {#ModeLabel}
 UninstallDisplayIcon={app}\{#MyAppExeName}
 CloseApplications=yes
+CloseApplicationsFilter=Darmaltoon.exe
 RestartApplications=no
 UsePreviousAppDir=yes
 ChangesAssociations=no
@@ -67,11 +68,11 @@ SetupIconFile={#AppIconFile}
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\BusinessOS\Darmaltoon"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"
+Name: "{autoprograms}\Darmaltoon\Darmaltoon"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"
 Name: "{autodesktop}\Darmaltoon"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"
 
 [Registry]
-Root: HKLM; Subkey: "Software\BusinessOS\Darmaltoon"; ValueType: string; ValueName: "InstallPath"; ValueData: "{app}"; Flags: uninsdeletevalue
+Root: HKLM; Subkey: "Software\Darmaltoon\Darmaltoon"; ValueType: string; ValueName: "InstallPath"; ValueData: "{app}"; Flags: uninsdeletevalue
 Root: HKLM; Subkey: "Software\BusinessOS\Darmaltoon"; ValueType: string; ValueName: "DeploymentPackage"; ValueData: "{#DeploymentMode}"; Flags: uninsdeletevalue
 
 #if DeploymentMode == "Server"
@@ -93,6 +94,7 @@ Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=
 [Code]
 var
   ServiceWasRunning: Boolean;
+  ProcessWasRunning: Boolean;
 
 function ServiceIsRunning(): Boolean;
 var
@@ -110,6 +112,10 @@ var
   ResultCode: Integer;
 begin
   Result := '';
+  ProcessWasRunning := False;
+  if Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM "Darmaltoon.exe" /T /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+    ProcessWasRunning := ResultCode = 0;
+  Sleep(1000);
   ServiceWasRunning := ServiceIsRunning();
 #if DeploymentMode == "Server"
   if ServiceWasRunning then begin
