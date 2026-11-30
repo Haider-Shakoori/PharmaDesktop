@@ -60,6 +60,9 @@ internal static class CloudSyncMaterializer
                 case "supplier_payments":
                     await ApplySupplierPaymentAsync(context, data, cancellationToken);
                     break;
+                case "inventory_adjustments":
+                    await ApplyInventoryAdjustmentAsync(context, data, cancellationToken);
+                    break;
             }
         }
 
@@ -189,6 +192,46 @@ internal static class CloudSyncMaterializer
         entity.IsActive = ReadBool(data, "is_active", true);
         entity.Notes = ReadString(data, "notes");
         entity.UpdatedAt = ReadDate(data, "server_updated_at") ?? DateTimeOffset.UtcNow;
+        context.Update(entity);
+    }
+
+    private static async Task ApplyInventoryAdjustmentAsync(PharmacyDbContext context, JsonElement data, CancellationToken cancellationToken)
+    {
+        var id = Required(data, "id");
+        var locationId = Required(data, "stock_location_id");
+        if (!await context.Set<StockLocationEntity>().AnyAsync(x => x.Id == locationId, cancellationToken))
+            return;
+
+        var entity = await context.Set<InventoryAdjustmentEntity>().Include(x => x.Lines)
+            .SingleOrDefaultAsync(x => x.Id == id, cancellationToken)
+            ?? new InventoryAdjustmentEntity { Id = id, CreatedAt = ReadDate(data, "server_created_at") ?? DateTimeOffset.UtcNow };
+
+        entity.Number = ReadString(data, "number") ?? entity.Number;
+        entity.StockLocationId = locationId;
+        entity.ReasonCode = ReadString(data, "reason_code") ?? entity.ReasonCode;
+        entity.Status = ReadString(data, "status") ?? entity.Status;
+        entity.Notes = ReadString(data, "notes");
+        entity.CreatedBy = ReadString(data, "created_by") ?? entity.CreatedBy;
+        entity.PostedBy = ReadString(data, "posted_by");
+        entity.PostedAt = ReadDate(data, "posted_at");
+        entity.UpdatedAt = ReadDate(data, "server_updated_at") ?? DateTimeOffset.UtcNow;
+
+        if (data.TryGetProperty("lines", out var lines) && lines.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var line in lines.EnumerateArray())
+            {
+                var lineId = Required(line, "id");
+                var local = entity.Lines.SingleOrDefault(x => x.Id == lineId)
+                    ?? new InventoryAdjustmentLineEntity { Id = lineId, InventoryAdjustmentId = id };
+                local.ProductBatchId = Required(line, "product_batch_id");
+                local.QuantityDelta = ReadDecimal(line, "quantity_delta");
+                local.Reason = ReadString(line, "reason");
+                local.CreatedAt = ReadDate(line, "created_at") ?? entity.CreatedAt;
+                local.UpdatedAt = ReadDate(line, "updated_at") ?? entity.UpdatedAt;
+                context.Update(local);
+            }
+        }
+
         context.Update(entity);
     }
 
