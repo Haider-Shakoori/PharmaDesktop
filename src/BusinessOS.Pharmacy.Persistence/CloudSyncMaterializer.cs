@@ -186,6 +186,87 @@ internal static class CloudSyncMaterializer
         context.Update(entity);
     }
 
+    private static async Task ApplySaleAsync(PharmacyDbContext context, JsonElement data, CancellationToken cancellationToken)
+    {
+        var id = Required(data, "id");
+        var locationId = Required(data, "stock_location_id");
+        if (!await context.Set<StockLocationEntity>().AnyAsync(x => x.Id == locationId, cancellationToken))
+            return;
+
+        var entity = await context.Set<SaleEntity>().Include(x => x.Lines).Include(x => x.Payments)
+            .SingleOrDefaultAsync(x => x.Id == id, cancellationToken)
+            ?? new SaleEntity { Id = id, CreatedAt = ReadDate(data, "server_created_at") ?? DateTimeOffset.UtcNow };
+
+        entity.SaleNumber = ReadString(data, "sale_number") ?? entity.SaleNumber;
+        entity.StockLocationId = locationId;
+        entity.CustomerId = ReadString(data, "customer_id");
+        entity.PrescriptionReference = ReadString(data, "prescription_reference");
+        entity.PrescriberName = ReadString(data, "prescriber_name");
+        entity.PrescriptionDate = ReadDateOnly(data, "prescription_date");
+        entity.BusinessDate = ReadDateOnly(data, "business_date") ?? DateOnly.FromDateTime(DateTime.UtcNow);
+        entity.Status = ReadString(data, "status") ?? entity.Status;
+        entity.Currency = ReadString(data, "currency") ?? entity.Currency;
+        entity.Subtotal = ReadDecimal(data, "subtotal");
+        entity.DiscountTotal = ReadDecimal(data, "discount_total");
+        entity.TaxTotal = ReadDecimal(data, "tax_total");
+        entity.GrandTotal = ReadDecimal(data, "grand_total");
+        entity.PaidTotal = ReadDecimal(data, "paid_total");
+        entity.DueTotal = ReadDecimal(data, "due_total");
+        entity.ChangeTotal = ReadDecimal(data, "change_total");
+        entity.PaymentStatus = ReadString(data, "payment_status") ?? entity.PaymentStatus;
+        entity.IdempotencyKey = ReadString(data, "idempotency_key") ?? entity.IdempotencyKey;
+        entity.Notes = ReadString(data, "notes");
+        entity.CreatedBy = ReadString(data, "created_by") ?? entity.CreatedBy;
+        entity.HeldAt = ReadDate(data, "held_at");
+        entity.CompletedAt = ReadDate(data, "completed_at");
+        entity.UpdatedAt = ReadDate(data, "server_updated_at") ?? DateTimeOffset.UtcNow;
+
+        if (data.TryGetProperty("lines", out var lines) && lines.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var line in lines.EnumerateArray())
+            {
+                var lineId = Required(line, "id");
+                var local = entity.Lines.SingleOrDefault(x => x.Id == lineId)
+                    ?? new SaleLineEntity { Id = lineId, SaleId = id };
+                local.MedicineId = Required(line, "medicine_id");
+                local.Description = ReadString(line, "description") ?? string.Empty;
+                local.SaleUnit = ReadString(line, "sale_unit") ?? string.Empty;
+                local.Quantity = ReadDecimal(line, "quantity");
+                local.UnitPrice = ReadDecimal(line, "unit_price");
+                local.DiscountAmount = ReadDecimal(line, "discount_amount");
+                local.TaxAmount = ReadDecimal(line, "tax_amount");
+                local.LineTotal = ReadDecimal(line, "line_total");
+                local.CostTotal = ReadDecimal(line, "cost_total");
+                local.PrescriptionRequired = ReadBool(line, "prescription_required");
+                local.CreatedAt = ReadDate(line, "created_at") ?? entity.CreatedAt;
+                local.UpdatedAt = ReadDate(line, "updated_at") ?? entity.UpdatedAt;
+                context.Update(local);
+            }
+        }
+
+        if (data.TryGetProperty("payments", out var payments) && payments.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var payment in payments.EnumerateArray())
+            {
+                var paymentId = Required(payment, "id");
+                var local = entity.Payments.SingleOrDefault(x => x.Id == paymentId)
+                    ?? new SalePaymentEntity { Id = paymentId, SaleId = id };
+                local.PaymentNumber = ReadString(payment, "payment_number") ?? local.PaymentNumber;
+                local.Method = ReadString(payment, "method") ?? local.Method;
+                local.Amount = ReadDecimal(payment, "amount");
+                local.Currency = ReadString(payment, "currency") ?? local.Currency;
+                local.Reference = ReadString(payment, "reference");
+                local.PaidAt = ReadDate(payment, "paid_at") ?? entity.UpdatedAt;
+                local.CreatedBy = ReadString(payment, "created_by") ?? local.CreatedBy;
+                local.CreatedAt = ReadDate(payment, "created_at") ?? entity.CreatedAt;
+                local.UpdatedAt = ReadDate(payment, "updated_at") ?? entity.UpdatedAt;
+                context.Update(local);
+            }
+        }
+
+        context.Update(entity);
+    }
+
     private static string Required(JsonElement data, string name) =>
         ReadString(data, name) ?? throw new JsonException($"Missing synchronized field '{name}'.");
 
