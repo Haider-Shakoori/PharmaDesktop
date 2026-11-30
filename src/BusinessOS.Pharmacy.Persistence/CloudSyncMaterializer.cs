@@ -51,6 +51,9 @@ internal static class CloudSyncMaterializer
                 case "customers":
                     await ApplyCustomerAsync(context, data, cancellationToken);
                     break;
+                case "sales":
+                    await ApplySaleAsync(context, data, cancellationToken);
+                    break;
             }
         }
 
