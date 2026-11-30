@@ -10,7 +10,7 @@ namespace BusinessOS.Pharmacy.Sync;
 public sealed class CloudSyncService : ICloudSyncService
 {
     private static readonly string[] PullStreams =
-        ["branches", "stock_locations", "medicines", "inventory", "purchase_orders", "suppliers", "customers", "permissions", "roles", "users", "sales"];
+        ["branches", "stock_locations", "medicines", "inventory", "purchase_orders", "suppliers", "customers", "permissions", "roles", "users", "sales", "purchase_invoices"];
 
     private readonly ICloudSyncStore _store;
     private readonly ICloudSyncTransport _transport;
