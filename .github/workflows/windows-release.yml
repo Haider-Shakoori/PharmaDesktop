@@ -116,3 +116,5 @@ jobs:
           path: artifacts/windows/Darmaltoon-ClientTerminal-Setup-${{ env.RELEASE_VERSION }}-win-x64.exe
           if-no-files-found: error
           retention-days: 30
+
+# Installer smoke-test validation follows the Darmaltoon install directory.
