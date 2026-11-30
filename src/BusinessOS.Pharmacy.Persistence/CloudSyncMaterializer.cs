@@ -3,6 +3,7 @@ using System.Text.Json;
 using BusinessOS.Pharmacy.Application.Abstractions.Sync;
 using BusinessOS.Pharmacy.Persistence.Entities;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 
 namespace BusinessOS.Pharmacy.Persistence;
 
@@ -12,10 +13,14 @@ internal static class CloudSyncMaterializer
         PharmacyDbContext context,
         string stream,
         IReadOnlyList<CloudSyncRemoteRecord> records,
+        ILogger logger,
         CancellationToken cancellationToken)
     {
         foreach (var record in records)
         {
+            logger.LogDebug(
+                "Cloud sync materializing remote record. Stream={Stream} RemoteRecordId={RemoteRecordId} EntityType={EntityType} Operation={Operation}",
+                stream, record.ServerId, EntityTypeForStream(stream), "Upsert");
             using var document = JsonDocument.Parse(record.PayloadJson);
             var data = document.RootElement;
             if (data.ValueKind != JsonValueKind.Object)
@@ -546,6 +551,24 @@ internal static class CloudSyncMaterializer
 
     private static string Required(JsonElement data, string name) =>
         ReadString(data, name) ?? throw new JsonException($"Missing synchronized field '{name}'.");
+
+    private static string EntityTypeForStream(string stream) => stream switch
+    {
+        "branches" => nameof(BranchEntity),
+        "stock_locations" => nameof(StockLocationEntity),
+        "medicines" => nameof(MedicineEntity),
+        "inventory" => nameof(ProductBatchEntity),
+        "suppliers" => nameof(SupplierEntity),
+        "customers" => nameof(CustomerEntity),
+        "sales" => nameof(SaleEntity),
+        "purchase_orders" => nameof(PurchaseOrderEntity),
+        "purchase_invoices" => nameof(PurchaseInvoiceEntity),
+        "supplier_payments" => nameof(SupplierPaymentEntity),
+        "expenses" => nameof(ExpenseEntity),
+        "cashier_shifts" => nameof(CashierShiftEntity),
+        "daily_closings" => nameof(DailyClosingEntity),
+        _ => "Unknown",
+    };
 
     private static void Upsert<TEntity>(PharmacyDbContext context, TEntity entity)
         where TEntity : class

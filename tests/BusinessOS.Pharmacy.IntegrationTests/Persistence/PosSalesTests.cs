@@ -47,7 +47,7 @@ public sealed class PosSalesTests
 
             Assert.Equal("cursor-1", await store.GetCursorAsync("tenant-pos", "branches"));
 
-            await Assert.ThrowsAsync<JsonException>(() => store.SaveRemotePageAsync(
+            await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveRemotePageAsync(
                 "tenant-pos",
                 "branches",
                 "cursor-bad",

@@ -96,6 +96,9 @@ public sealed partial class DashboardViewModel : ObservableObject
     [ObservableProperty]
     private string syncStatusText = "Cloud sync ready";
 
+    [ObservableProperty]
+    private string syncDetailsText = string.Empty;
+
     public DashboardViewModel(
         ILocalDashboardQueryService dashboardQueries,
         INetworkConfigurationStore networkConfiguration,
@@ -492,10 +495,15 @@ public sealed partial class DashboardViewModel : ObservableObject
         if (dispatcher is null || dispatcher.CheckAccess())
         {
             SyncStatusText = result.Message;
+            SyncDetailsText = result.Details ?? string.Empty;
             return;
         }
 
-        dispatcher.Invoke(() => SyncStatusText = result.Message);
+        dispatcher.Invoke(() =>
+        {
+            SyncStatusText = result.Message;
+            SyncDetailsText = result.Details ?? string.Empty;
+        });
     }
 
     public async Task SyncNowAsync()
@@ -516,6 +524,7 @@ public sealed partial class DashboardViewModel : ObservableObject
             SyncStatusText = Translate("Synchronizing…", "در حال همگام‌سازی…", "همغږي روانه ده…");
             var result = await _cloudSync.SyncOnceAsync();
             SyncStatusText = result.Message;
+            SyncDetailsText = result.Details ?? string.Empty;
             StatusText = result.Message;
             if (result.State == BusinessOS.Pharmacy.Application.Abstractions.Sync.CloudSyncRunState.Synced)
                 SyncCompleted?.Invoke();

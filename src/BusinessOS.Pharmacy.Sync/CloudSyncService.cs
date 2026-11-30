@@ -53,7 +53,18 @@ public sealed class CloudSyncService : ICloudSyncService
         await _gate.WaitAsync(cancellationToken);
         try
         {
-            LastResult = await RunCoreAsync(cancellationToken);
+            try
+            {
+                LastResult = await RunCoreAsync(cancellationToken);
+            }
+            catch (Exception exception)
+            {
+                LastResult = new(
+                    CloudSyncRunState.Failed,
+                    "Darmaltoon cloud sync failed. Open Details for diagnostic information.",
+                    AttemptedAt: _clock.UtcNow,
+                    Details: exception.ToString());
+            }
             ResultUpdated?.Invoke(LastResult);
             return LastResult;
         }

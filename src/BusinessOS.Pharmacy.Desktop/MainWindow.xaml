@@ -517,6 +517,7 @@
                                 <StackPanel>
                                     <TextBlock Text="{Binding OnlineText, StringFormat='Connection: {0}'}" FontWeight="SemiBold" />
                                     <TextBlock Text="{Binding Dashboard.SyncStatusText}" Margin="0,3,0,0" />
+                                    <TextBlock Text="{Binding Dashboard.SyncDetailsText, StringFormat='Details: {0}'}" Margin="0,3,0,0" TextWrapping="Wrap" />
                                     <TextBlock Text="{Binding LanStatusText, StringFormat='Server: {0}'}" Margin="0,3,0,0" />
                                     <TextBlock Text="{Binding Dashboard.LicenseValidityText}" Margin="0,3,0,0" />
                                 </StackPanel>

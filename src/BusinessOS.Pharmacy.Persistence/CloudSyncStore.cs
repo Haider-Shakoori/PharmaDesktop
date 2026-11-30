@@ -4,12 +4,16 @@ using System.Text.Json.Nodes;
 using BusinessOS.Pharmacy.Application.Abstractions.Sync;
 using BusinessOS.Pharmacy.Persistence.Entities;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace BusinessOS.Pharmacy.Persistence;
 
 public sealed class CloudSyncStore(
-    IDbContextFactory<PharmacyDbContext> contextFactory) : ICloudSyncStore
+    IDbContextFactory<PharmacyDbContext> contextFactory,
+    ILogger<CloudSyncStore>? logger = null) : ICloudSyncStore
 {
+    private readonly ILogger<CloudSyncStore> _logger = logger ?? NullLogger<CloudSyncStore>.Instance;
     public async Task<IReadOnlyList<CloudSyncOutboxItem>> GetPendingAsync(
         string tenantId,
         string actorUserId,
@@ -334,12 +338,29 @@ public sealed class CloudSyncStore(
         {
             try
             {
+                _logger.LogInformation(
+                    "Cloud sync page persistence started. Stream={Stream} RecordCount={RecordCount} Attempt={Attempt}",
+                    stream, records.Count, attempt + 1);
                 await SaveRemotePageCoreAsync(tenantId, stream, nextCursor, records, cancellationToken);
                 return;
             }
-            catch (DbUpdateConcurrencyException) when (attempt == 0)
+            catch (DbUpdateConcurrencyException exception) when (attempt == 0)
             {
+                _logger.LogWarning(
+                    exception,
+                    "Cloud sync concurrency conflict. Stream={Stream} Attempt={Attempt} Inner={InnerException}",
+                    stream, attempt + 1, exception.InnerException?.Message);
                 // Retry the complete page in a fresh context so all tracked state is re-read.
+            }
+            catch (Exception exception)
+            {
+                _logger.LogError(
+                    exception,
+                    "Cloud sync page persistence failed. Stream={Stream} RemoteRecordIds={RemoteRecordIds} ProviderError={ProviderError}",
+                    stream, records.Select(x => x.ServerId).ToArray(), exception.InnerException?.Message);
+                throw new InvalidOperationException(
+                    $"Cloud sync persistence failed. stream={stream}; remote_record_ids={string.Join(',', records.Select(x => x.ServerId))}; provider_error={exception.InnerException?.Message ?? exception.Message}",
+                    exception);
             }
         }
     }
@@ -370,7 +391,7 @@ public sealed class CloudSyncStore(
                         x.ServerUpdatedAt > stored.ServerUpdatedAt)
             .ToList();
 
-        await CloudSyncMaterializer.ApplyAsync(context, stream, pageRecords, cancellationToken);
+        await CloudSyncMaterializer.ApplyAsync(context, stream, pageRecords, _logger, cancellationToken);
 
         foreach (var record in pageRecords)
         {

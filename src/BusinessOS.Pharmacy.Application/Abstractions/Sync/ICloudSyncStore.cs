@@ -150,7 +150,8 @@ public sealed record CloudSyncRunResult(
     DateTimeOffset? SucceededAt = null,
     int Pushed = 0,
     int Pulled = 0,
-    int Conflicts = 0)
+    int Conflicts = 0,
+    string? Details = null)
 {
     public static CloudSyncRunResult Initial { get; } =
         new(CloudSyncRunState.NeverRun, "Cloud synchronization has not run yet.");
