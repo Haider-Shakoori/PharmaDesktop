@@ -72,6 +72,9 @@ internal static class CloudSyncMaterializer
                 case "daily_closings":
                     await ApplyDailyClosingAsync(context, data, cancellationToken);
                     break;
+                case "purchase_orders":
+                    await ApplyPurchaseOrderAsync(context, data, cancellationToken);
+                    break;
             }
         }
 
@@ -201,6 +204,56 @@ internal static class CloudSyncMaterializer
         entity.IsActive = ReadBool(data, "is_active", true);
         entity.Notes = ReadString(data, "notes");
         entity.UpdatedAt = ReadDate(data, "server_updated_at") ?? DateTimeOffset.UtcNow;
+        context.Update(entity);
+    }
+
+    private static async Task ApplyPurchaseOrderAsync(PharmacyDbContext context, JsonElement data, CancellationToken cancellationToken)
+    {
+        var id = Required(data, "id");
+        var supplierId = Required(data, "supplier_id");
+        if (!await context.Set<SupplierEntity>().AnyAsync(x => x.Id == supplierId, cancellationToken))
+            return;
+
+        var entity = await context.Set<PurchaseOrderEntity>().Include(x => x.Lines)
+            .SingleOrDefaultAsync(x => x.Id == id, cancellationToken)
+            ?? new PurchaseOrderEntity { Id = id, CreatedAt = ReadDate(data, "server_created_at") ?? DateTimeOffset.UtcNow };
+
+        entity.SupplierId = supplierId;
+        entity.Number = ReadString(data, "number") ?? entity.Number;
+        entity.Status = ReadString(data, "status") ?? entity.Status;
+        entity.OrderDate = ReadDateOnly(data, "order_date") ?? DateOnly.FromDateTime(DateTime.UtcNow);
+        entity.ExpectedDate = ReadDateOnly(data, "expected_date");
+        entity.Currency = ReadString(data, "currency") ?? entity.Currency;
+        entity.Subtotal = ReadDecimal(data, "subtotal");
+        entity.DiscountTotal = ReadDecimal(data, "discount_total");
+        entity.LandedCostTotal = ReadDecimal(data, "landed_cost_total");
+        entity.GrandTotal = ReadDecimal(data, "grand_total");
+        entity.Notes = ReadString(data, "notes");
+        entity.UpdatedAt = ReadDate(data, "server_updated_at") ?? DateTimeOffset.UtcNow;
+
+        if (data.TryGetProperty("lines", out var lines) && lines.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var line in lines.EnumerateArray())
+            {
+                var lineId = Required(line, "id");
+                var medicineId = Required(line, "medicine_id");
+                if (!await context.Set<MedicineEntity>().AnyAsync(x => x.Id == medicineId, cancellationToken))
+                    continue;
+                var local = entity.Lines.SingleOrDefault(x => x.Id == lineId)
+                    ?? new PurchaseOrderLineEntity { Id = lineId, PurchaseOrderId = id };
+                local.MedicineId = medicineId;
+                local.Description = ReadString(line, "description") ?? string.Empty;
+                local.OrderedQuantity = ReadDecimal(line, "ordered_quantity");
+                local.ReceivedQuantity = ReadDecimal(line, "received_quantity");
+                local.UnitCost = ReadDecimal(line, "unit_cost");
+                local.DiscountAmount = ReadDecimal(line, "discount_amount");
+                local.LandedCostAllocated = ReadDecimal(line, "landed_cost_allocated");
+                local.LineTotal = ReadDecimal(line, "line_total");
+                local.CreatedAt = ReadDate(line, "server_created_at") ?? entity.CreatedAt;
+                local.UpdatedAt = ReadDate(line, "server_updated_at") ?? entity.UpdatedAt;
+                context.Update(local);
+            }
+        }
         context.Update(entity);
     }
 
