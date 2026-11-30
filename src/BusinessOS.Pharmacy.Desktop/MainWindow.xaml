@@ -18,6 +18,7 @@
         xmlns:auth="clr-namespace:BusinessOS.Pharmacy.Desktop.Authentication"
         xmlns:barcode="clr-namespace:BusinessOS.Pharmacy.Desktop.Barcode"
         xmlns:localization="clr-namespace:BusinessOS.Pharmacy.Desktop.Localization"
+        xmlns:administration="clr-namespace:BusinessOS.Pharmacy.Desktop.Administration"
         Title="Darmaltoon"
         Width="1600" Height="920"
         MinWidth="1180" MinHeight="720"
@@ -88,6 +89,9 @@
             </CollectionViewSource.GroupDescriptions>
         </CollectionViewSource>
 
+        <DataTemplate DataType="{x:Type administration:AccessControlViewModel}">
+            <administration:AccessControlView />
+        </DataTemplate>
         <DataTemplate DataType="{x:Type dashboard:DashboardViewModel}">
             <dashboard:DashboardView />
         </DataTemplate>
