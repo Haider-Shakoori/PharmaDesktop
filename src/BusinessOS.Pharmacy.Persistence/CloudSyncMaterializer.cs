@@ -54,6 +54,9 @@ internal static class CloudSyncMaterializer
                 case "sales":
                     await ApplySaleAsync(context, data, cancellationToken);
                     break;
+                case "purchase_invoices":
+                    await ApplyPurchaseInvoiceAsync(context, data, cancellationToken);
+                    break;
             }
         }
 
@@ -181,6 +184,36 @@ internal static class CloudSyncMaterializer
         entity.Email = ReadString(data, "email");
         entity.CreditLimit = ReadDecimal(data, "credit_limit");
         entity.IsActive = ReadBool(data, "is_active", true);
+        entity.Notes = ReadString(data, "notes");
+        entity.UpdatedAt = ReadDate(data, "server_updated_at") ?? DateTimeOffset.UtcNow;
+        context.Update(entity);
+    }
+
+    private static async Task ApplyPurchaseInvoiceAsync(PharmacyDbContext context, JsonElement data, CancellationToken cancellationToken)
+    {
+        var id = Required(data, "id");
+        var supplierId = Required(data, "supplier_id");
+        if (!await context.Set<SupplierEntity>().AnyAsync(x => x.Id == supplierId, cancellationToken))
+            return;
+
+        var entity = await context.Set<PurchaseInvoiceEntity>().SingleOrDefaultAsync(x => x.Id == id, cancellationToken)
+            ?? new PurchaseInvoiceEntity { Id = id, CreatedAt = ReadDate(data, "server_created_at") ?? DateTimeOffset.UtcNow };
+        entity.SupplierId = supplierId;
+        entity.PurchaseOrderId = ReadString(data, "purchase_order_id");
+        entity.GoodsReceiptId = ReadString(data, "goods_receipt_id");
+        entity.InvoiceNumber = ReadString(data, "invoice_number") ?? entity.InvoiceNumber;
+        entity.SupplierInvoiceNumber = ReadString(data, "supplier_invoice_number");
+        entity.InvoiceDate = ReadDateOnly(data, "invoice_date") ?? DateOnly.FromDateTime(DateTime.UtcNow);
+        entity.DueDate = ReadDateOnly(data, "due_date");
+        entity.Currency = ReadString(data, "currency") ?? entity.Currency;
+        entity.Status = ReadString(data, "status") ?? entity.Status;
+        entity.Subtotal = ReadDecimal(data, "subtotal");
+        entity.DiscountTotal = ReadDecimal(data, "discount_total");
+        entity.LandedCostTotal = ReadDecimal(data, "landed_cost_total");
+        entity.GrandTotal = ReadDecimal(data, "grand_total");
+        entity.PaidTotal = ReadDecimal(data, "paid_total");
+        entity.BalanceDue = ReadDecimal(data, "balance_due");
+        entity.CreatedBy = ReadString(data, "created_by") ?? entity.CreatedBy;
         entity.Notes = ReadString(data, "notes");
         entity.UpdatedAt = ReadDate(data, "server_updated_at") ?? DateTimeOffset.UtcNow;
         context.Update(entity);
