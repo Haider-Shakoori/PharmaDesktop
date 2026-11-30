@@ -176,9 +176,9 @@ public sealed partial class MainWindowViewModel : ObservableObject
     public PasswordChangeViewModel PasswordChange { get; }
     public BarcodePrintViewModel BarcodePrint { get; }
 
-    public string ApplicationName => "BusinessOS Pharmacy";
-    public string ProductName => "BusinessOS Pharmacy";
-    public string ParentBrand => "Darmaltoon Pharmacy";
+    public string ApplicationName => "Darmaltoon";
+    public string ProductName => "Darmaltoon";
+    public string ParentBrand => "Darmaltoon";
     public string PageTitle => CurrentSectionKey switch
     {
         "pos" => Translate("Point of Sale", "فروش", "خرڅلاو"),
