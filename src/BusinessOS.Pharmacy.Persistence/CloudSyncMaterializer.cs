@@ -63,6 +63,15 @@ internal static class CloudSyncMaterializer
                 case "inventory_adjustments":
                     await ApplyInventoryAdjustmentAsync(context, data, cancellationToken);
                     break;
+                case "expenses":
+                    await ApplyExpenseAsync(context, data, cancellationToken);
+                    break;
+                case "cashier_shifts":
+                    await ApplyCashierShiftAsync(context, data, cancellationToken);
+                    break;
+                case "daily_closings":
+                    await ApplyDailyClosingAsync(context, data, cancellationToken);
+                    break;
             }
         }
 
@@ -192,6 +201,116 @@ internal static class CloudSyncMaterializer
         entity.IsActive = ReadBool(data, "is_active", true);
         entity.Notes = ReadString(data, "notes");
         entity.UpdatedAt = ReadDate(data, "server_updated_at") ?? DateTimeOffset.UtcNow;
+        context.Update(entity);
+    }
+
+    private static async Task ApplyExpenseAsync(PharmacyDbContext context, JsonElement data, CancellationToken cancellationToken)
+    {
+        var id = Required(data, "id");
+        var expenseAccountId = Required(data, "expense_account_id");
+        var paymentAccountId = Required(data, "payment_account_id");
+        if (!await context.Set<LedgerAccountEntity>().AnyAsync(x => x.Id == expenseAccountId, cancellationToken) ||
+            !await context.Set<LedgerAccountEntity>().AnyAsync(x => x.Id == paymentAccountId, cancellationToken))
+            return;
+
+        var entity = await context.Set<ExpenseEntity>().SingleOrDefaultAsync(x => x.Id == id, cancellationToken)
+            ?? new ExpenseEntity { Id = id, CreatedAt = ReadDate(data, "server_created_at") ?? DateTimeOffset.UtcNow };
+        entity.ExpenseNumber = ReadString(data, "expense_number") ?? entity.ExpenseNumber;
+        entity.ExpenseAccountId = expenseAccountId;
+        entity.PaymentAccountId = paymentAccountId;
+        entity.StockLocationId = ReadString(data, "stock_location_id");
+        entity.BusinessDate = ReadDateOnly(data, "business_date") ?? DateOnly.FromDateTime(DateTime.UtcNow);
+        entity.Currency = ReadString(data, "currency") ?? entity.Currency;
+        entity.Amount = ReadDecimal(data, "amount");
+        entity.Payee = ReadString(data, "payee");
+        entity.Reference = ReadString(data, "reference");
+        entity.Notes = ReadString(data, "notes");
+        entity.Status = ReadString(data, "status") ?? entity.Status;
+        entity.IdempotencyKey = ReadString(data, "idempotency_key") ?? entity.IdempotencyKey;
+        entity.CreatedBy = ReadString(data, "created_by") ?? entity.CreatedBy;
+        entity.PostedAt = ReadDate(data, "posted_at") ?? entity.PostedAt;
+        entity.ReversedAt = ReadDate(data, "reversed_at");
+        entity.UpdatedAt = ReadDate(data, "server_updated_at") ?? DateTimeOffset.UtcNow;
+        context.Update(entity);
+    }
+
+    private static async Task ApplyCashierShiftAsync(PharmacyDbContext context, JsonElement data, CancellationToken cancellationToken)
+    {
+        var id = Required(data, "id");
+        var locationId = Required(data, "stock_location_id");
+        if (!await context.Set<StockLocationEntity>().AnyAsync(x => x.Id == locationId, cancellationToken))
+            return;
+
+        var entity = await context.Set<CashierShiftEntity>().SingleOrDefaultAsync(x => x.Id == id, cancellationToken)
+            ?? new CashierShiftEntity { Id = id, CreatedAt = ReadDate(data, "server_created_at") ?? DateTimeOffset.UtcNow };
+        entity.StockLocationId = locationId;
+        entity.UserId = ReadString(data, "user_id") ?? entity.UserId;
+        entity.BusinessDate = ReadDateOnly(data, "business_date") ?? DateOnly.FromDateTime(DateTime.UtcNow);
+        entity.Status = ReadString(data, "status") ?? entity.Status;
+        entity.OpeningCash = ReadDecimal(data, "opening_cash");
+        entity.ExpectedCash = ReadNullableDecimal(data, "expected_cash");
+        entity.CountedCash = ReadNullableDecimal(data, "counted_cash");
+        entity.Variance = ReadNullableDecimal(data, "variance");
+        entity.OpenedAt = ReadDate(data, "opened_at") ?? entity.OpenedAt;
+        entity.ClosedAt = ReadDate(data, "closed_at");
+        entity.ClosingNotes = ReadString(data, "closing_notes");
+        entity.UpdatedAt = ReadDate(data, "server_updated_at") ?? DateTimeOffset.UtcNow;
+        context.Update(entity);
+    }
+
+    private static async Task ApplyDailyClosingAsync(PharmacyDbContext context, JsonElement data, CancellationToken cancellationToken)
+    {
+        var id = Required(data, "id");
+        var locationId = Required(data, "stock_location_id");
+        if (!await context.Set<StockLocationEntity>().AnyAsync(x => x.Id == locationId, cancellationToken))
+            return;
+
+        var entity = await context.Set<DailyClosingEntity>().Include(x => x.Events)
+            .SingleOrDefaultAsync(x => x.Id == id, cancellationToken)
+            ?? new DailyClosingEntity { Id = id, CreatedAt = ReadDate(data, "server_created_at") ?? DateTimeOffset.UtcNow };
+        entity.StockLocationId = locationId;
+        entity.BusinessDate = ReadDateOnly(data, "business_date") ?? DateOnly.FromDateTime(DateTime.UtcNow);
+        entity.Status = ReadString(data, "status") ?? entity.Status;
+        entity.GrossSales = ReadDecimal(data, "gross_sales");
+        entity.DiscountTotal = ReadDecimal(data, "discount_total");
+        entity.ReturnsTotal = ReadDecimal(data, "returns_total");
+        entity.CashCollected = ReadDecimal(data, "cash_collected");
+        entity.BankCollected = ReadDecimal(data, "bank_collected");
+        entity.MobileCollected = ReadDecimal(data, "mobile_collected");
+        entity.CreditSales = ReadDecimal(data, "credit_sales");
+        entity.OpeningCash = ReadDecimal(data, "opening_cash");
+        entity.ExpectedCash = ReadDecimal(data, "expected_cash");
+        entity.CountedCash = ReadNullableDecimal(data, "counted_cash");
+        entity.Variance = ReadNullableDecimal(data, "variance");
+        entity.FinalizedBy = ReadString(data, "finalized_by");
+        entity.ApprovedBy = ReadString(data, "approved_by");
+        entity.ReopenedBy = ReadString(data, "reopened_by");
+        entity.FinalizedAt = ReadDate(data, "finalized_at");
+        entity.ApprovedAt = ReadDate(data, "approved_at");
+        entity.ReopenedAt = ReadDate(data, "reopened_at");
+        entity.ClosingNotes = ReadString(data, "closing_notes");
+        entity.ReopenReason = ReadString(data, "reopen_reason");
+        entity.UpdatedAt = ReadDate(data, "server_updated_at") ?? DateTimeOffset.UtcNow;
+
+        if (data.TryGetProperty("events", out var events) && events.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in events.EnumerateArray())
+            {
+                var eventId = Required(item, "id");
+                var local = entity.Events.SingleOrDefault(x => x.Id == eventId)
+                    ?? new DailyClosingEventEntity { Id = eventId, DailyClosingId = id };
+                local.EventType = ReadString(item, "event_type") ?? local.EventType;
+                local.ActorId = ReadString(item, "actor_id");
+                local.Reason = ReadString(item, "reason");
+                local.SnapshotJson = item.TryGetProperty("snapshot", out var snapshot) && snapshot.ValueKind != JsonValueKind.Null
+                    ? snapshot.GetRawText() : null;
+                local.OccurredAt = ReadDate(item, "occurred_at") ?? entity.UpdatedAt;
+                local.CreatedAt = entity.CreatedAt;
+                local.UpdatedAt = entity.UpdatedAt;
+                context.Update(local);
+            }
+        }
+
         context.Update(entity);
     }
 
