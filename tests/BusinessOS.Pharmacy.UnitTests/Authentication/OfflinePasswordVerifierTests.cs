@@ -13,7 +13,8 @@ public sealed class OfflinePasswordVerifierTests
 
         Assert.True(verifier.Verify("correct-horse-battery-staple", credential));
         Assert.False(verifier.Verify("wrong-password", credential));
-        Assert.Equal(OfflinePasswordVerifier.DefaultIterations, credential.Iterations);
+        Assert.Equal(0, credential.Iterations);
+        Assert.StartsWith("$2", credential.HashBase64);
     }
 
     [Fact]
@@ -27,6 +28,16 @@ public sealed class OfflinePasswordVerifierTests
         Assert.NotEqual(first.SaltBase64, second.SaltBase64);
         Assert.NotEqual(first.HashBase64, second.HashBase64);
     }
+    [Fact]
+    public void Verifies_laravel_compatible_bcrypt_hash()
+    {
+        var verifier = new OfflinePasswordVerifier();
+        var hash = BCrypt.Net.BCrypt.HashPassword("web-password", BCrypt.Net.BCrypt.GenerateSalt(12));
+
+        Assert.True(verifier.Verify("web-password", new OfflinePasswordCredential("", hash, 0)));
+        Assert.False(verifier.Verify("wrong-password", new OfflinePasswordCredential("", hash, 0)));
+    }
+
     [Fact]
     public void Oversized_password_and_corrupt_credential_are_rejected_without_expensive_work()
     {
