@@ -18,7 +18,7 @@
         xmlns:auth="clr-namespace:BusinessOS.Pharmacy.Desktop.Authentication"
         xmlns:barcode="clr-namespace:BusinessOS.Pharmacy.Desktop.Barcode"
         xmlns:localization="clr-namespace:BusinessOS.Pharmacy.Desktop.Localization"
-        Title="BusinessOS Pharmacy - Darmaltoon Pharmacy"
+        Title="Darmaltoon"
         Width="1600" Height="920"
         MinWidth="1180" MinHeight="720"
         Background="{DynamicResource AppBackgroundBrush}"
@@ -201,7 +201,7 @@
                                     </Style.Triggers>
                                 </Style>
                             </StackPanel.Style>
-                            <TextBlock Text="BusinessOS" FontSize="22" FontWeight="Bold" Foreground="{DynamicResource TextPrimaryBrush}" />
+                            <TextBlock Text="Darmaltoon" FontSize="22" FontWeight="Bold" Foreground="{DynamicResource TextPrimaryBrush}" />
                             <TextBlock Text="Pharmacy" FontSize="22" FontWeight="Bold"
                                        Foreground="{DynamicResource BrandPrimaryBrush}" Margin="0,-3,0,0" />
                         </StackPanel>
@@ -269,7 +269,7 @@
                                 </Style.Triggers>
                             </Style>
                         </StackPanel.Style>
-                        <TextBlock Text="BusinessOS Pharmacy" FontWeight="SemiBold" FontSize="12" Foreground="{DynamicResource TextPrimaryBrush}" />
+                        <TextBlock Text="Darmaltoon" FontWeight="SemiBold" FontSize="12" Foreground="{DynamicResource TextPrimaryBrush}" />
                         <TextBlock Text="v1.0.0  |  Built for Afghanistan" FontSize="10.5" Foreground="{DynamicResource TextMutedBrush}" Margin="0,3,0,0" />
                     </StackPanel>
                 </Border>
