@@ -8,7 +8,7 @@ Set-StrictMode -Version Latest
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $artifacts = [IO.Path]::GetFullPath((Join-Path $repoRoot $ArtifactsDirectory))
-$installDir = Join-Path $env:ProgramFiles "BusinessOS\Darmaltoon"
+$installDir = Join-Path $env:ProgramFiles "Darmaltoon\Darmaltoon"
 $dataRoot = Join-Path $env:ProgramData "BusinessOS\Pharmacy"
 $verifyPath = Join-Path $env:TEMP "darmaltoon-install-verify.json"
 $installerScript = Join-Path $repoRoot "packaging/windows/Darmaltoon.iss"
