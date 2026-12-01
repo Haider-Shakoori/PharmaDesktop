@@ -207,6 +207,18 @@ public sealed class CloudSyncService : ICloudSyncService
             user.UserId,
             cancellationToken);
 
+        // Reconcile the stock foundation before pushing local sale events. A sale
+        // created while this desktop was offline must be validated against the
+        // cloud's latest medicines, locations and eligible batch quantities.
+        foreach (var stream in new[] { "branches", "stock_locations", "medicines", "inventory" })
+        {
+            pulled += await PullStreamBeforePushAsync(
+                accessToken,
+                entitlement.TenantId,
+                stream,
+                cancellationToken);
+        }
+
         var pending = await _store.GetPendingAsync(
             entitlement.TenantId,
             user.UserId,
@@ -552,6 +564,46 @@ public sealed class CloudSyncService : ICloudSyncService
         {
             return null;
         }
+    }
+
+    private async Task<int> PullStreamBeforePushAsync(
+        string accessToken,
+        string tenantId,
+        string stream,
+        CancellationToken cancellationToken)
+    {
+        var cursor = await _store.GetCursorAsync(
+            tenantId,
+            stream,
+            cancellationToken);
+        var pulled = 0;
+
+        for (var pageNumber = 0;
+             pageNumber < _options.MaxPullPagesPerRun;
+             pageNumber++)
+        {
+            var page = await _transport.PullAsync(
+                accessToken,
+                stream,
+                cursor,
+                _options.PullPageSize,
+                cancellationToken);
+
+            await _store.SaveRemotePageAsync(
+                tenantId,
+                stream,
+                page.NextCursor,
+                page.Records,
+                cancellationToken);
+
+            pulled += page.Records.Count;
+            if (!page.HasMore || string.Equals(cursor, page.NextCursor, StringComparison.Ordinal))
+                break;
+
+            cursor = page.NextCursor;
+        }
+
+        return pulled;
     }
 
     private static TimeSpan RetryDelay(

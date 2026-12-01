@@ -126,7 +126,7 @@ public sealed class CloudSyncServiceTests
         Assert.Empty(store.AcceptedKeys);
         Assert.Empty(store.RejectedKeys);
         Assert.Equal(1, transport.PushCalls);
-        Assert.Equal(0, transport.PullCalls);
+        Assert.Equal(4, transport.PullCalls);
     }
 
     [Fact]
