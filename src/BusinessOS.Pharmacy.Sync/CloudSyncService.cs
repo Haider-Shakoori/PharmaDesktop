@@ -295,7 +295,14 @@ public sealed class CloudSyncService : ICloudSyncService
                     !acknowledgement.Retryable &&
                     string.Equals(rejectionCode, "reference_missing", StringComparison.OrdinalIgnoreCase) &&
                     item.AttemptCount < 2;
-                var retryable = acknowledgement.Retryable || canAutoRepairReference;
+                // A sale can be rejected while this desktop still has stale inventory.
+                // Pulling inventory later in the same sync run may make the event valid;
+                // keep a bounded retry window instead of parking it permanently on the
+                // first stock_conflict response.
+                var canAutoRepairStockConflict =
+                    string.Equals(rejectionCode, "stock_conflict", StringComparison.OrdinalIgnoreCase) &&
+                    item.AttemptCount < 3;
+                var retryable = acknowledgement.Retryable || canAutoRepairReference || canAutoRepairStockConflict;
 
                 if (!retryable)
                     runConflicts++;
