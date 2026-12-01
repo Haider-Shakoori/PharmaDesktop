@@ -639,11 +639,13 @@
                                         <TextBlock Text="{Binding LowStockSectionTitle}" FontSize="17" FontWeight="Bold"
                                                    Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
                                     </StackPanel>
-                                    <Button Grid.Column="1"
-                                            Content="{Binding ViewAllLabel}"
-                                            Command="{Binding NavigateCommand}"
-                                            CommandParameter="inventory"
-                                            Style="{StaticResource DashboardLinkButton}" />
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal">
+                                        <Button Content="{Binding ViewAllLabel}"
+                                                Command="{Binding NavigateCommand}"
+                                                CommandParameter="inventory"
+                                                Style="{StaticResource DashboardLinkButton}" />
+                                        <Button Content="{Binding ExportExcelLabel}" Command="{Binding ExportLowStockCommand}" Margin="8,0,0,0" Style="{StaticResource DashboardLinkButton}" />
+                                    </StackPanel>
                                 </Grid>
                                 <DataGrid ItemsSource="{Binding LowStockItems}"
                                           Style="{StaticResource DashboardGrid}"
@@ -711,11 +713,13 @@
                                         <TextBlock Text="{Binding ExpiringSoonSectionTitle}" FontSize="17" FontWeight="Bold"
                                                    Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
                                     </StackPanel>
-                                    <Button Grid.Column="1"
-                                            Content="{Binding ViewAllLabel}"
-                                            Command="{Binding NavigateCommand}"
-                                            CommandParameter="inventory"
-                                            Style="{StaticResource DashboardLinkButton}" />
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal">
+                                        <Button Content="{Binding ViewAllLabel}"
+                                                Command="{Binding NavigateCommand}"
+                                                CommandParameter="inventory"
+                                                Style="{StaticResource DashboardLinkButton}" />
+                                        <Button Content="{Binding ExportExcelLabel}" Command="{Binding ExportExpiryCommand}" Margin="8,0,0,0" Style="{StaticResource DashboardLinkButton}" />
+                                    </StackPanel>
                                 </Grid>
                                 <DataGrid ItemsSource="{Binding ExpiryItems}"
                                           Style="{StaticResource DashboardGrid}"

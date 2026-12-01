@@ -87,6 +87,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         NetworkSettingsViewModel networkSettings,
         PasswordChangeViewModel passwordChange,
         BarcodePrintViewModel barcodePrint,
+        AccessManagementViewModel accessManagement,
         NetworkConfiguration networkConfiguration,
         NotificationService notifications,
         Profile.UserProfileStore profileStore,
@@ -120,6 +121,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         NetworkSettings = networkSettings;
         PasswordChange = passwordChange;
         BarcodePrint = barcodePrint;
+        AccessManagement = accessManagement;
         currentPage = Dashboard;
 
         Dashboard.SetLanguage(SelectedLanguage);
@@ -135,6 +137,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         NetworkSettings.SetLanguage(SelectedLanguage);
         PasswordChange.SetLanguage(SelectedLanguage);
         BarcodePrint.SetLanguage(SelectedLanguage);
+        AccessManagement.SetLanguage(SelectedLanguage);
         Dashboard.NavigationRequested += OnDashboardNavigationRequested;
         Dashboard.SyncCompleted += OnSyncCompleted;
 
@@ -183,6 +186,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
     public NetworkSettingsViewModel NetworkSettings { get; }
     public PasswordChangeViewModel PasswordChange { get; }
     public BarcodePrintViewModel BarcodePrint { get; }
+    public AccessManagementViewModel AccessManagement { get; }
 
     public string ApplicationName => "Darmaltoon";
     public string ProductName => "Darmaltoon";
@@ -203,6 +207,8 @@ public sealed partial class MainWindowViewModel : ObservableObject
         "purchases" => Translate("Purchases", "خریداری", "پېرود"),
         "suppliers" => Translate("Suppliers", "تأمین‌کنندگان", "عرضه کوونکي"),
         "customers" => Translate("Customers", "مشتریان", "پېرودونکي"),
+        "users" => Translate("Users", "کاربران", "کارنان"),
+        "roles" => Translate("Roles & Permissions", "نقش‌ها و مجوزها", "رولونه او اجازې"),
         "settings" => Translate("Settings", "تنظیمات", "امستنې"),
         _ => Translate("Dashboard", "داشبورد", "ډشبورډ"),
     };
@@ -626,6 +632,20 @@ public sealed partial class MainWindowViewModel : ObservableObject
                 CurrentSectionKey = "customers";
                 CurrentPage = Customers;
                 await Customers.LoadAsync();
+                break;
+
+            case "users" when _permissions.HasPermission("users.manage"):
+                CurrentSectionKey = "users";
+                CurrentPage = AccessManagement;
+                AccessManagement.SetSection("users");
+                await AccessManagement.LoadAsync();
+                break;
+
+            case "roles" when _permissions.HasPermission("roles.manage"):
+                CurrentSectionKey = "roles";
+                CurrentPage = AccessManagement;
+                AccessManagement.SetSection("roles");
+                await AccessManagement.LoadAsync();
                 break;
 
         }

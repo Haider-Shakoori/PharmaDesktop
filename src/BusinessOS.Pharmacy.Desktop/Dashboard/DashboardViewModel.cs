@@ -8,6 +8,7 @@ using BusinessOS.Pharmacy.Application.Abstractions.Time;
 using BusinessOS.Pharmacy.Application.Abstractions.Networking;
 using BusinessOS.Pharmacy.Application.Abstractions.Sync;
 using BusinessOS.Pharmacy.Desktop.Localization;
+using BusinessOS.Pharmacy.Desktop.Notifications;
 using BusinessOS.Pharmacy.Licensing;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -29,6 +30,7 @@ public sealed partial class DashboardViewModel : ObservableObject
     private readonly IClock _clock;
     private readonly ICloudSyncService? _cloudSync;
     private readonly IServiceProvider _services;
+    private readonly NotificationDashboardExportService _dashboardExport;
 
     private DashboardSnapshot? _snapshot;
     private UiLanguage _language = UiLanguageCatalog.All[0];
@@ -107,7 +109,8 @@ public sealed partial class DashboardViewModel : ObservableObject
         IPermissionAuthorizer permissions,
         IClock clock,
         IServiceProvider services,
-        IActivationStore? activationStore = null)
+        IActivationStore? activationStore = null,
+        NotificationDashboardExportService? dashboardExport = null)
     {
         _dashboardQueries = dashboardQueries;
         _networkConfiguration = networkConfiguration;
@@ -116,6 +119,7 @@ public sealed partial class DashboardViewModel : ObservableObject
         _permissions = permissions;
         _clock = clock;
         _services = services;
+        _dashboardExport = dashboardExport ?? new NotificationDashboardExportService();
         _cloudSync = services.GetService<ICloudSyncService>();
         if (_cloudSync is not null)
         {
@@ -126,6 +130,8 @@ public sealed partial class DashboardViewModel : ObservableObject
 
         RefreshCommand = new AsyncRelayCommand(LoadAsync, () => !IsLoading);
         SelectPeriodCommand = new AsyncRelayCommand<string>(SelectPeriodAsync, key => !IsLoading);
+        ExportLowStockCommand = new RelayCommand(ExportLowStock);
+        ExportExpiryCommand = new RelayCommand(ExportExpiry);
         NavigateCommand = new RelayCommand<string>(key =>
         {
             if (!string.IsNullOrWhiteSpace(key))
@@ -137,6 +143,8 @@ public sealed partial class DashboardViewModel : ObservableObject
 
     public IAsyncRelayCommand RefreshCommand { get; }
     public IAsyncRelayCommand<string> SelectPeriodCommand { get; }
+    public IRelayCommand ExportLowStockCommand { get; }
+    public IRelayCommand ExportExpiryCommand { get; }
     public IRelayCommand<string> NavigateCommand { get; }
 
     public event Action<string>? NavigationRequested;
@@ -217,6 +225,7 @@ public sealed partial class DashboardViewModel : ObservableObject
     public string RecentTransactionsSectionTitle => Translate("Recent Transactions", "معاملات اخیر", "وروستي راکړې ورکړې");
     public string ViewAllLabel => Translate("View All", "مشاهده همه", "ټول وګورئ");
     public string ViewReportsLabel => Translate("View Reports", "مشاهده گزارش‌ها", "راپورونه وګورئ");
+    public string ExportExcelLabel => Translate("Excel", "Excel", "Excel");
     public string LicenseSubscriptionTitle => Translate("License & Subscription", "جواز و اشتراک", "جواز او ګډون");
     public string PharmacyOverviewTitle => Translate("Pharmacy Overview", "نمای دواخانه", "د درملتون کتنه");
     public string TotalMedicinesLabel => Translate("Total Medicines", "کل ادویه", "ټول درمل");
@@ -535,7 +544,10 @@ public sealed partial class DashboardViewModel : ObservableObject
             SyncDetailsText = result.Details ?? string.Empty;
             StatusText = result.Message;
             if (result.State == BusinessOS.Pharmacy.Application.Abstractions.Sync.CloudSyncRunState.Synced)
+            {
+                await LoadAsync();
                 SyncCompleted?.Invoke();
+            }
 
             var kind = result.State switch
             {
@@ -557,6 +569,16 @@ public sealed partial class DashboardViewModel : ObservableObject
             StatusText = SyncStatusText;
             notifications?.ShowError(SyncStatusText);
         }
+    }
+
+    private void ExportLowStock()
+    {
+        _dashboardExport.ExportLowStock(LowStockItems);
+    }
+
+    private void ExportExpiry()
+    {
+        _dashboardExport.ExportExpiry(ExpiryItems);
     }
 
     private void ApplyLicensePresentation(ActivationState? activation, DeploymentMode mode)

@@ -92,6 +92,9 @@
         <DataTemplate DataType="{x:Type administration:AccessControlViewModel}">
             <administration:AccessControlView />
         </DataTemplate>
+        <DataTemplate DataType="{x:Type administration:AccessManagementViewModel}">
+            <administration:AccessManagementView />
+        </DataTemplate>
         <DataTemplate DataType="{x:Type dashboard:DashboardViewModel}">
             <dashboard:DashboardView />
         </DataTemplate>

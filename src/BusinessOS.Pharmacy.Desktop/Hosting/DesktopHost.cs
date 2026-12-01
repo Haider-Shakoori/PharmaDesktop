@@ -161,6 +161,7 @@ public static class DesktopHost
                 services.AddSingleton<Notifications.NotificationSettingsStore>();
                 services.AddSingleton<Notifications.NotificationHistoryStore>();
                 services.AddSingleton<Notifications.NotificationPurchaseExportService>();
+                services.AddSingleton<Notifications.NotificationDashboardExportService>();
                 services.AddSingleton<Notifications.NotificationService>();
                 services.AddSingleton<Notifications.NotificationCenterViewModel>();
                 services.AddHostedService<Notifications.CloudSyncNotificationBridge>();
