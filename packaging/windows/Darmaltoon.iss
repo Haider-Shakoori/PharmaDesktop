@@ -1,5 +1,5 @@
 #ifndef MyAppVersion
-  #define MyAppVersion "1.0.0"
+  #define MyAppVersion "1.0.13"
 #endif
 #ifndef SourceDir
   #error SourceDir must be defined

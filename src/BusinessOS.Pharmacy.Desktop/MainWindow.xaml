@@ -189,14 +189,12 @@
                         </Grid.ColumnDefinitions>
                         <Border Width="58" Height="58"
                                 CornerRadius="16"
-                                Background="{DynamicResource BrandPrimaryBrush}">
-                            <Path Data="{StaticResource IconPharmacyCross}"
-                                  Width="34" Height="34"
-                                  Stretch="Uniform"
-                                  Fill="White"
-                                  StrokeThickness="0"
-                                  HorizontalAlignment="Center"
-                                  VerticalAlignment="Center" />
+                                Background="Transparent">
+                            <Image Source="pack://application:,,,/Darmaltoon;component/Assets/DarmaltoonIcon.png"
+                                   Width="58" Height="58"
+                                   Stretch="Uniform"
+                                   HorizontalAlignment="Center"
+                                   VerticalAlignment="Center" />
                         </Border>
                         <StackPanel Grid.Column="1" Margin="12,-2,0,0" VerticalAlignment="Center">
                             <StackPanel.Style>
@@ -277,7 +275,7 @@
                             </Style>
                         </StackPanel.Style>
                         <TextBlock Text="Darmaltoon" FontWeight="SemiBold" FontSize="12" Foreground="{DynamicResource TextPrimaryBrush}" />
-                        <TextBlock Text="v1.0.0  |  Built for Afghanistan" FontSize="10.5" Foreground="{DynamicResource TextMutedBrush}" Margin="0,3,0,0" />
+                        <TextBlock Text="v1.0.13  |  Built for Afghanistan" FontSize="10.5" Foreground="{DynamicResource TextMutedBrush}" Margin="0,3,0,0" />
                     </StackPanel>
                 </Border>
 

@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "1.0.0",
+    [string]$Version = "1.0.13",
     [string]$ArtifactsDirectory = "artifacts/windows"
 )
 

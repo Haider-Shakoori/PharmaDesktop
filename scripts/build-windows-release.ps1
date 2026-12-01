@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "1.0.0",
+    [string]$Version = "1.0.13",
     [ValidateSet("win-x64")]
     [string]$RuntimeIdentifier = "win-x64",
     [string]$Configuration = "Release",
