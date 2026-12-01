@@ -44,14 +44,13 @@
                 <StackPanel Orientation="Horizontal">
                     <Border Width="56" Height="56"
                             CornerRadius="16"
-                            Background="{DynamicResource BrandPrimaryBrush}">
-                        <Path Data="{StaticResource IconPharmacyCross}"
-                              Width="32" Height="32"
-                              Stretch="Uniform"
-                              Fill="White"
-                              StrokeThickness="0"
-                              HorizontalAlignment="Center"
-                              VerticalAlignment="Center" />
+                            Background="#EEF5FF"
+                            Padding="5">
+                        <Image Source="pack://application:,,,/Darmaltoon;component/Assets/DarmaltoonIcon.png"
+                               Width="46" Height="46"
+                               Stretch="Uniform"
+                               HorizontalAlignment="Center"
+                               VerticalAlignment="Center" />
                     </Border>
                     <StackPanel Margin="14,0,0,0" VerticalAlignment="Center">
                         <TextBlock Text="Darmaltoon" FontSize="21" FontWeight="Bold" Foreground="{DynamicResource TextPrimaryBrush}" />
