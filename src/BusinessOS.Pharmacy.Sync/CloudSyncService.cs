@@ -210,13 +210,27 @@ public sealed class CloudSyncService : ICloudSyncService
         // Reconcile the stock foundation before pushing local sale events. A sale
         // created while this desktop was offline must be validated against the
         // cloud's latest medicines, locations and eligible batch quantities.
-        foreach (var stream in new[] { "branches", "stock_locations", "medicines", "inventory" })
+        try
         {
-            pulled += await PullStreamBeforePushAsync(
-                accessToken,
-                entitlement.TenantId,
-                stream,
-                cancellationToken);
+            foreach (var stream in new[] { "branches", "stock_locations", "medicines", "inventory" })
+            {
+                pulled += await PullStreamBeforePushAsync(
+                    accessToken,
+                    entitlement.TenantId,
+                    stream,
+                    cancellationToken);
+            }
+        }
+        catch (CloudSyncAuthorizationException exception)
+        {
+            return new(CloudSyncRunState.LicenseRejected, exception.Message, AttemptedAt: now);
+        }
+        catch (CloudSyncTransportException exception)
+        {
+            return new(
+                exception.Retryable ? CloudSyncRunState.Offline : CloudSyncRunState.Failed,
+                exception.Message,
+                AttemptedAt: now);
         }
 
         var pending = await _store.GetPendingAsync(
