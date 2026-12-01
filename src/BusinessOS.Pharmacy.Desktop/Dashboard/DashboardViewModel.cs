@@ -128,7 +128,7 @@ public sealed partial class DashboardViewModel : ObservableObject
 
         Appearance.ThemeManager.ThemeChanged += OnThemeChanged;
 
-        RefreshCommand = new AsyncRelayCommand(LoadAsync, () => !IsLoading);
+        RefreshCommand = new AsyncRelayCommand(() => LoadAsync(), () => !IsLoading);
         SelectPeriodCommand = new AsyncRelayCommand<string>(SelectPeriodAsync, key => !IsLoading);
         ExportLowStockCommand = new RelayCommand(ExportLowStock);
         ExportExpiryCommand = new RelayCommand(ExportExpiry);
@@ -257,9 +257,9 @@ public sealed partial class DashboardViewModel : ObservableObject
         RaiseLocalizedProperties();
     }
 
-    public async Task LoadAsync()
+    public async Task LoadAsync(bool force = false)
     {
-        if (IsLoading)
+        if (IsLoading && !force)
         {
             return;
         }

@@ -189,9 +189,10 @@
                         </Grid.ColumnDefinitions>
                         <Border Width="58" Height="58"
                                 CornerRadius="16"
-                                Background="Transparent">
+                                Background="#EEF5FF"
+                                Padding="5">
                             <Image Source="pack://application:,,,/Darmaltoon;component/Assets/DarmaltoonIcon.png"
-                                   Width="58" Height="58"
+                                   Width="48" Height="48"
                                    Stretch="Uniform"
                                    HorizontalAlignment="Center"
                                    VerticalAlignment="Center" />

@@ -521,7 +521,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
             case "dashboard" when _permissions.HasPermission("dashboard.view"):
                 CurrentSectionKey = "dashboard";
                 CurrentPage = Dashboard;
-                await Dashboard.LoadAsync();
+                await Dashboard.LoadAsync(force: true);
                 break;
 
             case "pos" when _permissions.HasPermission("pos.sell"):
