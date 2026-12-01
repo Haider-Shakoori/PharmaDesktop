@@ -8,14 +8,16 @@ public sealed class CloudSyncOptionsSecurityTests
     [Fact]
     public void Clean_https_options_are_accepted()
     {
-        new CloudSyncOptions("https://pharmacy.businessos.af").Validate();
+        new CloudSyncOptions("https://darmaltoon.com").Validate();
     }
 
     [Theory]
-    [InlineData("http://pharmacy.businessos.af")]
-    [InlineData("https://user:secret@pharmacy.businessos.af")]
-    [InlineData("https://pharmacy.businessos.af?token=secret")]
-    [InlineData("https://pharmacy.businessos.af#fragment")]
+    [InlineData("http://darmaltoon.com")]
+    [InlineData("https://user:secret@darmaltoon.com")]
+    [InlineData("https://darmaltoon.com?token=secret")]
+    [InlineData("https://darmaltoon.com#fragment")]
+    [InlineData("https://pharmacy.darmaltoon.com")]
+    [InlineData("https://pharmacy.businessos.af")]
     public void Unsafe_base_url_is_rejected(string baseUrl)
     {
         Assert.Throws<InvalidOperationException>(() =>
@@ -32,7 +34,7 @@ public sealed class CloudSyncOptionsSecurityTests
     {
         Assert.Throws<InvalidOperationException>(() =>
             new CloudSyncOptions(
-                "https://pharmacy.businessos.af",
+                "https://darmaltoon.com",
                 PushPath: pushPath).Validate());
     }
 }

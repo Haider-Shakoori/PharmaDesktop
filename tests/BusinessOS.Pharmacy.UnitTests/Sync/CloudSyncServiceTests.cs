@@ -404,7 +404,7 @@ public sealed class CloudSyncServiceTests
                 IsConfigured = mode != DeploymentMode.Client,
             },
             new CloudSyncOptions(
-                "https://pharmacy.businessos.af",
+                "https://darmaltoon.com",
                 IntervalSeconds: 30));
     }
 

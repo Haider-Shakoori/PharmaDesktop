@@ -4,12 +4,16 @@ using System.Text.Json.Nodes;
 using BusinessOS.Pharmacy.Application.Abstractions.Sync;
 using BusinessOS.Pharmacy.Persistence.Entities;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace BusinessOS.Pharmacy.Persistence;
 
 public sealed class CloudSyncStore(
-    IDbContextFactory<PharmacyDbContext> contextFactory) : ICloudSyncStore
+    IDbContextFactory<PharmacyDbContext> contextFactory,
+    ILogger<CloudSyncStore>? logger = null) : ICloudSyncStore
 {
+    private readonly ILogger<CloudSyncStore> _logger = logger ?? NullLogger<CloudSyncStore>.Instance;
     public async Task<IReadOnlyList<CloudSyncOutboxItem>> GetPendingAsync(
         string tenantId,
         string actorUserId,
@@ -37,13 +41,6 @@ public sealed class CloudSyncStore(
             .Where(x =>
                 x.NextAttemptAt is null ||
                 x.NextAttemptAt <= now)
-            .OrderBy(x => x.EventType switch
-            {
-                "medicine.upsert" => 0,
-                "customer.upsert" => 1,
-                _ => 2,
-            })
-            .ThenBy(x => x.Id)
             .Take(take)
             .Select(x => new CloudSyncOutboxItem(
                 x.Id,
@@ -185,15 +182,9 @@ public sealed class CloudSyncStore(
             }
 
             payload["reference_resolution_v"] = 1;
-            var repairedPayload = payload.ToJsonString();
-            if (row.AttemptCount > 0 &&
-                string.Equals(row.PayloadJson, repairedPayload, StringComparison.Ordinal))
-                continue;
-
-            row.PayloadJson = repairedPayload;
+            row.PayloadJson = payload.ToJsonString();
             row.Status = "pending";
-            // Preserve retry budget. Invalid references should eventually enter
-            // the conflict queue, not be retried forever with zero attempts.
+            row.AttemptCount = 0;
             row.NextAttemptAt = null;
             row.LastErrorCode = null;
             row.LastErrorMessage = null;
@@ -342,24 +333,76 @@ public sealed class CloudSyncStore(
         if (nextCursor?.Length > 1000)
             throw new ArgumentOutOfRangeException(nameof(nextCursor));
 
-        await using var context =
-            await contextFactory.CreateDbContextAsync(cancellationToken);
-        await using var transaction =
-            await InventoryWriteTransaction.BeginAsync(context, cancellationToken);
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            try
+            {
+                _logger.LogInformation(
+                    "Cloud sync page persistence started. Stream={Stream} RecordCount={RecordCount} Attempt={Attempt}",
+                    stream, records.Count, attempt + 1);
+                await SaveRemotePageCoreAsync(tenantId, stream, nextCursor, records, cancellationToken);
+                return;
+            }
+            catch (DbUpdateConcurrencyException exception) when (attempt == 0)
+            {
+                _logger.LogWarning(
+                    exception,
+                    "Cloud sync concurrency conflict. Stream={Stream} Attempt={Attempt} Inner={InnerException}",
+                    stream, attempt + 1, exception.InnerException?.Message);
+                // Retry the complete page in a fresh context so all tracked state is re-read.
+            }
+            catch (Exception exception)
+            {
+                _logger.LogError(
+                    exception,
+                    "Cloud sync page persistence failed. Stream={Stream} RemoteRecordIds={RemoteRecordIds} ProviderError={ProviderError}",
+                    stream, records.Select(x => x.ServerId).ToArray(), exception.InnerException?.Message);
+                throw new InvalidOperationException(
+                    $"Cloud sync persistence failed. stream={stream}; remote_record_ids={string.Join(',', records.Select(x => x.ServerId))}; provider_error={exception.InnerException?.Message ?? exception.Message}",
+                    exception);
+            }
+        }
+    }
 
+    private async Task SaveRemotePageCoreAsync(
+        string tenantId,
+        string stream,
+        string? nextCursor,
+        IReadOnlyList<CloudSyncRemoteRecord> records,
+        CancellationToken cancellationToken)
+    {
+        await using var context = await contextFactory.CreateDbContextAsync(cancellationToken);
+        await using var transaction = await InventoryWriteTransaction.BeginAsync(context, cancellationToken);
         var now = DateTimeOffset.UtcNow;
-        foreach (var record in records)
+        var pageRecords = records
+            .GroupBy(x => Required(x.ServerId, nameof(x.ServerId)), StringComparer.Ordinal)
+            .Select(x => x.Last())
+            .ToList();
+
+        var serverIds = pageRecords.Select(x => x.ServerId).ToList();
+        var storedRecords = await context.Set<CloudSyncRemoteRecordEntity>()
+            .AsNoTracking()
+            .Where(x => x.TenantId == tenantId && x.Stream == stream && serverIds.Contains(x.ServerId))
+            .ToDictionaryAsync(x => x.ServerId, StringComparer.Ordinal, cancellationToken);
+        pageRecords = pageRecords
+            .Where(x => !storedRecords.TryGetValue(x.ServerId, out var stored) ||
+                        x.ServerUpdatedAt is null || stored.ServerUpdatedAt is null ||
+                        x.ServerUpdatedAt > stored.ServerUpdatedAt)
+            .ToList();
+
+        await CloudSyncMaterializer.ApplyAsync(context, tenantId, stream, pageRecords, _logger, cancellationToken);
+
+        foreach (var record in pageRecords)
         {
             var serverId = Required(record.ServerId, nameof(record.ServerId));
-            var existing = await context.Set<CloudSyncRemoteRecordEntity>()
-                .SingleOrDefaultAsync(
-                    x => x.TenantId == tenantId &&
-                         x.Stream == stream &&
-                         x.ServerId == serverId,
-                    cancellationToken);
+            var updated = await context.Set<CloudSyncRemoteRecordEntity>()
+                .Where(x => x.TenantId == tenantId && x.Stream == stream && x.ServerId == serverId)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(x => x.PayloadJson, record.PayloadJson)
+                    .SetProperty(x => x.ServerUpdatedAt, record.ServerUpdatedAt)
+                    .SetProperty(x => x.ReceivedAt, now), cancellationToken);
 
-            if (existing is null)
-            {
+            if (updated == 0)
                 context.Add(new CloudSyncRemoteRecordEntity
                 {
                     Id = Guid.CreateVersion7().ToString(),
@@ -370,31 +413,17 @@ public sealed class CloudSyncStore(
                     ServerUpdatedAt = record.ServerUpdatedAt,
                     ReceivedAt = now,
                 });
-            }
-            else
-            {
-                existing.PayloadJson = record.PayloadJson;
-                existing.ServerUpdatedAt = record.ServerUpdatedAt;
-                existing.ReceivedAt = now;
-            }
         }
 
         await context.SaveChangesAsync(cancellationToken);
 
-        await CloudRemoteRecordApplier.ApplyAsync(
-            context,
-            tenantId,
-            stream,
-            records,
-            now,
-            cancellationToken);
+        var cursorUpdated = await context.Set<CloudSyncCursorEntity>()
+            .Where(x => x.TenantId == tenantId && x.Stream == stream)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(x => x.Cursor, nextCursor)
+                .SetProperty(x => x.UpdatedAt, now), cancellationToken);
 
-        var cursor = await context.Set<CloudSyncCursorEntity>()
-            .SingleOrDefaultAsync(
-                x => x.TenantId == tenantId && x.Stream == stream,
-                cancellationToken);
-
-        if (cursor is null)
+        if (cursorUpdated == 0)
         {
             context.Add(new CloudSyncCursorEntity
             {
@@ -404,14 +433,9 @@ public sealed class CloudSyncStore(
                 Cursor = nextCursor,
                 UpdatedAt = now,
             });
-        }
-        else
-        {
-            cursor.Cursor = nextCursor;
-            cursor.UpdatedAt = now;
+            await context.SaveChangesAsync(cancellationToken);
         }
 
-        await context.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
     }
 
@@ -430,9 +454,7 @@ public sealed class CloudSyncStore(
 
         return await context.Set<CloudSyncRemoteRecordEntity>()
             .AsNoTracking()
-            .Where(x =>
-                x.TenantId == tenantId &&
-                x.Stream == stream)
+            .Where(x => x.TenantId == tenantId && x.Stream == stream)
             .OrderBy(x => x.ServerId)
             .Take(take)
             .Select(x => new CloudSyncRemoteRecord(
@@ -455,9 +477,7 @@ public sealed class CloudSyncStore(
 
         var rows = await context.Set<CloudSyncOutboxEntity>()
             .AsNoTracking()
-            .Where(x =>
-                x.TenantId == tenantId &&
-                x.ActorUserId == actorUserId)
+            .Where(x => x.TenantId == tenantId && x.ActorUserId == actorUserId)
             .Select(x => new
             {
                 x.Status,

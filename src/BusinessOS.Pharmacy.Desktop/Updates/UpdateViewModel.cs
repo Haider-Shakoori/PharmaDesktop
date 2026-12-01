@@ -61,6 +61,7 @@ public sealed partial class UpdateViewModel : ObservableObject
         DismissConflictCommand = new AsyncRelayCommand<string>(
             DismissConflictAsync,
             _ => !IsBusy);
+        SyncNowCommand = new AsyncRelayCommand(SyncNowAsync, () => !IsBusy);
     }
 
     public ObservableCollection<SyncConflictItemViewModel> Conflicts { get; } = new();
@@ -71,6 +72,7 @@ public sealed partial class UpdateViewModel : ObservableObject
     public IAsyncRelayCommand RefreshConflictsCommand { get; }
     public IAsyncRelayCommand<string> RetryConflictCommand { get; }
     public IAsyncRelayCommand<string> DismissConflictCommand { get; }
+    public IAsyncRelayCommand SyncNowCommand { get; }
 
     public string ConflictsTitle => T(
         "Cloud synchronization conflicts",
@@ -81,7 +83,7 @@ public sealed partial class UpdateViewModel : ObservableObject
         "هیچ تعارضی برای همگام‌سازی ابری وجود ندارد.",
         "د کلود سینک کوم نړۍوال نه دي.");
     public string ConflictsHelpText => T(
-        "Retrying re-sends the event to BusinessOS cloud. The local sale is never deleted or rewritten.",
+        "Retrying re-sends the event to Darmaltoon cloud sync. The local sale is never deleted or rewritten.",
         "تلاش دوباره رویداد را به فضای ابری BusinessOS ارسال می‌کند. فروش محلی هرگز حذف یا بازنویسی نمی‌شود.",
         "بیا هڅه په کلود ته ولېږي. پلارې نه شي پاک یا بیا لیکل کېږي.");
     public string RetryLabel => T("Retry", "تلاش دوباره", "بیا هڅه");
@@ -96,6 +98,7 @@ public sealed partial class UpdateViewModel : ObservableObject
     public string CheckLabel => T("Check for Updates", "بررسی به‌روزرسانی", "تازه معلومات وګورئ");
     public string DownloadLabel => T("Download & Verify", "دانلود و تأیید", "ډاونلوډ او تایید");
     public string InstallLabel => T("Install Update", "نصب به‌روزرسانی", "تازه کول نصب کړئ");
+    public string SyncNowLabel => T("Sync now", "همگام‌سازی اکنون", "اوس همغږي");
     public void SetLanguage(UiLanguage language)
     {
         _language = language;
@@ -104,7 +107,32 @@ public sealed partial class UpdateViewModel : ObservableObject
         OnPropertyChanged(nameof(CheckLabel));
         OnPropertyChanged(nameof(DownloadLabel));
         OnPropertyChanged(nameof(InstallLabel));
+        OnPropertyChanged(nameof(SyncNowLabel));
         CompatibilityText = ModeText();
+    }
+
+    private async Task SyncNowAsync()
+    {
+        var sync = _services.GetService<ICloudSyncService>();
+        if (sync is null)
+        {
+            StatusMessage = T(
+                "Darmaltoon cloud sync is handled by the Main Pharmacy Server in this terminal mode.",
+                "همگام‌سازی دارملتون توسط سرور اصلی انجام می‌شود.",
+                "د دارملتون کلاوډ همغږي د اصلي سرور له لارې کېږي.");
+            return;
+        }
+
+        IsBusy = true;
+        try
+        {
+            StatusMessage = T("Synchronizing…", "در حال همگام‌سازی…", "همغږي روانه ده…");
+            StatusMessage = (await sync.SyncOnceAsync()).Message;
+        }
+        finally
+        {
+            IsBusy = false;
+        }
     }
 
     public Task LoadAsync()

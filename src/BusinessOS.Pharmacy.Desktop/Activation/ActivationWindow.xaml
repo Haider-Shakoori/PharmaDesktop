@@ -14,7 +14,7 @@
             <Border Style="{StaticResource SurfaceCard}" Padding="28">
                 <StackPanel>
                     <TextBlock Text="Darmaltoon" FontSize="30" FontWeight="SemiBold" />
-                    <TextBlock Text="darmaltoon.com · BusinessOS.af"
+                    <TextBlock Text="darmaltoon.com"
                                Style="{StaticResource MutedText}"
                                Margin="0,4,0,24" />
 

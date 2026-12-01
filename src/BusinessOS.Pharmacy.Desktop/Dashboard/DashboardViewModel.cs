@@ -19,6 +19,7 @@ public sealed partial class DashboardViewModel : ObservableObject
 {
     private const int DefaultLowStockThreshold = 10;
     private const int DefaultNearExpiryDays = 90;
+    private const double SubscriptionYearDays = 365d;
 
     private readonly ILocalDashboardQueryService _dashboardQueries;
     private readonly IActivationStore? _activationStore;
@@ -96,6 +97,9 @@ public sealed partial class DashboardViewModel : ObservableObject
     [ObservableProperty]
     private string syncStatusText = "Cloud sync ready";
 
+    [ObservableProperty]
+    private string syncDetailsText = string.Empty;
+
     public DashboardViewModel(
         ILocalDashboardQueryService dashboardQueries,
         INetworkConfigurationStore networkConfiguration,
@@ -136,6 +140,7 @@ public sealed partial class DashboardViewModel : ObservableObject
     public IRelayCommand<string> NavigateCommand { get; }
 
     public event Action<string>? NavigationRequested;
+    public event Action? SyncCompleted;
 
     public ObservableCollection<DashboardStatViewModel> Stats { get; } = new();
     public ObservableCollection<DashboardQuickActionViewModel> QuickActions { get; } = new();
@@ -156,6 +161,13 @@ public sealed partial class DashboardViewModel : ObservableObject
 
     public IReadOnlyList<DashboardSalesPoint> SalesAxisTimeline =>
         SalesTimeline.Where(x => x.Hour % 2 == 0).ToList();
+
+    public bool HasSalesData => SalesTimeline.Any(x => x.Sales > 0m);
+
+    public string SalesChartEmptyText => Translate(
+        "No completed sales for this period",
+        "در این بازه فروش تکمیل‌شده‌ای وجود ندارد",
+        "د دې مودې لپاره بشپړ شوي خرڅلاو نشته");
 
     public PointCollection SalesChartPoints { get; private set; } = new();
     public PointCollection SalesAreaPoints { get; private set; } = new();
@@ -491,10 +503,15 @@ public sealed partial class DashboardViewModel : ObservableObject
         if (dispatcher is null || dispatcher.CheckAccess())
         {
             SyncStatusText = result.Message;
+            SyncDetailsText = result.Details ?? string.Empty;
             return;
         }
 
-        dispatcher.Invoke(() => SyncStatusText = result.Message);
+        dispatcher.Invoke(() =>
+        {
+            SyncStatusText = result.Message;
+            SyncDetailsText = result.Details ?? string.Empty;
+        });
     }
 
     public async Task SyncNowAsync()
@@ -515,7 +532,10 @@ public sealed partial class DashboardViewModel : ObservableObject
             SyncStatusText = Translate("Synchronizing…", "در حال همگام‌سازی…", "همغږي روانه ده…");
             var result = await _cloudSync.SyncOnceAsync();
             SyncStatusText = result.Message;
+            SyncDetailsText = result.Details ?? string.Empty;
             StatusText = result.Message;
+            if (result.State == BusinessOS.Pharmacy.Application.Abstractions.Sync.CloudSyncRunState.Synced)
+                SyncCompleted?.Invoke();
 
             var kind = result.State switch
             {
@@ -543,20 +563,17 @@ public sealed partial class DashboardViewModel : ObservableObject
     {
         LicenseFeatures.Clear();
 
-        if (mode == DeploymentMode.Client)
+        if (activation is null)
         {
-            PlanLabel = Translate("Main Server", "سرور اصلی", "اصلي سرور");
-            LicenseValidityText = Translate(
-                "License is managed by the Main Pharmacy Server",
-                "مجوز توسط سرور اصلی دواخانه مدیریت می‌شود",
-                "جواز د اصلي درملتون سرور لخوا اداره کېږي");
-            LicenseDaysRemainingText = string.Empty;
-            LicenseProgressValue = 100;
-        }
-        else if (activation is null)
-        {
-            PlanLabel = Translate("License", "مجوز", "جواز");
-            LicenseValidityText = Translate("Activation required", "فعال‌سازی لازم است", "فعالول اړین دي");
+            PlanLabel = mode == DeploymentMode.Client
+                ? Translate("Main Server", "سرور اصلی", "اصلي سرور")
+                : Translate("License", "مجوز", "جواز");
+            LicenseValidityText = mode == DeploymentMode.Client
+                ? Translate(
+                    "License is managed by the Darmaltoon Main Server",
+                    "مجوز توسط سرور اصلی درملتون مدیریت می‌شود",
+                    "جواز د درملتون اصلي سرور لخوا اداره کېږي")
+                : Translate("Activation required", "فعال‌سازی لازم است", "فعالول اړین دي");
             LicenseDaysRemainingText = string.Empty;
             LicenseProgressValue = 0;
         }
@@ -586,9 +603,8 @@ public sealed partial class DashboardViewModel : ObservableObject
                 displayStarts = now < displayExpires ? now : displayExpires.AddDays(-1);
             }
 
-            var totalSeconds = Math.Max(1, (displayExpires - displayStarts).TotalSeconds);
-            var remainingSeconds = Math.Clamp((displayExpires - now).TotalSeconds, 0, totalSeconds);
-            LicenseProgressValue = remainingSeconds / totalSeconds * 100d;
+            var remainingSeconds = Math.Clamp((displayExpires - now).TotalSeconds, 0, SubscriptionYearDays * 86400d);
+            LicenseProgressValue = remainingSeconds / (SubscriptionYearDays * 86400d) * 100d;
 
             LicenseValidityText = Translate(
                 $"Valid until {displayExpires:dd MMMM yyyy}",
@@ -684,6 +700,8 @@ public sealed partial class DashboardViewModel : ObservableObject
         OnPropertyChanged(nameof(RecentTransactions));
         OnPropertyChanged(nameof(SalesTimeline));
         OnPropertyChanged(nameof(SalesAxisTimeline));
+        OnPropertyChanged(nameof(HasSalesData));
+        OnPropertyChanged(nameof(SalesChartEmptyText));
         OnPropertyChanged(nameof(SalesTotalText));
         OnPropertyChanged(nameof(SalesInvoiceCountText));
         OnPropertyChanged(nameof(AverageInvoiceText));

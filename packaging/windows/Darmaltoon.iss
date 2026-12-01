@@ -21,7 +21,7 @@
 #endif
 
 #define MyAppName "Darmaltoon"
-#define MyPublisher "BusinessOS.af"
+#define MyPublisher "Darmaltoon"
 #define MyAppExeName "Darmaltoon.exe"
 #define MyServiceName "BusinessOS Pharmacy Local Server"
 #define MyServiceExe "{app}\Server\BusinessOS.Pharmacy.LocalServer.exe"
@@ -32,8 +32,8 @@ AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppVerName={#MyAppName} {#MyAppVersion} - {#ModeLabel}
 AppPublisher={#MyPublisher}
-AppPublisherURL=https://businessos.af
-AppSupportURL=https://businessos.af
+AppPublisherURL=https://darmaltoon.com
+AppSupportURL=https://darmaltoon.com
 DefaultDirName={autopf64}\BusinessOS\Darmaltoon
 DefaultGroupName=BusinessOS
 DisableProgramGroupPage=yes
@@ -62,9 +62,9 @@ VersionInfoCompany={#MyPublisher}
 VersionInfoDescription=Darmaltoon Pharmacy Management Setup
 VersionInfoProductName=Darmaltoon
 VersionInfoProductVersion={#MyAppVersion}
-AppComments=Premium pharmacy management by BusinessOS.af
+AppComments=Premium pharmacy management by Darmaltoon
 AppContact=BusinessOS Support
-AppCopyright=Copyright (c) BusinessOS.af
+AppCopyright=Copyright (c) Darmaltoon
 #if AppIconFile != ""
 SetupIconFile={#AppIconFile}
 #endif
@@ -116,7 +116,7 @@ begin
   WizardForm.WelcomeLabel1.Caption := 'Welcome to Darmaltoon';
   WizardForm.WelcomeLabel2.Caption :=
     'Install Darmaltoon {#MyAppVersion} — {#ModeLabel}' + #13#10 + #13#10 +
-    'Secure, local-first pharmacy management by BusinessOS.af.' + #13#10 +
+    'Secure, local-first pharmacy management by Darmaltoon.' + #13#10 +
     'Choose your shortcut preference on the next steps, then Setup will handle the rest.';
 end;
 

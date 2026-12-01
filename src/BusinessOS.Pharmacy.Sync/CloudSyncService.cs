@@ -10,16 +10,7 @@ namespace BusinessOS.Pharmacy.Sync;
 public sealed class CloudSyncService : ICloudSyncService
 {
     private static readonly string[] PullStreams =
-    [
-        "branches",
-        "stock_locations",
-        "medicines",
-        "customers",
-        "inventory",
-        "permissions",
-        "roles",
-        "users",
-    ];
+        ["branches", "stock_locations", "medicines", "inventory", "purchase_orders", "suppliers", "customers", "permissions", "roles", "users", "sales", "purchase_invoices", "supplier_payments", "inventory_adjustments", "expenses", "cashier_shifts", "daily_closings"];
 
     private readonly ICloudSyncStore _store;
     private readonly ICloudSyncTransport _transport;
@@ -62,7 +53,18 @@ public sealed class CloudSyncService : ICloudSyncService
         await _gate.WaitAsync(cancellationToken);
         try
         {
-            LastResult = await RunCoreAsync(cancellationToken);
+            try
+            {
+                LastResult = await RunCoreAsync(cancellationToken);
+            }
+            catch (Exception exception)
+            {
+                LastResult = new(
+                    CloudSyncRunState.Failed,
+                    "Darmaltoon cloud sync failed. Open Details for diagnostic information.",
+                    AttemptedAt: _clock.UtcNow,
+                    Details: exception.ToString());
+            }
             ResultUpdated?.Invoke(LastResult);
             return LastResult;
         }
@@ -81,7 +83,7 @@ public sealed class CloudSyncService : ICloudSyncService
         {
             return new(
                 CloudSyncRunState.DisabledForClientTerminal,
-                "Client Terminals synchronize through the Main Pharmacy Server, not directly with BusinessOS cloud.",
+                "Client Terminals synchronize through the Main Pharmacy Server, not directly with Darmaltoon cloud.",
                 AttemptedAt: now);
         }
 
@@ -173,37 +175,26 @@ public sealed class CloudSyncService : ICloudSyncService
         }
 
         var accessToken = protectedSession.AccessToken;
-
         CloudSyncPlatformPolicy policy;
         try
         {
-            policy = await _transport.GetPolicyAsync(
-                accessToken,
-                cancellationToken);
+            policy = await _transport.GetPolicyAsync(accessToken, cancellationToken);
         }
         catch (CloudSyncAuthorizationException exception)
         {
-            return new(
-                CloudSyncRunState.LicenseRejected,
-                exception.Message,
-                AttemptedAt: now);
+            return new(CloudSyncRunState.LicenseRejected, exception.Message, AttemptedAt: now);
         }
         catch (CloudSyncTransportException exception)
         {
             return new(
-                exception.Retryable
-                    ? CloudSyncRunState.Offline
-                    : CloudSyncRunState.Failed,
+                exception.Retryable ? CloudSyncRunState.Offline : CloudSyncRunState.Failed,
                 exception.Message,
                 AttemptedAt: now);
         }
 
         if (!policy.Enabled)
         {
-            return new(
-                CloudSyncRunState.DisabledByPlatform,
-                policy.Message,
-                AttemptedAt: now);
+            return new(CloudSyncRunState.DisabledByPlatform, policy.Message, AttemptedAt: now);
         }
 
         var pushed = 0;
@@ -277,7 +268,7 @@ public sealed class CloudSyncService : ICloudSyncService
                         entitlement.TenantId,
                         item.IdempotencyKey,
                         "missing_ack",
-                        "BusinessOS cloud did not acknowledge this synchronization event.",
+                        "Darmaltoon cloud did not acknowledge this synchronization event.",
                         retryable: true,
                         nextAttemptAt: now + RetryDelay(item.AttemptCount + 1),
                         cancellationToken);
@@ -299,34 +290,24 @@ public sealed class CloudSyncService : ICloudSyncService
                     continue;
                 }
 
-                var rejectionCode =
-                    acknowledgement.Code ?? "rejected";
+                var rejectionCode = acknowledgement.Code ?? "rejected";
                 var canAutoRepairReference =
                     !acknowledgement.Retryable &&
-                    string.Equals(
-                        rejectionCode,
-                        "reference_missing",
-                        StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(rejectionCode, "reference_missing", StringComparison.OrdinalIgnoreCase) &&
                     item.AttemptCount < 2;
-                var retryable =
-                    acknowledgement.Retryable ||
-                    canAutoRepairReference;
+                var retryable = acknowledgement.Retryable || canAutoRepairReference;
 
                 if (!retryable)
-                {
                     runConflicts++;
-                }
                 else if (canAutoRepairReference)
-                {
                     referenceRepairsQueued++;
-                }
 
                 await _store.MarkRejectedAsync(
                     entitlement.TenantId,
                     item.IdempotencyKey,
                     rejectionCode,
                     acknowledgement.Message ??
-                    "BusinessOS cloud rejected this synchronization event.",
+                    "Darmaltoon cloud rejected this synchronization event.",
                     retryable,
                     retryable
                         ? now + RetryDelay(item.AttemptCount + 1)
@@ -420,8 +401,8 @@ public sealed class CloudSyncService : ICloudSyncService
             totalConflicts > 0
                 ? $"{totalConflicts} cloud synchronization conflict(s) require review; local pharmacy data was not changed."
                 : referenceRepairsQueued > 0
-                    ? $"BusinessOS cloud synchronization completed; {referenceRepairsQueued} reference issue(s) were queued for automatic repair and retry."
-                    : "BusinessOS cloud synchronization completed.",
+                    ? $"Darmaltoon cloud synchronization completed; {referenceRepairsQueued} reference issue(s) were queued for automatic repair and retry."
+                    : "Darmaltoon cloud synchronization completed.",
             AttemptedAt: now,
             SucceededAt: _clock.UtcNow,
             Pushed: pushed,

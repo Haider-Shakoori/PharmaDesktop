@@ -78,7 +78,7 @@ public static class DesktopHost
                     var syncOptions = new CloudSyncOptions(
                         syncSection["BaseUrl"] ??
                         context.Configuration["BusinessOS:Licensing:BaseUrl"] ??
-                        "https://pharmacy.businessos.af",
+                        "https://darmaltoon.com",
                         syncSection["PushPath"] ??
                         "/api/v1/desktop/sync/push",
                         syncSection["PullPath"] ??

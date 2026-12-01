@@ -20,7 +20,11 @@ public sealed record CloudSyncOptions(
             !string.IsNullOrEmpty(uri.Query) ||
             !string.IsNullOrEmpty(uri.Fragment))
             throw new InvalidOperationException(
-                "BusinessOS cloud synchronization requires an HTTPS base URL.");
+                "Darmaltoon cloud synchronization requires an HTTPS base URL.");
+
+        if (!string.Equals(uri.Host, "darmaltoon.com", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException(
+                "Darmaltoon cloud synchronization must use https://darmaltoon.com.");
 
         if (!IsApiPath(PushPath) || !IsApiPath(PullPath) || !IsApiPath(StatusPath))
             throw new InvalidOperationException(

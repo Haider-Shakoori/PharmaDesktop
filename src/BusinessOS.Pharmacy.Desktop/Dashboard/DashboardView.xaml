@@ -567,6 +567,23 @@
                                                     </DataTemplate>
                                                 </ItemsControl.ItemTemplate>
                                             </ItemsControl>
+                                            <TextBlock Text="{Binding SalesChartEmptyText}"
+                                                       Canvas.Left="250"
+                                                       Canvas.Top="78"
+                                                       Foreground="{DynamicResource TextMutedBrush}"
+                                                       FontSize="13"
+                                                       FontStyle="Italic">
+                                                <TextBlock.Style>
+                                                    <Style TargetType="TextBlock">
+                                                        <Setter Property="Visibility" Value="Collapsed" />
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding HasSalesData}" Value="False">
+                                                                <Setter Property="Visibility" Value="Visible" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </TextBlock.Style>
+                                            </TextBlock>
                                         </Canvas>
                                     </Viewbox>
                                     <Viewbox Height="16" Stretch="Fill">

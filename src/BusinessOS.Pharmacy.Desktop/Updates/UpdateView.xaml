@@ -45,6 +45,7 @@
                 <Button Content="{Binding CheckLabel}" Command="{Binding CheckCommand}" Padding="14,8" Margin="0,0,8,0"/>
                 <Button Content="{Binding DownloadLabel}" Command="{Binding DownloadCommand}" Padding="14,8" Margin="0,0,8,0"/>
                 <Button Content="{Binding InstallLabel}" Command="{Binding InstallCommand}" Padding="14,8"/>
+                <Button Content="{Binding SyncNowLabel}" Command="{Binding SyncNowCommand}" Padding="14,8" Margin="8,0,0,0"/>
             </StackPanel>
 
             <Border Grid.Row="4" Margin="0,24,0,0"

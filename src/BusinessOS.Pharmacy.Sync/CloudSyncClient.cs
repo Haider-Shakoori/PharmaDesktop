@@ -121,7 +121,7 @@ public sealed class CloudSyncClient : ICloudSyncTransport, IDisposable
             JsonOptions,
             cancellationToken)
             ?? throw new CloudSyncTransportException(
-                "The BusinessOS sync server returned an empty push response.",
+                "The Darmaltoon cloud sync server returned an empty push response.",
                 retryable: true);
 
         return envelope.Data.Results
@@ -160,7 +160,7 @@ public sealed class CloudSyncClient : ICloudSyncTransport, IDisposable
             JsonOptions,
             cancellationToken)
             ?? throw new CloudSyncTransportException(
-                "The BusinessOS sync server returned an empty pull response.",
+                "The Darmaltoon cloud sync server returned an empty pull response.",
                 retryable: true);
 
         if (!string.Equals(
@@ -168,7 +168,7 @@ public sealed class CloudSyncClient : ICloudSyncTransport, IDisposable
                 stream,
                 StringComparison.OrdinalIgnoreCase))
             throw new CloudSyncTransportException(
-                "The BusinessOS sync server returned the wrong synchronization stream.",
+                "The Darmaltoon cloud sync server returned the wrong synchronization stream.",
                 retryable: false);
 
         var records = new List<CloudSyncRemoteRecord>(
@@ -261,7 +261,7 @@ public sealed class CloudSyncClient : ICloudSyncTransport, IDisposable
                 response.Dispose();
                 throw new CloudSyncTransportException(
                     message ??
-                    $"BusinessOS cloud synchronization failed with HTTP {statusCode}.",
+                    $"Darmaltoon cloud synchronization failed with HTTP {statusCode}.",
                     retryable);
             }
 
@@ -279,14 +279,14 @@ public sealed class CloudSyncClient : ICloudSyncTransport, IDisposable
             when (!cancellationToken.IsCancellationRequested)
         {
             throw new CloudSyncTransportException(
-                "BusinessOS cloud synchronization timed out.",
+                "Darmaltoon cloud synchronization timed out.",
                 retryable: true,
                 exception);
         }
         catch (HttpRequestException exception)
         {
             throw new CloudSyncTransportException(
-                "BusinessOS cloud synchronization is temporarily unreachable.",
+                "Darmaltoon cloud synchronization is temporarily unreachable.",
                 retryable: true,
                 exception);
         }

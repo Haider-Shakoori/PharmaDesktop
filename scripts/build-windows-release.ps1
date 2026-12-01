@@ -176,7 +176,7 @@ $checksums | Set-Content (Join-Path $outputRoot "SHA256SUMS.txt") -Encoding asci
 
 $manifest = [ordered]@{
     product = "Darmaltoon"
-    publisher = "BusinessOS.af"
+    publisher = "Darmaltoon"
     version = $Version
     runtime = $RuntimeIdentifier
     self_contained = $true

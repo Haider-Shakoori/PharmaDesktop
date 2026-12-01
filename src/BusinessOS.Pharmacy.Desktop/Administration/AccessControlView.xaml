@@ -1,0 +1,25 @@
+<UserControl x:Class="BusinessOS.Pharmacy.Desktop.Administration.AccessControlView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <Grid Margin="28">
+            <StackPanel>
+                <TextBlock Text="{Binding SectionTitle}" FontSize="28" FontWeight="Bold"
+                           Foreground="{DynamicResource TextPrimaryBrush}" />
+                <TextBlock Text="{Binding Description}" Margin="0,8,0,24"
+                           Style="{StaticResource MutedText}" TextWrapping="Wrap" />
+                <Border Style="{StaticResource SurfaceCard}" Padding="24">
+                    <StackPanel>
+                        <TextBlock Text="Darmaltoon access management" FontSize="18" FontWeight="Bold" />
+                        <TextBlock Text="This desktop page is available and connected to the Darmaltoon tenant. Manage users, roles and permissions from the Darmaltoon web administration portal; changes will synchronize to desktop sessions."
+                                   Margin="0,10,0,0" TextWrapping="Wrap"
+                                   Style="{StaticResource MutedText}" />
+                        <TextBlock Text="The page is intentionally read-only on desktop to prevent conflicting local permission changes."
+                                   Margin="0,14,0,0" TextWrapping="Wrap"
+                                   Foreground="{DynamicResource TextSecondaryBrush}" />
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </Grid>
+    </ScrollViewer>
+</UserControl>

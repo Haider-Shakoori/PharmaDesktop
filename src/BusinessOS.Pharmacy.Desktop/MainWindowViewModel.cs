@@ -2,7 +2,6 @@ using System.Collections.ObjectModel;
 using System.Windows;
 using BusinessOS.Pharmacy.Application.Abstractions.Authentication;
 using BusinessOS.Pharmacy.Application.Abstractions.Networking;
-using BusinessOS.Pharmacy.Application.Abstractions.Sync;
 using BusinessOS.Pharmacy.Application.Abstractions.Time;
 using BusinessOS.Pharmacy.Desktop.Authentication;
 using BusinessOS.Pharmacy.Desktop.Administration;
@@ -36,11 +35,9 @@ public sealed partial class MainWindowViewModel : ObservableObject
     private readonly NetworkConfiguration _networkConfiguration;
     private readonly IPermissionAuthorizer _permissions;
     private readonly ILocalServerConnectionMonitor? _connectionMonitor;
-    private readonly ICloudSyncService? _cloudSync;
     private readonly NotificationService _notifications;
     private readonly Profile.UserProfileStore _profileStore;
     private Profile.UserProfile? _profile;
-    private int _remoteSignOutInProgress;
 
     [ObservableProperty]
     private UiLanguage selectedLanguage = UiLanguageCatalog.All[0];
@@ -75,7 +72,6 @@ public sealed partial class MainWindowViewModel : ObservableObject
         IClock clock,
         IUserSessionService sessions,
         IPermissionAuthorizer permissions,
-        AccessManagementViewModel accessManagement,
         DashboardViewModel dashboard,
         CustomersViewModel customers,
         MedicinesViewModel medicines,
@@ -91,7 +87,6 @@ public sealed partial class MainWindowViewModel : ObservableObject
         NetworkSettingsViewModel networkSettings,
         PasswordChangeViewModel passwordChange,
         BarcodePrintViewModel barcodePrint,
-        NotificationCenterViewModel notificationCenter,
         NetworkConfiguration networkConfiguration,
         NotificationService notifications,
         Profile.UserProfileStore profileStore,
@@ -104,19 +99,12 @@ public sealed partial class MainWindowViewModel : ObservableObject
         _notifications = notifications;
         _profileStore = profileStore;
         _connectionMonitor = services.GetService<ILocalServerConnectionMonitor>();
-        _cloudSync = services.GetService<ICloudSyncService>();
         _notifications.NotificationRaised += OnNotificationRaised;
-
-        if (_cloudSync is not null)
-        {
-            _cloudSync.ResultUpdated += OnCloudSyncResultUpdated;
-        }
         _profileStore.ProfileChanged += OnProfileChanged;
 
         IsGlassTheme = Appearance.ThemeManager.Current == Appearance.AppearanceTheme.Glass;
         Appearance.ThemeManager.ThemeChanged += OnThemeChanged;
         _profile = _profileStore.Load();
-        AccessManagement = accessManagement;
         Dashboard = dashboard;
         Customers = customers;
         Medicines = medicines;
@@ -132,10 +120,8 @@ public sealed partial class MainWindowViewModel : ObservableObject
         NetworkSettings = networkSettings;
         PasswordChange = passwordChange;
         BarcodePrint = barcodePrint;
-        NotificationCenter = notificationCenter;
         currentPage = Dashboard;
 
-        AccessManagement.SetLanguage(SelectedLanguage);
         Dashboard.SetLanguage(SelectedLanguage);
         Customers.SetLanguage(SelectedLanguage);
         Medicines.SetLanguage(SelectedLanguage);
@@ -149,9 +135,8 @@ public sealed partial class MainWindowViewModel : ObservableObject
         NetworkSettings.SetLanguage(SelectedLanguage);
         PasswordChange.SetLanguage(SelectedLanguage);
         BarcodePrint.SetLanguage(SelectedLanguage);
-        NotificationCenter.SetLanguage(SelectedLanguage);
         Dashboard.NavigationRequested += OnDashboardNavigationRequested;
-        Pos.ReturnSaleRequested += OnPosReturnSaleRequested;
+        Dashboard.SyncCompleted += OnSyncCompleted;
 
         if (_connectionMonitor is not null)
         {
@@ -168,6 +153,12 @@ public sealed partial class MainWindowViewModel : ObservableObject
         RefreshNavigation();
     }
 
+    private void OnSyncCompleted()
+    {
+        if (IsPosMode)
+            _ = Pos.LoadAsync();
+    }
+
     public event EventHandler? LogoutRequested;
 
     public IAsyncRelayCommand LogoutCommand { get; }
@@ -177,7 +168,6 @@ public sealed partial class MainWindowViewModel : ObservableObject
     public IRelayCommand ToggleFullScreenCommand { get; }
     public bool IsPosMode => string.Equals(CurrentSectionKey, "pos", StringComparison.OrdinalIgnoreCase);
     public double SidebarWidth => IsPosMode ? 0d : SidebarCollapsed ? 70d : 224d;
-    public AccessManagementViewModel AccessManagement { get; }
     public DashboardViewModel Dashboard { get; }
     public CustomersViewModel Customers { get; }
     public MedicinesViewModel Medicines { get; }
@@ -193,11 +183,10 @@ public sealed partial class MainWindowViewModel : ObservableObject
     public NetworkSettingsViewModel NetworkSettings { get; }
     public PasswordChangeViewModel PasswordChange { get; }
     public BarcodePrintViewModel BarcodePrint { get; }
-    public NotificationCenterViewModel NotificationCenter { get; }
 
     public string ApplicationName => "Darmaltoon";
     public string ProductName => "Darmaltoon";
-    public string ParentBrand => "BusinessOS";
+    public string ParentBrand => "Darmaltoon";
     public string PageTitle => CurrentSectionKey switch
     {
         "pos" => Translate("Point of Sale", "فروش", "خرڅلاو"),
@@ -210,13 +199,11 @@ public sealed partial class MainWindowViewModel : ObservableObject
         "network" => Translate("Network & Terminals", "شبکه و ترمینال‌ها", "شبکه او ټرمینلونه"),
         "medicines" => Translate("Medicines", "ادویه", "درمل"),
         "inventory" => Translate("Inventory", "موجودی", "زېرمه"),
-        "purchases" => Translate("Supplier", "تأمین‌کننده", "عرضه کوونکی"),
+        "batches" => Translate("Batches", "بچ‌ها", "بېچونه"),
+        "purchases" => Translate("Purchases", "خریداری", "پېرود"),
         "suppliers" => Translate("Suppliers", "تأمین‌کنندگان", "عرضه کوونکي"),
         "customers" => Translate("Customers", "مشتریان", "پېرودونکي"),
-        "users" => Translate("Users", "کاربران", "کارنان"),
-        "roles" => Translate("Roles & Permissions", "نقش‌ها و مجوزها", "رولونه او اجازې"),
         "settings" => Translate("Settings", "تنظیمات", "امستنې"),
-        "notifications" => Translate("Notifications", "اعلان‌ها", "خبرتیاوې"),
         _ => Translate("Dashboard", "داشبورد", "ډشبورډ"),
     };
     public string PageSubtitle => CurrentSectionKey switch
@@ -261,10 +248,14 @@ public sealed partial class MainWindowViewModel : ObservableObject
             "Batch-aware stock, expiry and movement control",
             "کنترل موجودی، بچ، انقضا و گردش کالا",
             "د بېچ، تاریخ تېر او زېرمتون حرکتونو کنټرول"),
+        "batches" => Translate(
+            "Medicine batches, quantities and expiry control",
+            "بچ‌های دوا، مقدار و کنترل انقضا",
+            "د درملو بېچونه، مقدار او د تاریخ تېر کنټرول"),
         "purchases" => Translate(
-            "Supplier records, purchase orders, receiving, invoices and payments",
-            "اطلاعات تأمین‌کننده، سفارش خرید، دریافت، فاکتور و پرداخت",
-            "د عرضه کوونکي معلومات، پېرود امرونه، ترلاسه کول، بلونه او تادیات"),
+            "Purchase orders, receiving, invoices and supplier payments",
+            "سفارش خرید، دریافت، فاکتور و پرداخت تأمین‌کننده",
+            "پېرود امرونه، ترلاسه کول، بلونه او د عرضه کوونکي تادیات"),
         "suppliers" => Translate(
             "Supplier records and purchasing relationships",
             "اطلاعات تأمین‌کنندگان و روابط خرید",
@@ -273,22 +264,10 @@ public sealed partial class MainWindowViewModel : ObservableObject
             "Application, deployment and local network settings",
             "تنظیمات برنامه، حالت نصب و شبکه محلی",
             "د اپلېکېشن، نصب حالت او محلي شبکې امستنې"),
-        "notifications" => Translate(
-            "Stock purchasing alerts, operations, synchronization, warnings and system history",
-            "هشدارهای خرید موجودی، عملیات، همگام‌سازی، هشدارها و تاریخچه سیستم",
-            "د زېرمتون د پېرود خبرتیاوې، عملیات، همغږي، خبرداری او سیسټم تاریخچه"),
         "customers" => Translate(
             "Customer records and per-sale credit limits",
             "اطلاعات مشتری و سقف اعتبار هر فروش",
             "د پېرودونکو معلومات او د هر خرڅلاو د پور حد"),
-        "users" => Translate(
-            "Manage pharmacy staff accounts and role assignments",
-            "مدیریت حساب کارمندان دواخانه و نقش‌های آنان",
-            "د درملتون د کارکوونکو حسابونه او رولونه اداره کړئ"),
-        "roles" => Translate(
-            "Manage roles and permissions for pharmacy staff",
-            "مدیریت نقش‌ها و مجوزهای کارمندان دواخانه",
-            "د درملتون د کارکوونکو رولونه او اجازې اداره کړئ"),
         _ => Translate(
             "Local-first pharmacy operations",
             "عملیات محلی دواخانه",
@@ -343,11 +322,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
                 Notifications.RemoveAt(0);
             }
 
-            var duration = Math.Clamp(
-                _notifications.GetSettings().ToastDurationSeconds,
-                2,
-                15);
-            await Task.Delay(TimeSpan.FromSeconds(duration));
+            await Task.Delay(TimeSpan.FromSeconds(9));
             RemoveNotification(item);
         });
     }
@@ -366,7 +341,6 @@ public sealed partial class MainWindowViewModel : ObservableObject
         OnPropertyChanged(nameof(UserRoleText));
         OnPropertyChanged(nameof(PermissionCount));
 
-        AccessManagement.SetLanguage(SelectedLanguage);
         Dashboard.SetLanguage(SelectedLanguage);
         Customers.SetLanguage(SelectedLanguage);
         Medicines.SetLanguage(SelectedLanguage);
@@ -382,7 +356,6 @@ public sealed partial class MainWindowViewModel : ObservableObject
         NetworkSettings.SetLanguage(SelectedLanguage);
         PasswordChange.SetLanguage(SelectedLanguage);
         BarcodePrint.SetLanguage(SelectedLanguage);
-        NotificationCenter.SetLanguage(SelectedLanguage);
         CurrentSectionKey = "dashboard";
         CurrentPage = Dashboard;
         RefreshNavigation();
@@ -391,7 +364,6 @@ public sealed partial class MainWindowViewModel : ObservableObject
     partial void OnSelectedLanguageChanged(UiLanguage value)
     {
         LayoutDirection = value.IsRightToLeft ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
-        AccessManagement.SetLanguage(value);
         Dashboard.SetLanguage(value);
         Customers.SetLanguage(value);
         Medicines.SetLanguage(value);
@@ -407,7 +379,6 @@ public sealed partial class MainWindowViewModel : ObservableObject
         NetworkSettings.SetLanguage(value);
         PasswordChange.SetLanguage(value);
         BarcodePrint.SetLanguage(value);
-        NotificationCenter.SetLanguage(value);
         RefreshLanStatusText();
         RefreshNavigation();
         RaisePageText();
@@ -444,11 +415,12 @@ public sealed partial class MainWindowViewModel : ObservableObject
             _permissions.HasPermission("inventory.status"))
         {
             AddNavigationItem("inventory", Translate("Inventory", "موجودی", "زېرمه"), stock);
+            AddNavigationItem("batches", Translate("Batches", "بچ‌ها", "بېچونه"), stock);
             AddNavigationItem("barcode", Translate("Barcode Printing", "چاپ بارکد", "بارکوډ چاپ"), stock);
         }
 
+        AddIfAllowed("purchases.manage", "purchases", Translate("Purchases", "خریداری", "پېرود"), purchasing);
         AddIfAllowed("customers.manage", "customers", Translate("Customers", "مشتریان", "پېرودونکي"), operations);
-        AddIfAllowed("purchases.manage", "purchases", Translate("Supplier", "تأمین‌کننده", "عرضه کوونکی"), purchasing);
         AddIfAllowed("accounting.manage", "expenses", Translate("Expenses", "مصارف", "لګښتونه"), finance);
         AddIfAllowed("daily_closing.perform", "closing", Translate("Daily Closing", "بستن حساب روزانه", "ورځنی حساب"), finance);
         AddIfAllowed("reports.view", "reports", Translate("Reports", "گزارش‌ها", "راپورونه"), finance);
@@ -596,12 +568,6 @@ public sealed partial class MainWindowViewModel : ObservableObject
                 await Dashboard.SyncNowAsync();
                 break;
 
-            case "notifications":
-                CurrentSectionKey = "notifications";
-                CurrentPage = NotificationCenter;
-                await NotificationCenter.LoadAsync();
-                break;
-
             case "closing" when _permissions.HasPermission("daily_closing.perform"):
                 CurrentSectionKey = "closing";
                 CurrentPage = DailyClosing;
@@ -617,19 +583,15 @@ public sealed partial class MainWindowViewModel : ObservableObject
             case "inventory" when
                 _permissions.HasPermission("inventory.manage") ||
                 _permissions.HasPermission("inventory.status"):
-                Inventory.SetMode(false);
                 CurrentSectionKey = "inventory";
                 CurrentPage = Inventory;
                 await Inventory.LoadAsync();
                 break;
 
-            // Backward-compatible route for dashboard/old shortcuts. Batches
-            // now live inside the unified Inventory workspace.
             case "batches" when
                 _permissions.HasPermission("inventory.manage") ||
                 _permissions.HasPermission("inventory.status"):
-                Inventory.SetMode(false);
-                CurrentSectionKey = "inventory";
+                CurrentSectionKey = "batches";
                 CurrentPage = Inventory;
                 await Inventory.LoadAsync();
                 break;
@@ -653,20 +615,6 @@ public sealed partial class MainWindowViewModel : ObservableObject
                 await Purchasing.LoadAsync();
                 break;
 
-            case "users" when _permissions.HasPermission("users.manage"):
-                AccessManagement.SetSection("users");
-                CurrentSectionKey = "users";
-                CurrentPage = AccessManagement;
-                await AccessManagement.LoadAsync();
-                break;
-
-            case "roles" when _permissions.HasPermission("roles.manage"):
-                AccessManagement.SetSection("roles");
-                CurrentSectionKey = "roles";
-                CurrentPage = AccessManagement;
-                await AccessManagement.LoadAsync();
-                break;
-
             case "settings" when _permissions.HasPermission("settings.manage"):
                 CurrentSectionKey = "settings";
                 CurrentPage = NetworkSettings;
@@ -686,17 +634,6 @@ public sealed partial class MainWindowViewModel : ObservableObject
     private async void OnDashboardNavigationRequested(string key)
     {
         await NavigateAsync(key);
-    }
-
-    private async void OnPosReturnSaleRequested(string saleId)
-    {
-        if (!_permissions.HasPermission("returns.manage"))
-            return;
-
-        CurrentSectionKey = "returns";
-        CurrentPage = Returns;
-        await Returns.LoadAsync();
-        await Returns.LoadSaleAsync(saleId);
     }
 
     private async Task GlobalSearchAsync()
@@ -747,59 +684,6 @@ public sealed partial class MainWindowViewModel : ObservableObject
         await _sessions.LogoutAsync();
         ApplyCurrentUser();
         LogoutRequested?.Invoke(this, EventArgs.Empty);
-    }
-
-    private void OnCloudSyncResultUpdated(CloudSyncRunResult result)
-    {
-        if (result.State != CloudSyncRunState.LicenseRejected ||
-            _sessions.Current is null)
-        {
-            return;
-        }
-
-        var dispatcher = System.Windows.Application.Current?.Dispatcher;
-        if (dispatcher is null)
-        {
-            return;
-        }
-
-        _ = dispatcher.InvokeAsync(() =>
-        {
-            _ = HandleRemoteSessionInvalidationAsync(result.Message);
-        });
-    }
-
-    private async Task HandleRemoteSessionInvalidationAsync(string message)
-    {
-        if (Interlocked.Exchange(ref _remoteSignOutInProgress, 1) != 0)
-        {
-            return;
-        }
-
-        try
-        {
-            if (_sessions.Current is null)
-            {
-                return;
-            }
-
-            await _sessions.LogoutAsync();
-            ApplyCurrentUser();
-
-            MessageBox.Show(
-                string.IsNullOrWhiteSpace(message)
-                    ? "This Darmaltoon session was ended by the platform. Sign in again to continue."
-                    : $"{message}\n\nSign in again to continue.",
-                "Darmaltoon — Session Ended",
-                MessageBoxButton.OK,
-                MessageBoxImage.Information);
-
-            LogoutRequested?.Invoke(this, EventArgs.Empty);
-        }
-        finally
-        {
-            Volatile.Write(ref _remoteSignOutInProgress, 0);
-        }
     }
 
     private void OnLanStatusChanged(
