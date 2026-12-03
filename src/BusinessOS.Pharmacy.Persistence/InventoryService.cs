@@ -531,6 +531,13 @@ public sealed class InventoryService : IInventoryService
         adjustment.PostedAt = _clock.UtcNow;
         adjustment.UpdatedAt = adjustment.PostedAt.Value;
 
+        var medicine = await context.Set<MedicineEntity>()
+            .SingleAsync(x => x.Id == batch.MedicineId, cancellationToken);
+        var location = await context.Set<StockLocationEntity>()
+            .SingleAsync(x => x.Id == batch.StockLocationId, cancellationToken);
+        CloudSyncOutboxWriter.QueueInventoryAdjustment(
+            context, _sessions.Current, adjustment, line, batch, medicine, location, _clock.UtcNow);
+
         await context.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
 

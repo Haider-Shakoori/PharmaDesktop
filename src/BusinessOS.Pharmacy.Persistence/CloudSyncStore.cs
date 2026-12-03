@@ -41,6 +41,15 @@ public sealed class CloudSyncStore(
             .Where(x =>
                 x.NextAttemptAt is null ||
                 x.NextAttemptAt <= now)
+            .OrderBy(x => x.EventType switch
+            {
+                "medicine.upsert" => 0,
+                "goods.receipt.posted" => 1,
+                "inventory.adjusted" => 2,
+                "sale.completed" => 3,
+                _ => 4,
+            })
+            .ThenBy(x => x.CreatedAt)
             .Take(take)
             .Select(x => new CloudSyncOutboxItem(
                 x.Id,

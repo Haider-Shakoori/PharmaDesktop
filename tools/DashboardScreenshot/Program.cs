@@ -140,6 +140,8 @@ internal static class Program
         {
             var pos = new PosViewModel(
                 new FakePosService(),
+                null!,
+                session,
                 permissions,
                 clock,
                 new FakeReceiptPrinter(),
@@ -185,6 +187,8 @@ internal static class Program
         {
             var pos = new PosViewModel(
                 new FakePosService(),
+                null!,
+                session,
                 permissions,
                 clock,
                 new FakeReceiptPrinter(),
@@ -219,6 +223,8 @@ internal static class Program
 
             var pos = new PosViewModel(
                 new FakePosService(),
+                null!,
+                session,
                 permissions,
                 clock,
                 new FakeReceiptPrinter(),

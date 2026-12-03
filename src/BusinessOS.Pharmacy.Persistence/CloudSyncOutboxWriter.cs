@@ -82,6 +82,57 @@ internal static class CloudSyncOutboxWriter
             now);
     }
 
+    public static void QueueGoodsReceipt(
+        PharmacyDbContext context, UserSessionSnapshot? session,
+        GoodsReceiptEntity receipt, StockLocationEntity location,
+        IReadOnlyList<GoodsReceiptLineEntity> lines,
+        IReadOnlyDictionary<string, MedicineEntity> medicines,
+        DateTimeOffset now)
+    {
+        if (session is null) return;
+        var key = $"goods-receipt:{receipt.Id}:posted";
+        Queue(context, session, "goods.receipt.posted", key,
+            new Dictionary<string, object?>
+            {
+                ["local_id"] = receipt.Id,
+                ["idempotency_key"] = key,
+                ["receipt_number"] = receipt.ReceiptNumber,
+                ["stock_location_code"] = location.Code,
+                ["lines"] = lines.Select(line => new Dictionary<string, object?>
+                {
+                    ["medicine_code"] = medicines[line.MedicineId].MedicineCode,
+                    ["batch_number"] = line.BatchNumber,
+                    ["quantity"] = (line.ReceivedQuantity + line.BonusQuantity).ToString("0.0000", CultureInfo.InvariantCulture),
+                    ["purchase_cost"] = line.UnitCost.ToString("0.0000", CultureInfo.InvariantCulture),
+                    ["sale_price"] = line.SalePrice?.ToString("0.0000", CultureInfo.InvariantCulture),
+                    ["expires_at"] = line.ExpiresAt?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                }).ToList(),
+            }, now);
+    }
+
+    public static void QueueInventoryAdjustment(
+        PharmacyDbContext context, UserSessionSnapshot? session,
+        InventoryAdjustmentEntity adjustment, InventoryAdjustmentLineEntity line,
+        ProductBatchEntity batch, MedicineEntity medicine,
+        StockLocationEntity location, DateTimeOffset now)
+    {
+        if (session is null) return;
+        var key = $"inventory-adjustment:{adjustment.Id}:posted";
+        Queue(context, session, "inventory.adjusted", key,
+            new Dictionary<string, object?>
+            {
+                ["local_id"] = adjustment.Id,
+                ["idempotency_key"] = key,
+                ["number"] = adjustment.Number,
+                ["stock_location_code"] = location.Code,
+                ["medicine_code"] = medicine.MedicineCode,
+                ["batch_number"] = batch.BatchNumber,
+                ["quantity_delta"] = line.QuantityDelta.ToString("0.0000", CultureInfo.InvariantCulture),
+                ["reason_code"] = adjustment.ReasonCode,
+                ["reason"] = line.Reason,
+            }, now);
+    }
+
     private static void Queue(
         PharmacyDbContext context,
         UserSessionSnapshot session,

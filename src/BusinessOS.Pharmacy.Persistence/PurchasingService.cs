@@ -698,6 +698,8 @@ public sealed class PurchasingService : IPurchasingService
         }
 
         await context.SaveChangesAsync(cancellationToken);
+        await QueuePostedReceiptAsync(context, receipt, stockLocation, cancellationToken);
+        await context.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return order.Id;
     }
@@ -1094,7 +1096,24 @@ public sealed class PurchasingService : IPurchasingService
         order.UpdatedAt = _clock.UtcNow;
 
         await context.SaveChangesAsync(cancellationToken);
+        await QueuePostedReceiptAsync(context, receipt, location, cancellationToken);
+        await context.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
+    }
+
+    private async Task QueuePostedReceiptAsync(
+        PharmacyDbContext context, GoodsReceiptEntity receipt,
+        StockLocationEntity location, CancellationToken cancellationToken)
+    {
+        var lines = await context.Set<GoodsReceiptLineEntity>()
+            .Where(x => x.GoodsReceiptId == receipt.Id)
+            .ToListAsync(cancellationToken);
+        var ids = lines.Select(x => x.MedicineId).Distinct().ToList();
+        var medicines = await context.Set<MedicineEntity>()
+            .Where(x => ids.Contains(x.Id))
+            .ToDictionaryAsync(x => x.Id, cancellationToken);
+        CloudSyncOutboxWriter.QueueGoodsReceipt(
+            context, _sessions.Current, receipt, location, lines, medicines, _clock.UtcNow);
     }
 
     public async Task<string> CreateInvoiceAsync(

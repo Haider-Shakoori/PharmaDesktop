@@ -1,7 +1,9 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Text.Json;
 using BusinessOS.Pharmacy.Application.Abstractions.Authentication;
 using BusinessOS.Pharmacy.Application.Abstractions.Sales;
+using BusinessOS.Pharmacy.Application.Abstractions.Sync;
 using BusinessOS.Pharmacy.Application.Abstractions.Time;
 using BusinessOS.Pharmacy.Desktop.Localization;
 using BusinessOS.Pharmacy.Desktop.Printing;
@@ -13,6 +15,8 @@ namespace BusinessOS.Pharmacy.Desktop.Pos;
 public sealed partial class PosViewModel : ObservableObject
 {
     private readonly IPosService _pos;
+    private readonly ICloudSyncStore _syncStore;
+    private readonly IUserSessionService _session;
     private readonly IPermissionAuthorizer _permissions;
     private readonly IClock _clock;
     private readonly ISaleReceiptPrinter _receiptPrinter;
@@ -49,12 +53,16 @@ public sealed partial class PosViewModel : ObservableObject
 
     public PosViewModel(
         IPosService pos,
+        ICloudSyncStore syncStore,
+        IUserSessionService session,
         IPermissionAuthorizer permissions,
         IClock clock,
         ISaleReceiptPrinter receiptPrinter,
         PosSettingsStore posSettings)
     {
         _pos = pos;
+        _syncStore = syncStore;
+        _session = session;
         _permissions = permissions;
         _clock = clock;
         _receiptPrinter = receiptPrinter;
@@ -102,6 +110,7 @@ public sealed partial class PosViewModel : ObservableObject
     public event EventHandler? CustomerFocusRequested;
     public event EventHandler? PaymentRequested;
     public event EventHandler? PaymentCloseRequested;
+    public event Func<string, bool>? CloudStockWarningRequested;
     public event Action<string>? ReturnSaleRequested;
 
     public IAsyncRelayCommand LoadCommand { get; }
@@ -1034,6 +1043,55 @@ public sealed partial class PosViewModel : ObservableObject
             return;
         }
 
+        var tenantId = _session.Current?.TenantId;
+        if (!string.IsNullOrWhiteSpace(tenantId))
+        {
+            var remote = await _syncStore.GetRemoteRecordsAsync(tenantId, "inventory", 5000);
+            var localIds = Cart.Select(x => x.Product.Id).ToHashSet(StringComparer.Ordinal);
+            var locationIds = new HashSet<string>(StringComparer.Ordinal) { SelectedLocation.Id };
+            foreach (var locationRecord in await _syncStore.GetRemoteRecordsAsync(tenantId, "stock_locations", 5000))
+            {
+                using var locationDocument = JsonDocument.Parse(locationRecord.PayloadJson);
+                if (locationDocument.RootElement.TryGetProperty("desktop_source_id", out var sourceId) &&
+                    sourceId.ValueKind == JsonValueKind.String && sourceId.GetString() == SelectedLocation.Id)
+                    locationIds.Add(locationRecord.ServerId);
+            }
+            var serverToLocal = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var medicineRecord in await _syncStore.GetRemoteRecordsAsync(tenantId, "medicines", 5000))
+            {
+                using var medicineDocument = JsonDocument.Parse(medicineRecord.PayloadJson);
+                var medicineData = medicineDocument.RootElement;
+                if (medicineData.TryGetProperty("desktop_source_id", out var sourceId) &&
+                    sourceId.ValueKind == JsonValueKind.String &&
+                    localIds.Contains(sourceId.GetString() ?? string.Empty))
+                    serverToLocal[medicineRecord.ServerId] = sourceId.GetString()!;
+            }
+            var confirmed = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var record in remote)
+            {
+                using var document = JsonDocument.Parse(record.PayloadJson);
+                var data = document.RootElement;
+                if (data.TryGetProperty("stock_location_id", out var location) &&
+                    locationIds.Contains(location.GetString() ?? string.Empty) &&
+                    data.TryGetProperty("medicine_id", out var medicine) &&
+                    (localIds.Contains(medicine.GetString() ?? string.Empty) ||
+                     serverToLocal.ContainsKey(medicine.GetString() ?? string.Empty)) &&
+                    data.TryGetProperty("available_quantity", out var quantity) &&
+                    decimal.TryParse(quantity.ToString(), System.Globalization.NumberStyles.Number,
+                        System.Globalization.CultureInfo.InvariantCulture, out var available) && available > 0 &&
+                    data.TryGetProperty("status", out var status) && status.GetString() == "active")
+                {
+                    confirmed.Add(serverToLocal.GetValueOrDefault(medicine.GetString()!) ?? medicine.GetString()!);
+                }
+            }
+
+            if (localIds.Except(confirmed).Any() &&
+                CloudStockWarningRequested?.Invoke(
+                    "Some cart items have local stock but no confirmed cloud batch at this location. " +
+                    "The sale can be completed offline, but cloud sync may report a stock conflict until the receipt or adjustment is reconciled. Continue?") == false)
+                return;
+        }
+
         var shouldPrint = PrintInvoiceAfterPayment;
         string? printError = null;
         bool? printed = null;
@@ -1108,14 +1166,14 @@ public sealed partial class PosViewModel : ObservableObject
                         $"خرڅلاو {sale.Sale.SaleNumber} بشپړ شو؛ چاپ لغوه شو.")
                     : Translate(
                         shouldPrint
-                            ? $"Sale {sale.Sale.SaleNumber} completed and printed."
-                            : $"Sale {sale.Sale.SaleNumber} completed.",
+                            ? $"Sale {sale.Sale.SaleNumber} completed locally and printed; cloud sync is pending."
+                            : $"Sale {sale.Sale.SaleNumber} completed locally; cloud sync is pending.",
                         shouldPrint
-                            ? $"فروش {sale.Sale.SaleNumber} تکمیل و چاپ شد."
-                            : $"فروش {sale.Sale.SaleNumber} تکمیل شد.",
+                            ? $"فروش {sale.Sale.SaleNumber} در این کامپیوتر تکمیل و چاپ شد؛ همگام‌سازی ابری در انتظار است."
+                            : $"فروش {sale.Sale.SaleNumber} در این کامپیوتر تکمیل شد؛ همگام‌سازی ابری در انتظار است.",
                         shouldPrint
-                            ? $"خرڅلاو {sale.Sale.SaleNumber} بشپړ او چاپ شو."
-                            : $"خرڅلاو {sale.Sale.SaleNumber} بشپړ شو.");
+                            ? $"خرڅلاو {sale.Sale.SaleNumber} په دې کمپیوټر کې بشپړ او چاپ شو؛ د کلاوډ همغږي پاتې ده."
+                            : $"خرڅلاو {sale.Sale.SaleNumber} په دې کمپیوټر کې بشپړ شو؛ د کلاوډ همغږي پاتې ده.");
 
             RequestSearchFocus();
         });

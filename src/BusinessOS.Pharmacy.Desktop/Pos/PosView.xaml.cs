@@ -46,6 +46,7 @@ public partial class PosView : UserControl
             _viewModel.SearchFocusRequested -= OnSearchFocusRequested;
             _viewModel.CustomerFocusRequested -= OnCustomerFocusRequested;
             _viewModel.PaymentRequested -= OnPaymentRequested;
+            _viewModel.CloudStockWarningRequested -= OnCloudStockWarningRequested;
         }
 
         _viewModel = viewModel;
@@ -55,11 +56,16 @@ public partial class PosView : UserControl
             _viewModel.SearchFocusRequested += OnSearchFocusRequested;
             _viewModel.CustomerFocusRequested += OnCustomerFocusRequested;
             _viewModel.PaymentRequested += OnPaymentRequested;
+            _viewModel.CloudStockWarningRequested += OnCloudStockWarningRequested;
         }
     }
 
     private void OnSearchFocusRequested(object? sender, EventArgs e) =>
         RequestSearchFocus();
+
+    private bool OnCloudStockWarningRequested(string message) =>
+        MessageBox.Show(Window.GetWindow(this), message, "Cloud stock not confirmed",
+            MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes;
 
     private void OnCustomerFocusRequested(object? sender, EventArgs e)
     {
