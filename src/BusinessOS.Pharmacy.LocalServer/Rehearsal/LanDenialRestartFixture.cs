@@ -222,7 +222,7 @@ internal static class LanDenialRestartFixture
                 Content = JsonContent.Create(new LicenseActivationEnvelope(new LicenseActivationData(activation,
                     recovered ? replacement : original, recovered ? replacementExpiry : originalExpiry, "active",
                     new TenantSummary("01J00000000000000000000001", "Synthetic", "fixture", "https://example.test", "UTC", "AFN", "en"),
-                    new PlanSummary("fixture", null, 1, 7, default)), at)),
+                    new PlanSummary("fixture", null, 1, 7, JsonSerializer.SerializeToElement(Array.Empty<string>()))), at)),
             });
         }
     }
