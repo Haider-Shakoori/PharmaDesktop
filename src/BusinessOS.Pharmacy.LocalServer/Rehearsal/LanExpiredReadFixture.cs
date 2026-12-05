@@ -144,7 +144,7 @@ internal sealed class LanExpiredReadFixture : IDisposable
             server, TerminalId, UserId, "manager", scope.TrustedNow));
         await Http(History, HttpStatusCode.Unauthorized, Issue(scope.Entitlement, "different-server", TerminalId, UserId, "manager", scope.TrustedNow));
         await Http(History, (HttpStatusCode)423, grant, post: true);
-        await Http("/api/local/v1/pos/sales", (HttpStatusCode)423, grant);
+        await Http("/api/local/v1/inventory/summary", (HttpStatusCode)423, grant);
         await Http(History + "?extra=1", (HttpStatusCode)423, grant);
 
         timeline.Advance(TimeSpan.FromMinutes(2));
@@ -211,7 +211,16 @@ internal sealed class LanExpiredReadFixture : IDisposable
 
     private string DatabaseFingerprint()
     {
-        string Hash(string path) => Convert.ToHexString(SHA256.HashData(File.Exists(path) ? File.ReadAllBytes(path) : []));
+        static string Hash(string path)
+        {
+            if (!File.Exists(path)) return Convert.ToHexString(SHA256.HashData(Array.Empty<byte>()));
+            // SQLite owns open handles on Windows. Use compatible read-only
+            // sharing without asking it to close or alter the database.
+            using var input = new FileStream(path, FileMode.Open, FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete);
+            return Convert.ToHexString(SHA256.HashData(input));
+        }
+
         return Hash(_paths.DatabasePath) + ":" + Hash(_paths.DatabasePath + "-wal");
     }
 
