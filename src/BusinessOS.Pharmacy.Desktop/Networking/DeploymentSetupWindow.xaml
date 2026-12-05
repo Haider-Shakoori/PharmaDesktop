@@ -7,6 +7,9 @@
         MinWidth="680" MinHeight="620"
         WindowStartupLocation="CenterScreen"
         Background="{DynamicResource AppBackgroundBrush}">
+    <Window.Resources>
+        <BooleanToVisibilityConverter x:Key="DeploymentSetupVisibility"/>
+    </Window.Resources>
     <ScrollViewer VerticalScrollBarVisibility="Auto">
         <StackPanel Margin="34">
             <TextBlock Text="How will this computer be used?" FontSize="27" FontWeight="Bold"/>
@@ -26,7 +29,19 @@
                 </StackPanel>
             </Border>
 
-            <Border Style="{StaticResource SurfaceCard}" Margin="0,0,0,14">
+            <Border Style="{StaticResource SurfaceCard}" Margin="0,0,0,14"
+                    Visibility="{Binding IsStandaloneSetup, Converter={StaticResource DeploymentSetupVisibility}}">
+                <StackPanel>
+                    <TextBlock Text="Starter medicine catalog" Style="{StaticResource SectionTitleText}" Margin="0,0,0,8"/>
+                    <CheckBox Content="Import the starter medicine catalog after activation"
+                              IsChecked="{Binding ImportStarterCatalog, Mode=TwoWay}" Margin="0,0,0,9"/>
+                    <TextBlock Text="Leave this unchecked to start with an empty catalog. You can add medicines or import your own CSV later."
+                               Style="{StaticResource MutedText}" TextWrapping="Wrap"/>
+                </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource SurfaceCard}" Margin="0,0,0,14"
+                    Visibility="{Binding IsNetworkSetup, Converter={StaticResource DeploymentSetupVisibility}}">
                 <StackPanel>
                     <TextBlock Text="Main server / client connection details" Style="{StaticResource SectionTitleText}" Margin="0,0,0,12"/>
 

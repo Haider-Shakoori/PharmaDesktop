@@ -21,6 +21,11 @@ public sealed record NetworkConfiguration
 
     public bool IsConfigured { get; init; }
 
+    // Unset installations keep their existing starter-catalog behavior.
+    public bool? ImportStarterCatalog { get; init; }
+
+    public bool ShouldImportStarterCatalog() => Mode != DeploymentMode.Client && ImportStarterCatalog != false;
+
     public void Validate()
     {
         if (ServerPort is < 1024 or > 65535)

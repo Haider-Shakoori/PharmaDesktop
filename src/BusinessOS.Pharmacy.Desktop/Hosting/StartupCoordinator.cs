@@ -115,23 +115,28 @@ public sealed class StartupCoordinator
         }
 
         var localDatabase = services.GetRequiredService<ILocalDatabaseInitializer>();
-        var medicineSeeds = services.GetRequiredService<IMedicineSeedService>();
-
         try
         {
             await localDatabase.InitializeAsync(entitlement.TenantId, cancellationToken);
 
-            try
+            if (networkConfiguration.ShouldImportStarterCatalog())
             {
-                await medicineSeeds.SeedDefaultsOnceAsync(cancellationToken);
-            }
-            catch (Exception exception)
-            {
-                MessageBox.Show(
-                    $"Darmaltoon could not load the optional starter medicine data. You can still add medicines manually or import CSV.\n\n{exception.Message}",
-                    "Darmaltoon — Starter Data",
-                    MessageBoxButton.OK,
-                    MessageBoxImage.Information);
+                try
+                {
+                    await services.GetRequiredService<IMedicineSeedService>().SeedDefaultsOnceAsync(cancellationToken);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception)
+                {
+                    MessageBox.Show(
+                        "Darmaltoon could not load the optional starter medicine data. You can still add medicines manually or import CSV.",
+                        "Darmaltoon — Starter Data",
+                        MessageBoxButton.OK,
+                        MessageBoxImage.Information);
+                }
             }
         }
         catch (LocalDatabaseTenantMismatchException)

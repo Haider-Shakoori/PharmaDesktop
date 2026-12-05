@@ -24,6 +24,7 @@ public sealed partial class DeploymentSetupViewModel : ObservableObject
     [ObservableProperty] private LocalServerDiscoveryAdvertisement? selectedDiscoveredServer;
     [ObservableProperty] private string statusMessage = "Choose how this computer will be used.";
     [ObservableProperty] private bool isBusy;
+    [ObservableProperty] private bool importStarterCatalog;
 
     public DeploymentSetupViewModel(
         INetworkConfigurationStore configurationStore,
@@ -46,8 +47,17 @@ public sealed partial class DeploymentSetupViewModel : ObservableObject
     public IReadOnlyList<DeploymentMode> Modes { get; } =
         [DeploymentMode.Standalone, DeploymentMode.Server, DeploymentMode.Client];
 
+    public bool IsStandaloneSetup => SelectedMode == DeploymentMode.Standalone;
+    public bool IsNetworkSetup => !IsStandaloneSetup;
+
     public IAsyncRelayCommand DiscoverCommand { get; }
     public IAsyncRelayCommand SaveCommand { get; }
+
+    partial void OnSelectedModeChanged(DeploymentMode value)
+    {
+        OnPropertyChanged(nameof(IsStandaloneSetup));
+        OnPropertyChanged(nameof(IsNetworkSetup));
+    }
 
     partial void OnSelectedDiscoveredServerChanged(LocalServerDiscoveryAdvertisement? value)
     {
@@ -93,6 +103,7 @@ public sealed partial class DeploymentSetupViewModel : ObservableObject
                         {
                             Mode = DeploymentMode.Standalone,
                             ServerName = "Standalone Pharmacy",
+                            ImportStarterCatalog = ImportStarterCatalog,
                             ServerPort = ServerPort,
                             DiscoveryEnabled = false,
                             IsConfigured = true,
