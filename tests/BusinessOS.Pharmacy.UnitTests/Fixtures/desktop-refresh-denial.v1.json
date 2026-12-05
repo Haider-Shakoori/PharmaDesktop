@@ -1,0 +1,21 @@
+{
+  "now": 1796000000,
+  "public_key": "IVL40Zt5HSRFMkLhXy6rbLfP+ntqXtMAl5YOBpiB2xI=",
+  "lease_claims": {
+    "v": 1,
+    "purpose": "offline_lease",
+    "platform": "windows",
+    "tenant_id": "tenant-fixture",
+    "subscription_id": "subscription-fixture",
+    "license_id": "license-fixture",
+    "activation_id": "activation-fixture",
+    "device_id": "device-fixture",
+    "license_version": 2,
+    "issued_at": 1795999880,
+    "expires_at": 1795999999,
+    "plan_code": "fixture",
+    "subscription_status": "active"
+  },
+  "lease": "v1.eyJ2IjoxLCJwdXJwb3NlIjoib2ZmbGluZV9sZWFzZSIsInBsYXRmb3JtIjoid2luZG93cyIsInRlbmFudF9pZCI6InRlbmFudC1maXh0dXJlIiwic3Vic2NyaXB0aW9uX2lkIjoic3Vic2NyaXB0aW9uLWZpeHR1cmUiLCJsaWNlbnNlX2lkIjoibGljZW5zZS1maXh0dXJlIiwiYWN0aXZhdGlvbl9pZCI6ImFjdGl2YXRpb24tZml4dHVyZSIsImRldmljZV9pZCI6ImRldmljZS1maXh0dXJlIiwibGljZW5zZV92ZXJzaW9uIjoyLCJpc3N1ZWRfYXQiOjE3OTU5OTk4ODAsImV4cGlyZXNfYXQiOjE3OTU5OTk5OTksInBsYW5fY29kZSI6ImZpeHR1cmUiLCJzdWJzY3JpcHRpb25fc3RhdHVzIjoiYWN0aXZlIn0.lmR6dzjuI8NJQC0nIIa2_qx1LDhVR8mb1DE-53PNGni_tqvsxvJBw23AILuCSn9Qe1qKvUuD78HtnTtda210AQ",
+  "denial": "v1.eyJ2IjoxLCJwdXJwb3NlIjoiZGVza3RvcF9yZWZyZXNoX2RlbmlhbCIsInBsYXRmb3JtIjoid2luZG93cyIsInRlbmFudF9pZCI6InRlbmFudC1maXh0dXJlIiwic3Vic2NyaXB0aW9uX2lkIjoic3Vic2NyaXB0aW9uLWZpeHR1cmUiLCJsaWNlbnNlX2lkIjoibGljZW5zZS1maXh0dXJlIiwiYWN0aXZhdGlvbl9pZCI6ImFjdGl2YXRpb24tZml4dHVyZSIsImRldmljZV9pZCI6ImRldmljZS1maXh0dXJlIiwibGljZW5zZV92ZXJzaW9uIjoyLCJsZWFzZV9zaGEyNTYiOiJlZWIzNWVmYjJkZjRiYjU3ZGI5YmUzNDIzNTUyMGU2ZTZjOTc2ZDY2ZmY2YzYxZjU4YzJkMzEwYjMzYjU5ZjQ5IiwicmVhc29uIjoiYWN0aXZhdGlvbl9yZXZva2VkIiwiYXV0aG9yaXR5X3JldmlzaW9uIjozLCJpc3N1ZWRfYXQiOjE3OTYwMDAwMDAsImV4cGlyZXNfYXQiOjE3OTYwMDA5MDB9.454pYs7VQWGCwcaMhuaoR_BPQPvSDIXfVRznlj1ZsXIX4rzc6Kn9qvHHQD24c0jFOlLcigTJbSe7SCvST87fCg"
+}

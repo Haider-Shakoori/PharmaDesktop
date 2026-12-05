@@ -25,6 +25,30 @@ public sealed class SignedRefreshDenialVerifierTests
         Assert.Equal(Now.AddMinutes(5), proof.ExpiresAt);
     }
 
+    [Fact]
+    public void AcceptsSharedVectorEmittedByPhpSigner()
+    {
+        var fixturePath = Path.Combine(AppContext.BaseDirectory, "Fixtures", "desktop-refresh-denial.v1.json");
+        using var fixture = JsonDocument.Parse(File.ReadAllText(fixturePath));
+        var root = fixture.RootElement;
+        var now = DateTimeOffset.FromUnixTimeSeconds(root.GetProperty("now").GetInt64());
+        var lease = root.GetProperty("lease").GetString()!;
+        var denial = root.GetProperty("denial").GetString()!;
+        var device = root.GetProperty("lease_claims").GetProperty("device_id").GetString()!;
+        var options = Options.Create(new LicenseApiOptions
+        {
+            SigningPublicKey = root.GetProperty("public_key").GetString()!,
+        });
+        var leaseVerifier = new SignedLeaseVerifier(options);
+        var cache = new ActivationState(lease, device, now.AddMinutes(-2), now.AddMinutes(-2), leaseVerifier.Verify(lease));
+
+        var evidence = new SignedRefreshDenialVerifier(options, leaseVerifier).Verify(denial, cache, device, now);
+
+        Assert.Equal("activation_revoked", evidence.Reason);
+        Assert.Equal(3, evidence.AuthorityRevision);
+        Assert.Equal(now.AddMinutes(15), evidence.ExpiresAt);
+    }
+
     [Theory]
     [InlineData("purpose", "offline_lease")]
     [InlineData("platform", "android")]
