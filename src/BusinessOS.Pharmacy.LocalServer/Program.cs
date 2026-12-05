@@ -43,7 +43,11 @@ var builder = WebApplication.CreateBuilder(new WebApplicationOptions
 fixture.Configure(builder.Configuration);
 #else
 var paths = new ApplicationPaths();
-var builder = WebApplication.CreateBuilder(args);
+var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+{
+    Args = args,
+    ContentRootPath = AppContext.BaseDirectory,
+});
 #endif
 paths.EnsureCreated();
 

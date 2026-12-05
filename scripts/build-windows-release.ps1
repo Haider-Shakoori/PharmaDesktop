@@ -154,6 +154,13 @@ foreach ($item in $modes) {
     }
 
     Set-ReleaseConfiguration $payloadRoot
+    if ($mode -eq "Server") {
+        $desktopConfig = Get-Content (Join-Path $payloadRoot "appsettings.json") -Raw | ConvertFrom-Json
+        $serverConfig = Get-Content (Join-Path $serverTarget "appsettings.json") -Raw | ConvertFrom-Json
+        if ($serverConfig.BusinessOS.Licensing.SigningPublicKey -cne $desktopConfig.BusinessOS.Licensing.SigningPublicKey) {
+            throw "Packaged LAN and Desktop license verification public keys must match."
+        }
+    }
     Get-ChildItem $payloadRoot -Filter *.exe -Recurse | ForEach-Object { Sign-File $_.FullName }
 
     $setupBase = "Darmaltoon-$fileLabel-Setup-$Version-$RuntimeIdentifier"

@@ -1,4 +1,5 @@
 """Guard packaged Windows defaults against legacy cloud hosts."""
+import base64
 import json
 from pathlib import Path
 
@@ -19,6 +20,11 @@ desktop = json.loads(
 )["BusinessOS"]
 assert desktop["Sync"]["BaseUrl"] == canonical
 assert desktop["Updater"]["ManifestUrl"] == canonical + "/api/v1/desktop/update/manifest"
-assert desktop["Licensing"]["SigningPublicKey"]
+server = json.loads(
+    (root / "src/BusinessOS.Pharmacy.LocalServer/appsettings.json").read_text(encoding="utf-8")
+)["BusinessOS"]["Licensing"]
+desktop_key = desktop["Licensing"]["SigningPublicKey"]
+assert len(base64.b64decode(desktop_key, validate=True)) == 32
+assert server["SigningPublicKey"] == desktop_key, "LAN and Desktop verification public keys must match"
 assert desktop["Updater"]["SigningPublicKeyPem"].startswith("-----BEGIN PUBLIC KEY-----")
 print("Darmaltoon Windows canonical API configuration and signing key presence verified.")
