@@ -43,7 +43,9 @@ public static class DependencyInjection
             options.AddInterceptors(serviceProvider.GetRequiredService<SqlitePragmaInterceptor>());
         }, poolSize: 16);
 
-        services.AddSingleton<ILocalDatabaseInitializer, LocalDatabaseInitializer>();
+        services.AddSingleton<LocalDatabaseInitializer>();
+        services.AddSingleton<ILocalDatabaseInitializer>(sp => sp.GetRequiredService<LocalDatabaseInitializer>());
+        services.AddSingleton<IStandalonePharmacyProfile>(sp => sp.GetRequiredService<LocalDatabaseInitializer>());
         services.AddSingleton<LocalBackupService>();
         services.AddSingleton<ILocalBackupService>(sp => sp.GetRequiredService<LocalBackupService>());
         services.AddSingleton<ICloudSyncStore, CloudSyncStore>();

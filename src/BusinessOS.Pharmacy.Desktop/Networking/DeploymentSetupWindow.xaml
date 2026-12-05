@@ -36,6 +36,10 @@
                     <ComboBox ItemsSource="{Binding Languages}" SelectedItem="{Binding SelectedLanguage, Mode=TwoWay}"
                               DisplayMemberPath="DisplayName" Margin="0,0,0,18" MinWidth="180" HorizontalAlignment="Left"
                               AutomationProperties.Name="{Binding LanguageLabel}"/>
+                    <TextBlock Text="{Binding PharmacyNameLabel}" Style="{StaticResource SectionTitleText}" Margin="0,0,0,8"/>
+                    <TextBox Text="{Binding PharmacyDisplayName, UpdateSourceTrigger=PropertyChanged}" MaxLength="{Binding PharmacyNameLimit}"
+                             AutomationProperties.Name="{Binding PharmacyNameLabel}" Padding="9,7" Margin="0,0,0,6"/>
+                    <TextBlock Text="{Binding PharmacyNameHint}" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,0,0,16"/>
                     <TextBlock Text="{Binding CatalogLabel}" Style="{StaticResource SectionTitleText}" Margin="0,0,0,8"/>
                     <CheckBox Content="{Binding ImportCatalogLabel}"
                               IsChecked="{Binding ImportStarterCatalog, Mode=TwoWay}" Margin="0,0,0,9"/>

@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.Windows;
 using BusinessOS.Pharmacy.Application.Abstractions.Networking;
+using BusinessOS.Pharmacy.Application.Abstractions.Persistence;
 using BusinessOS.Pharmacy.Desktop.Localization;
 using BusinessOS.Pharmacy.LocalClient;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -27,6 +28,7 @@ public sealed partial class DeploymentSetupViewModel : ObservableObject
     [ObservableProperty] private string statusMessage = "Choose how this computer will be used.";
     [ObservableProperty] private bool isBusy;
     [ObservableProperty] private bool importStarterCatalog;
+    [ObservableProperty] private string pharmacyDisplayName = string.Empty;
     [ObservableProperty] private UiLanguage selectedLanguage = UiLanguageCatalog.All[0];
 
     public DeploymentSetupViewModel(
@@ -54,6 +56,12 @@ public sealed partial class DeploymentSetupViewModel : ObservableObject
     public bool IsNetworkSetup => !IsStandaloneSetup;
     public IReadOnlyList<UiLanguage> Languages => UiLanguageCatalog.All;
     public FlowDirection StandaloneFlowDirection => SelectedLanguage?.IsRightToLeft == true ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
+    public int PharmacyNameLimit => StandalonePharmacyName.MaxLength;
+    public string PharmacyNameLabel => Localize("Pharmacy name (optional)", "نام دواخانه (اختیاری)", "د درملتون نوم (اختیاري)");
+    public string PharmacyNameHint => Localize(
+        "Shown only on this standalone dashboard. It will not change your registered pharmacy or license.",
+        "فقط در داشبورد محلی نمایش داده می‌شود. نام ثبت‌شدهٔ دواخانه یا جواز شما را تغییر نمی‌دهد.",
+        "یوازې په همدې ځايي ډشبورډ کې ښکاري. ستاسې ثبت شوی درملتون یا جواز نه بدلوي.");
     public string LanguageLabel => Localize("Application language", "زبان برنامه", "د پروګرام ژبه");
     public string CatalogLabel => Localize("Starter medicine catalog", "فهرست ابتدایی ادویه", "د درملو لومړنی لېست");
     public string ImportCatalogLabel => Localize(
@@ -72,6 +80,8 @@ public sealed partial class DeploymentSetupViewModel : ObservableObject
     {
         OnPropertyChanged(nameof(StandaloneFlowDirection));
         OnPropertyChanged(nameof(LanguageLabel));
+        OnPropertyChanged(nameof(PharmacyNameLabel));
+        OnPropertyChanged(nameof(PharmacyNameHint));
         OnPropertyChanged(nameof(CatalogLabel));
         OnPropertyChanged(nameof(ImportCatalogLabel));
         OnPropertyChanged(nameof(CatalogHint));
@@ -136,6 +146,7 @@ public sealed partial class DeploymentSetupViewModel : ObservableObject
                             ServerName = "Standalone Pharmacy",
                             ImportStarterCatalog = ImportStarterCatalog,
                             InitialUiLanguageCode = UiLanguageCatalog.Resolve(SelectedLanguage?.Code).Code,
+                            InitialPharmacyDisplayName = StandalonePharmacyName.Normalize(PharmacyDisplayName),
                             ServerPort = ServerPort,
                             DiscoveryEnabled = false,
                             IsConfigured = true,

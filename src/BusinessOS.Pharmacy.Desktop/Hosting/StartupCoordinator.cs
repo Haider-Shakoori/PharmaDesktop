@@ -117,7 +117,15 @@ public sealed class StartupCoordinator
         var localDatabase = services.GetRequiredService<ILocalDatabaseInitializer>();
         try
         {
-            await localDatabase.InitializeAsync(entitlement.TenantId, cancellationToken);
+            if (networkConfiguration.Mode == DeploymentMode.Standalone && networkConfiguration.InitialPharmacyDisplayName is { } displayName)
+            {
+                await services.GetRequiredService<IStandalonePharmacyProfile>()
+                    .InitializeWithProfileAsync(entitlement.TenantId, displayName, cancellationToken);
+            }
+            else
+            {
+                await localDatabase.InitializeAsync(entitlement.TenantId, cancellationToken);
+            }
 
             if (networkConfiguration.ShouldImportStarterCatalog())
             {

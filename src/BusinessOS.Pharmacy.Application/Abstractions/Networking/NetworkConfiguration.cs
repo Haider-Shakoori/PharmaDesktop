@@ -27,6 +27,8 @@ public sealed record NetworkConfiguration
     // A display preference only; does not affect tenancy, licensing or data formats.
     public string? InitialUiLanguageCode { get; init; }
 
+    public string? InitialPharmacyDisplayName { get; init; }
+
     public bool ShouldImportStarterCatalog() => Mode != DeploymentMode.Client && ImportStarterCatalog != false;
 
     public void Validate()

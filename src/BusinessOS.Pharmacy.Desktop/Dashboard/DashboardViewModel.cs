@@ -6,6 +6,7 @@ using BusinessOS.Pharmacy.Application.Abstractions.Authentication;
 using BusinessOS.Pharmacy.Application.Abstractions.Dashboard;
 using BusinessOS.Pharmacy.Application.Abstractions.Time;
 using BusinessOS.Pharmacy.Application.Abstractions.Networking;
+using BusinessOS.Pharmacy.Application.Abstractions.Persistence;
 using BusinessOS.Pharmacy.Application.Abstractions.Sync;
 using BusinessOS.Pharmacy.Desktop.Localization;
 using BusinessOS.Pharmacy.Desktop.Notifications;
@@ -289,9 +290,8 @@ public sealed partial class DashboardViewModel : ObservableObject
             var tenant = activation?.Tenant;
             var network = await _networkConfiguration.LoadAsync();
 
-            PharmacyName = string.IsNullOrWhiteSpace(tenant?.Name)
-                ? (network.Mode == DeploymentMode.Client ? "Darmaltoon" : "Darmaltoon")
-                : tenant.Name;
+            PharmacyName = await ResolvePharmacyDisplayNameAsync(
+                network.Mode, activation?.Entitlement.TenantId, tenant?.Name);
             PharmacyCode = !string.IsNullOrWhiteSpace(tenant?.Slug)
                 ? tenant.Slug
                 : activation?.Entitlement.TenantId
@@ -327,6 +327,19 @@ public sealed partial class DashboardViewModel : ObservableObject
             IsLoading = false;
             RefreshCommand.NotifyCanExecuteChanged();
         }
+    }
+
+    internal async Task<string> ResolvePharmacyDisplayNameAsync(DeploymentMode mode, string? tenantId, string? registeredName)
+    {
+        if (mode == DeploymentMode.Standalone && !string.IsNullOrWhiteSpace(tenantId) &&
+            _services.GetService<IStandalonePharmacyProfile>() is { } profile)
+        {
+            var local = await profile.GetDisplayNameAsync(tenantId);
+            if (local is not null)
+                return local;
+        }
+
+        return string.IsNullOrWhiteSpace(registeredName) ? "Darmaltoon" : registeredName;
     }
 
     private async Task SelectPeriodAsync(string? period)

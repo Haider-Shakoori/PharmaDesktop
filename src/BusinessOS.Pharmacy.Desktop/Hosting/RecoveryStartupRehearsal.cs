@@ -155,7 +155,7 @@ internal static class RecoveryStartupRehearsal
             {
                 success = true, phase, processId = Environment.ProcessId, revision = 2,
                 dbCreated = true, hostStarts = probe.HostStarts, lanCalls = probe.ControlCalls, serverId = probe.ServerId,
-                standaloneCatalogChoices = !restart, standaloneLanguageChoices = true,
+                standaloneCatalogChoices = !restart, standaloneLanguageChoices = true, standaloneProfileChoices = true,
             });
             return 0;
 
@@ -183,9 +183,9 @@ internal static class RecoveryStartupRehearsal
         Require(UiLanguageCatalog.Resolve(null).Code == "en" && UiLanguageCatalog.Resolve("unknown").Code == "en");
         var choices = new[]
         {
-            (Code: "en", Import: false, Flow: FlowDirection.LeftToRight, Label: "Application language"),
-            (Code: "fa", Import: true, Flow: FlowDirection.RightToLeft, Label: "زبان برنامه"),
-            (Code: "ps", Import: false, Flow: FlowDirection.RightToLeft, Label: "د پروګرام ژبه"),
+            (Code: "en", Import: false, Flow: FlowDirection.LeftToRight, Label: "Application language", Name: (string?)null),
+            (Code: "fa", Import: true, Flow: FlowDirection.RightToLeft, Label: "زبان برنامه", Name: (string?)"دواخانه نمونه"),
+            (Code: "ps", Import: false, Flow: FlowDirection.RightToLeft, Label: "د پروګرام ژبه", Name: (string?)"ازمایښتي درملتون"),
         };
 
         foreach (var choice in choices)
@@ -209,6 +209,7 @@ internal static class RecoveryStartupRehearsal
                         viewModel.SelectedLanguage = UiLanguageCatalog.Resolve(choice.Code);
                         Require(viewModel.StandaloneFlowDirection == choice.Flow && viewModel.LanguageLabel == choice.Label);
                         viewModel.ImportStarterCatalog = choice.Import;
+                        viewModel.PharmacyDisplayName = choice.Name is null ? "" : $"  {choice.Name}  ";
                         await viewModel.SaveCommand.ExecuteAsync(null);
                     }
                     catch (Exception error)
@@ -230,7 +231,7 @@ internal static class RecoveryStartupRehearsal
             var reloaded = await new NetworkConfigurationStore(paths).LoadAsync();
             Require(reloaded.IsConfigured && reloaded.Mode == DeploymentMode.Standalone &&
                     !reloaded.DiscoveryEnabled && reloaded.ImportStarterCatalog == choice.Import &&
-                    reloaded.InitialUiLanguageCode == choice.Code);
+                    reloaded.InitialUiLanguageCode == choice.Code && reloaded.InitialPharmacyDisplayName == choice.Name);
             using var owner = DesktopHost.BuildForRecoveryRehearsal(paths, reloaded, services => services.RemoveAll<IHostedService>());
             if (!restarting)
             {
@@ -248,6 +249,19 @@ internal static class RecoveryStartupRehearsal
             // its own persisted files, without starting its workers.
             var shell = owner.Services.GetRequiredService<MainWindowViewModel>();
             Require(shell.SelectedLanguage.Code == choice.Code && shell.LayoutDirection == choice.Flow);
+            var profile = owner.Services.GetRequiredService<IStandalonePharmacyProfile>();
+            Require(await profile.GetDisplayNameAsync(entitlement.TenantId) == choice.Name);
+            Require(await profile.GetDisplayNameAsync("unrelated-test-pharmacy") is null);
+            var dashboard = shell.Dashboard;
+            Require(await dashboard.ResolvePharmacyDisplayNameAsync(DeploymentMode.Standalone, entitlement.TenantId,
+                "Registered fixture name") == (choice.Name ?? "Registered fixture name"));
+            Require(await dashboard.ResolvePharmacyDisplayNameAsync(DeploymentMode.Server, entitlement.TenantId,
+                "Registered fixture name") == "Registered fixture name");
+            if (!restarting)
+            {
+                var prior = await profile.InitializeWithProfileAsync(entitlement.TenantId, "Must not replace established display");
+                Require(prior.TenantId == entitlement.TenantId && await profile.GetDisplayNameAsync(entitlement.TenantId) == choice.Name);
+            }
             await using var db = new SqliteConnection(new SqliteConnectionStringBuilder
             {
                 DataSource = paths.DatabasePath, Mode = SqliteOpenMode.ReadOnly, Pooling = false,
