@@ -15,6 +15,7 @@ namespace BusinessOS.Pharmacy.LocalServer.Rehearsal;
 /// <summary>Compiled out of Release; no production grant issuance or route.</summary>
 internal sealed class LanExpiredReadFixture : IDisposable
 {
+    private const string PhpFixtureServer = "archive-server-php-fixture";
     private const string History = "/api/local/v1/archive/sales";
     private const string Export = "/api/local/v1/archive/sales.csv";
     private const string TerminalId = "archive-report-terminal";
@@ -25,13 +26,15 @@ internal sealed class LanExpiredReadFixture : IDisposable
     private readonly Key _key = Key.Create(SignatureAlgorithm.Ed25519);
     private readonly ApplicationPaths _paths;
     private readonly ExpiredLanReadGrantVerifier _verifier;
+    private readonly string? _phpGrant;
     private readonly ExpiredLanReportReader _reader;
 
-    public LanExpiredReadFixture(ApplicationPaths paths)
+    public LanExpiredReadFixture(ApplicationPaths paths, string? phpPublicKey = null, string? phpGrant = null)
     {
         _paths = paths;
         _reader = new(paths);
-        _verifier = new(Convert.ToBase64String(_key.PublicKey.Export(KeyBlobFormat.RawPublicKey)));
+        _verifier = new(phpPublicKey ?? Convert.ToBase64String(_key.PublicKey.Export(KeyBlobFormat.RawPublicKey)));
+        _phpGrant = phpGrant;
     }
 
     public async Task<bool> TryHandleAsync(HttpContext context, LanAccessGate access, LocalServerRuntimeState runtime)
@@ -122,7 +125,8 @@ internal sealed class LanExpiredReadFixture : IDisposable
             }
         }
 
-        var grant = Issue(scope.Entitlement, server, TerminalId, UserId, "manager", scope.TrustedNow);
+        if (_phpGrant is not null) Check(server == PhpFixtureServer);
+        var grant = _phpGrant ?? Issue(scope.Entitlement, server, TerminalId, UserId, "manager", scope.TrustedNow);
         await Http(History, HttpStatusCode.OK, grant, verify: text =>
         {
             using var doc = JsonDocument.Parse(text);
@@ -135,27 +139,50 @@ internal sealed class LanExpiredReadFixture : IDisposable
         await Http(History, HttpStatusCode.Unauthorized);
         await Http(History, HttpStatusCode.Unauthorized, grant + ".invalid");
         await Http(History, HttpStatusCode.Unauthorized, grant, terminal: RevokedTerminal);
-        await Http(History, HttpStatusCode.Forbidden,
-            Issue(scope.Entitlement, server, RevokedTerminal, UserId, "manager", scope.TrustedNow), terminal: RevokedTerminal);
         await Http(History, HttpStatusCode.Forbidden, grant, secret: "incorrect-terminal-secret-not-valid");
-        await Http(History, HttpStatusCode.Forbidden, Issue(scope.Entitlement, server, TerminalId, InactiveUser, "manager", scope.TrustedNow));
-        await Http(History, HttpStatusCode.Forbidden, Issue(scope.Entitlement, server, TerminalId, UserId, "other-role", scope.TrustedNow));
-        await Http(History, HttpStatusCode.Unauthorized, Issue(scope.Entitlement with { TenantId = "wrong-tenant" },
-            server, TerminalId, UserId, "manager", scope.TrustedNow));
-        await Http(History, HttpStatusCode.Unauthorized, Issue(scope.Entitlement, "different-server", TerminalId, UserId, "manager", scope.TrustedNow));
+        if (_phpGrant is null)
+        {
+            await Http(History, HttpStatusCode.Forbidden,
+                Issue(scope.Entitlement, server, RevokedTerminal, UserId, "manager", scope.TrustedNow), terminal: RevokedTerminal);
+            await Http(History, HttpStatusCode.Forbidden, Issue(scope.Entitlement, server, TerminalId, InactiveUser, "manager", scope.TrustedNow));
+            await Http(History, HttpStatusCode.Forbidden, Issue(scope.Entitlement, server, TerminalId, UserId, "other-role", scope.TrustedNow));
+            await Http(History, HttpStatusCode.Unauthorized, Issue(scope.Entitlement with { TenantId = "wrong-tenant" },
+                server, TerminalId, UserId, "manager", scope.TrustedNow));
+            await Http(History, HttpStatusCode.Unauthorized, Issue(scope.Entitlement, "different-server", TerminalId, UserId, "manager", scope.TrustedNow));
+        }
         await Http(History, (HttpStatusCode)423, grant, post: true);
         await Http("/api/local/v1/inventory/summary", (HttpStatusCode)423, grant);
         await Http(History + "?extra=1", (HttpStatusCode)423, grant);
 
-        timeline.Advance(TimeSpan.FromMinutes(2));
+        timeline.Advance(_phpGrant is null ? TimeSpan.FromMinutes(2) : TimeSpan.FromMinutes(15));
         await Http(History, HttpStatusCode.Unauthorized, grant);
         var later = access.GetExpiredReadScope() ?? throw new InvalidOperationException();
-        var newGrant = Issue(later.Entitlement, server, TerminalId, UserId, "manager", later.TrustedNow);
+        var newGrant = _phpGrant ?? Issue(later.Entitlement, server, TerminalId, UserId, "manager", later.TrustedNow);
         await access.RevalidateAsync(token);
         await Http(History, HttpStatusCode.Forbidden, newGrant);
         await Http(Export, HttpStatusCode.Forbidden, newGrant);
         Check(before == DatabaseFingerprint());
-        Console.WriteLine("LAN archive: pinned HTTPS history/CSV, scoped identity and revocation passed; SQLite and WAL bytes unchanged.");
+        Console.WriteLine(_phpGrant is null
+            ? "LAN archive: pinned HTTPS history/CSV, scoped identity and revocation passed; SQLite and WAL bytes unchanged."
+            : "Laravel-issued grant: Windows pinned HTTPS history and CSV passed; expiry and denial enforced; SQLite and WAL bytes unchanged.");
+    }
+
+    public async Task SeedIdentityAsync(string tenant)
+    {
+        if (_phpGrant is null) throw new InvalidOperationException("The PHP archive vector is missing.");
+        await using var db = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = _paths.DatabasePath, Mode = SqliteOpenMode.ReadWrite, Pooling = false, ForeignKeys = true,
+        }.ToString());
+        await db.OpenAsync();
+        await using var seed = db.CreateCommand();
+        seed.CommandText = """
+            INSERT INTO local_server_identity (id,server_id,tenant_id,server_name,created_at,updated_at)
+                VALUES (1,$server,$tenant,'Disposable LAN service rehearsal','2026-12-05T00:00:00Z','2026-12-05T00:00:00Z');
+            """;
+        seed.Parameters.AddWithValue("$server", PhpFixtureServer);
+        seed.Parameters.AddWithValue("$tenant", tenant);
+        Check(await seed.ExecuteNonQueryAsync() == 1);
     }
 
     public async Task SeedTestRecordsAsync(string tenant, CancellationToken token)

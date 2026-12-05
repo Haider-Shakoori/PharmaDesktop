@@ -277,6 +277,10 @@ await app.Services
     .GetRequiredService<ILocalDatabaseInitializer>()
     .InitializeAsync(entitlement.TenantId);
 
+#if DARMALTOON_LAN_REHEARSAL
+await fixture.SeedArchiveIdentityAsync(entitlement.TenantId);
+#endif
+
 var identity = await app.Services
     .GetRequiredService<ILocalTerminalService>()
     .GetOrCreateServerIdentityAsync(

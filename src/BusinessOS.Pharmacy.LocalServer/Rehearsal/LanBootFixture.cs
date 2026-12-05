@@ -27,7 +27,8 @@ internal sealed class LanBootFixture : IDisposable
     private readonly LanExpiredReadFixture? _archive;
 
     private LanBootFixture(ApplicationPaths paths, string mode, string priorDigest,
-        string networkDigest, DateTimeOffset now, DateTimeOffset priorExpiry, DateTimeOffset nextExpiry, string publicKey, StubAuthority authority)
+        string networkDigest, DateTimeOffset now, DateTimeOffset priorExpiry, DateTimeOffset nextExpiry, string publicKey, StubAuthority authority,
+        string? archivePublicKey, string? archiveGrant)
     {
         Paths = paths;
         _mode = mode;
@@ -38,7 +39,7 @@ internal sealed class LanBootFixture : IDisposable
         _nextExpiry = nextExpiry;
         _publicKey = publicKey;
         _authority = authority;
-        _archive = mode == "runtime-read-only" ? new LanExpiredReadFixture(paths) : null;
+        _archive = mode is "runtime-read-only" or "runtime-php-archive" ? new LanExpiredReadFixture(paths, archivePublicKey, archiveGrant) : null;
     }
 
     public ApplicationPaths Paths { get; }
@@ -49,12 +50,13 @@ internal sealed class LanBootFixture : IDisposable
         Require(OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true" &&
                 Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") == "github-hosted" &&
                 args.Length == 1 && args[0] is "missing" or "denied" or "invalid" or "upstream-error" or "expired-offline" or "offline" or "online" or
-                "runtime-expiry" or "runtime-denial" or "runtime-uncertain" or "runtime-renewal" or "runtime-offline" or "runtime-read-only");
+                "runtime-expiry" or "runtime-denial" or "runtime-uncertain" or "runtime-renewal" or "runtime-offline" or "runtime-read-only" or "runtime-php-archive");
         var root = Environment.GetEnvironmentVariable("RUNNER_TEMP");
         Require(root is not null && Path.IsPathFullyQualified(root));
         var directory = Path.Combine(root!, "darmaltoon-lan-rehearsal");
         Require((File.GetAttributes(directory) & FileAttributes.ReparsePoint) == 0);
-        var vectorPath = Path.Combine(directory, "darmaltoon-https-recovery-vector.json");
+        var phpArchive = args[0] == "runtime-php-archive";
+        var vectorPath = Path.Combine(directory, phpArchive ? "darmaltoon-lan-archive-vector.json" : "darmaltoon-https-recovery-vector.json");
         var file = new FileInfo(vectorPath);
         Require(file.Exists && file.Length is > 0 and <= 32768 && (file.Attributes & FileAttributes.ReparsePoint) == 0);
         using var doc = JsonDocument.Parse(await File.ReadAllBytesAsync(vectorPath));
@@ -65,8 +67,8 @@ internal sealed class LanBootFixture : IDisposable
         Require(!Directory.Exists(paths.RootDirectory) && !File.Exists(paths.RootDirectory));
         var options = Options.Create(new LicenseApiOptions { SigningPublicKey = Read("public_key") });
         var verifier = new SignedLeaseVerifier(options);
-        var old = Read("old_lease");
-        var replacement = Read("replacement");
+        var old = Read(phpArchive ? "lease" : "old_lease");
+        var replacement = phpArchive ? old : Read("replacement");
         var cached = mode is "offline" or "expired-offline" ? replacement : old;
         var prior = verifier.Verify(cached);
         var updated = verifier.Verify(replacement);
@@ -97,8 +99,12 @@ internal sealed class LanBootFixture : IDisposable
         var previous = data with { LeaseToken = old, LeaseExpiresAt = prior.ExpiresAt };
         return new LanBootFixture(paths, mode, Digest(PathsOrEmpty(paths.ActivationStatePath)),
             Digest(PathsOrEmpty(paths.NetworkConfigurationPath)), now, prior.ExpiresAt, updated.ExpiresAt, options.Value.SigningPublicKey,
-            new StubAuthority(mode, cached, device, new LicenseActivationEnvelope(previous, now), new LicenseActivationEnvelope(data, now)));
+            new StubAuthority(mode, cached, device, new LicenseActivationEnvelope(previous, now), new LicenseActivationEnvelope(data, now)),
+            phpArchive ? Read("archive_public_key") : null, phpArchive ? Read("archive_grant") : null);
     }
+
+    public Task SeedArchiveIdentityAsync(string tenantId) => _mode == "runtime-php-archive"
+        ? (_archive ?? throw new InvalidOperationException()).SeedIdentityAsync(tenantId) : Task.CompletedTask;
 
     public void Configure(ConfigurationManager configuration) =>
         configuration.AddInMemoryCollection(new Dictionary<string, string?>
@@ -188,6 +194,7 @@ internal sealed class LanBootFixture : IDisposable
 
         switch (_mode)
         {
+            case "runtime-php-archive":
             case "runtime-read-only":
                 Monotonic.Advance(_nextExpiry - acceptedAt);
                 await (_archive ?? throw new InvalidOperationException()).VerifyAsync(client, address, access, serverId, Monotonic, cancellation);
@@ -280,7 +287,7 @@ internal sealed class LanBootFixture : IDisposable
             var call = ++Calls;
             return (mode, call) switch
             {
-                ("denied", _) or ("runtime-denial", 2) or ("runtime-read-only", 2) => throw new LicenseApiException("Synthetic denial.", false, HttpStatusCode.Unauthorized),
+                ("denied", _) or ("runtime-denial", 2) or ("runtime-read-only", 2) or ("runtime-php-archive", 2) => throw new LicenseApiException("Synthetic denial.", false, HttpStatusCode.Unauthorized),
                 ("upstream-error", _) or ("runtime-uncertain", 2) => throw new LicenseApiException("Synthetic HTTP error.", true, HttpStatusCode.ServiceUnavailable),
                 ("offline" or "expired-offline", _) or ("runtime-uncertain", 3) or ("runtime-offline", 2) =>
                     throw new LicenseApiException("Synthetic connection loss.", true,
@@ -288,7 +295,7 @@ internal sealed class LanBootFixture : IDisposable
                 ("invalid", _) => Task.FromResult(accepted with { Data = accepted.Data with { LeaseToken = accepted.Data.LeaseToken + ".invalid" } }),
                 ("runtime-renewal", 1) => Task.FromResult(previous),
                 ("runtime-offline", 1) => Task.FromResult(previous),
-                ("online" or "runtime-expiry" or "runtime-denial" or "runtime-uncertain" or "runtime-renewal" or "runtime-read-only", _) => Task.FromResult(accepted),
+                ("online" or "runtime-expiry" or "runtime-denial" or "runtime-uncertain" or "runtime-renewal" or "runtime-read-only" or "runtime-php-archive", _) => Task.FromResult(accepted),
                 _ => throw new InvalidOperationException("A missing activation must not request remote refresh."),
             };
         }
