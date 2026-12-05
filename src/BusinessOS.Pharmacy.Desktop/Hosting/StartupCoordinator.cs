@@ -89,6 +89,10 @@ public sealed class StartupCoordinator
         {
             entitlement = await licenseService.GetCachedEntitlementAsync(cancellationToken);
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (ClockRollbackDetectedException)
         {
             activationViewModel.StatusMessage =
@@ -100,47 +104,39 @@ public sealed class StartupCoordinator
                 "The saved activation could not be verified. Please activate or verify the subscription online.";
         }
 
-        if (entitlement is not null)
+        var hasVerifiedCache = entitlement is not null;
+        entitlement = null;
+        try
         {
-            try
-            {
-                using var refreshTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                refreshTimeout.CancelAfter(TimeSpan.FromSeconds(6));
-                entitlement = await licenseService.RefreshAsync(refreshTimeout.Token);
-            }
-            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-            {
-            }
-            catch
-            {
-            }
+            // Preserve device activation after upgrade; an expired cache is not
+            // eligible for fallback but can still be refreshed by the server.
+            entitlement = hasVerifiedCache
+                ? await StartupLicenseRefresh.RefreshWithOfflineFallbackAsync(
+                    licenseService, cancellationToken)
+                : await licenseService.RefreshAsync(cancellationToken);
         }
-
-        if (entitlement is null)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            // Preserve an already assigned activation across upgrades and source/debug runs.
-            // A cached offline lease may have expired even though this installation is still
-            // assigned on the licensing server. Refresh it automatically before asking the
-            // pharmacy user to enter the license key again.
-            try
+            throw;
+        }
+        catch (InvalidOperationException exception)
+            when (!hasVerifiedCache && exception.Message.Contains(
+                "has not been activated",
+                StringComparison.OrdinalIgnoreCase))
+        {
+            // No saved activation exists on this PC; show normal activation.
+        }
+        catch (LicenseApiException exception) when (StartupLicenseRefresh.IsAuthoritativeRejection(exception))
+        {
+            activationViewModel.StatusMessage =
+                "The licensing server rejected this installation or subscription. Verify or reactivate it online.";
+        }
+        catch (Exception)
+        {
+            if (string.IsNullOrWhiteSpace(activationViewModel.StatusMessage))
             {
-                entitlement = await licenseService.RefreshAsync(cancellationToken);
-            }
-            catch (InvalidOperationException exception)
-                when (exception.Message.Contains(
-                    "has not been activated",
-                    StringComparison.OrdinalIgnoreCase))
-            {
-                // No saved activation exists on this PC; fall through to normal activation.
-            }
-            catch (Exception exception)
-            {
-                if (string.IsNullOrWhiteSpace(activationViewModel.StatusMessage))
-                {
-                    activationViewModel.StatusMessage =
-                        $"The existing activation could not be refreshed automatically. " +
-                        $"Connect this PC to the internet and try again.\n\n{exception.Message}";
-                }
+                activationViewModel.StatusMessage =
+                    "The existing activation could not be verified. Connect this PC to the internet and try again.";
             }
         }
 
