@@ -50,7 +50,7 @@ internal sealed class LanBootFixture : IDisposable
         Require(OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true" &&
                 Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") == "github-hosted" &&
                 args.Length == 1 && args[0] is "missing" or "denied" or "invalid" or "upstream-error" or "expired-offline" or "offline" or "online" or
-                "runtime-expiry" or "runtime-denial" or "runtime-uncertain" or "runtime-renewal" or "runtime-offline" or "runtime-read-only" or "runtime-php-archive" or "runtime-php-archive-prepare");
+                "runtime-expiry" or "runtime-denial" or "runtime-uncertain" or "runtime-renewal" or "runtime-offline" or "runtime-read-only" or "runtime-php-archive" or "runtime-php-archive-prepare" or "runtime-commit-expiry");
         var root = Environment.GetEnvironmentVariable("RUNNER_TEMP");
         Require(root is not null && Path.IsPathFullyQualified(root));
         var directory = Path.Combine(root!, "darmaltoon-lan-rehearsal");
@@ -194,6 +194,11 @@ internal sealed class LanBootFixture : IDisposable
 
         switch (_mode)
         {
+            case "runtime-commit-expiry":
+                await LanCommitBoundaryFixture.VerifyAsync(Paths.RootDirectory, access, Monotonic,
+                    _nextExpiry - acceptedAt, () => _clock.UtcNow = acceptedAt.AddHours(-1), cancellation);
+                CheckReadOnly(1);
+                break;
             case "runtime-php-archive-prepare":
                 CheckReadOnly(1);
                 Console.WriteLine("Archive restart fixture prepared from an active Windows process.");
@@ -299,7 +304,7 @@ internal sealed class LanBootFixture : IDisposable
                 ("invalid", _) => Task.FromResult(accepted with { Data = accepted.Data with { LeaseToken = accepted.Data.LeaseToken + ".invalid" } }),
                 ("runtime-renewal", 1) => Task.FromResult(previous),
                 ("runtime-offline", 1) => Task.FromResult(previous),
-                ("online" or "runtime-expiry" or "runtime-denial" or "runtime-uncertain" or "runtime-renewal" or "runtime-read-only" or "runtime-php-archive" or "runtime-php-archive-prepare", _) => Task.FromResult(accepted),
+                ("online" or "runtime-expiry" or "runtime-denial" or "runtime-uncertain" or "runtime-renewal" or "runtime-read-only" or "runtime-php-archive" or "runtime-php-archive-prepare" or "runtime-commit-expiry", _) => Task.FromResult(accepted),
                 _ => throw new InvalidOperationException("A missing activation must not request remote refresh."),
             };
         }
