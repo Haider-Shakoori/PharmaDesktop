@@ -34,6 +34,8 @@ using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.ResponseCompression;
 
 #if DARMALTOON_LAN_REHEARSAL
+if (args is ["runtime-php-archive-restart"])
+    return await LanArchiveRestartFixture.RunAsync();
 using var fixture = await LanBootFixture.CreateAsync(args);
 var paths = fixture.Paths;
 var builder = WebApplication.CreateBuilder(new WebApplicationOptions

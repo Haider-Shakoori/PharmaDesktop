@@ -15,14 +15,14 @@ namespace BusinessOS.Pharmacy.LocalServer.Rehearsal;
 /// <summary>Compiled out of Release; no production grant issuance or route.</summary>
 internal sealed class LanExpiredReadFixture : IDisposable
 {
-    private const string PhpFixtureServer = "archive-server-php-fixture";
+    internal const string PhpFixtureServer = "archive-server-php-fixture";
     private const string History = "/api/local/v1/archive/sales";
     private const string Export = "/api/local/v1/archive/sales.csv";
     private const string TerminalId = "archive-report-terminal";
     private const string RevokedTerminal = "archive-revoked-terminal";
     private const string UserId = "archive-user";
     private const string InactiveUser = "archive-inactive-user";
-    private readonly string _secret = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+    private readonly string _secret;
     private readonly Key _key = Key.Create(SignatureAlgorithm.Ed25519);
     private readonly ApplicationPaths _paths;
     private readonly ExpiredLanReadGrantVerifier _verifier;
@@ -35,6 +35,9 @@ internal sealed class LanExpiredReadFixture : IDisposable
         _reader = new(paths);
         _verifier = new(phpPublicKey ?? Convert.ToBase64String(_key.PublicKey.Export(KeyBlobFormat.RawPublicKey)));
         _phpGrant = phpGrant;
+        // Synthetic only: replay the same disposable terminal credential in the restart process.
+        _secret = phpGrant is null ? Convert.ToHexString(RandomNumberGenerator.GetBytes(32)) :
+            Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes("archive-test-terminal:" + phpGrant)));
     }
 
     public async Task<bool> TryHandleAsync(HttpContext context, LanAccessGate access, LocalServerRuntimeState runtime)
@@ -236,7 +239,27 @@ internal sealed class LanExpiredReadFixture : IDisposable
             ExpiredLanReadGrantVerifier.Encode(SignatureAlgorithm.Ed25519.Sign(_key, data));
     }
 
-    private string DatabaseFingerprint()
+    internal bool CanServe(EntitlementSnapshot lease, DateTimeOffset now) =>
+        _phpGrant is not null &&
+        _verifier.Verify(_phpGrant, lease, PhpFixtureServer, TerminalId, now, out var role) == UserId &&
+        role == "manager";
+
+    internal async Task VerifyRestartAsync(HttpClient client, Uri address, CancellationToken token)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(address, Export));
+        request.Headers.TryAddWithoutValidation("X-BusinessOS-Terminal-Id", TerminalId);
+        request.Headers.TryAddWithoutValidation("X-BusinessOS-Terminal-Secret", _secret);
+        request.Headers.TryAddWithoutValidation("X-Darmaltoon-Archive-Grant", _phpGrant);
+        using var reply = await client.SendAsync(request, token);
+        Check(reply.StatusCode == HttpStatusCode.OK && reply.Headers.CacheControl?.NoStore == true &&
+            (await reply.Content.ReadAsStringAsync(token)).Contains("\"'=archive-fixture\"", StringComparison.Ordinal));
+        using var denied = await client.PostAsync(new Uri(address, History), null, token);
+        Check(denied.StatusCode == (HttpStatusCode)423);
+        using var health = await client.GetAsync(new Uri(address, "/api/local/v1/health"), token);
+        Check(health.StatusCode == (HttpStatusCode)423);
+    }
+
+    internal string DatabaseFingerprint()
     {
         static string Hash(string path)
         {

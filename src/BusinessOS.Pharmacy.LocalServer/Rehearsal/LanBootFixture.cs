@@ -39,7 +39,7 @@ internal sealed class LanBootFixture : IDisposable
         _nextExpiry = nextExpiry;
         _publicKey = publicKey;
         _authority = authority;
-        _archive = mode is "runtime-read-only" or "runtime-php-archive" ? new LanExpiredReadFixture(paths, archivePublicKey, archiveGrant) : null;
+        _archive = mode is "runtime-read-only" or "runtime-php-archive" or "runtime-php-archive-prepare" ? new LanExpiredReadFixture(paths, archivePublicKey, archiveGrant) : null;
     }
 
     public ApplicationPaths Paths { get; }
@@ -50,12 +50,12 @@ internal sealed class LanBootFixture : IDisposable
         Require(OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true" &&
                 Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") == "github-hosted" &&
                 args.Length == 1 && args[0] is "missing" or "denied" or "invalid" or "upstream-error" or "expired-offline" or "offline" or "online" or
-                "runtime-expiry" or "runtime-denial" or "runtime-uncertain" or "runtime-renewal" or "runtime-offline" or "runtime-read-only" or "runtime-php-archive");
+                "runtime-expiry" or "runtime-denial" or "runtime-uncertain" or "runtime-renewal" or "runtime-offline" or "runtime-read-only" or "runtime-php-archive" or "runtime-php-archive-prepare");
         var root = Environment.GetEnvironmentVariable("RUNNER_TEMP");
         Require(root is not null && Path.IsPathFullyQualified(root));
         var directory = Path.Combine(root!, "darmaltoon-lan-rehearsal");
         Require((File.GetAttributes(directory) & FileAttributes.ReparsePoint) == 0);
-        var phpArchive = args[0] == "runtime-php-archive";
+        var phpArchive = args[0] is "runtime-php-archive" or "runtime-php-archive-prepare";
         var vectorPath = Path.Combine(directory, phpArchive ? "darmaltoon-lan-archive-vector.json" : "darmaltoon-https-recovery-vector.json");
         var file = new FileInfo(vectorPath);
         Require(file.Exists && file.Length is > 0 and <= 32768 && (file.Attributes & FileAttributes.ReparsePoint) == 0);
@@ -103,7 +103,7 @@ internal sealed class LanBootFixture : IDisposable
             phpArchive ? Read("archive_public_key") : null, phpArchive ? Read("archive_grant") : null);
     }
 
-    public Task SeedArchiveIdentityAsync(string tenantId) => _mode == "runtime-php-archive"
+    public Task SeedArchiveIdentityAsync(string tenantId) => _mode is "runtime-php-archive" or "runtime-php-archive-prepare"
         ? (_archive ?? throw new InvalidOperationException()).SeedIdentityAsync(tenantId) : Task.CompletedTask;
 
     public void Configure(ConfigurationManager configuration) =>
@@ -194,6 +194,10 @@ internal sealed class LanBootFixture : IDisposable
 
         switch (_mode)
         {
+            case "runtime-php-archive-prepare":
+                CheckReadOnly(1);
+                Console.WriteLine("Archive restart fixture prepared from an active Windows process.");
+                break;
             case "runtime-php-archive":
             case "runtime-read-only":
                 Monotonic.Advance(_nextExpiry - acceptedAt);
@@ -295,7 +299,7 @@ internal sealed class LanBootFixture : IDisposable
                 ("invalid", _) => Task.FromResult(accepted with { Data = accepted.Data with { LeaseToken = accepted.Data.LeaseToken + ".invalid" } }),
                 ("runtime-renewal", 1) => Task.FromResult(previous),
                 ("runtime-offline", 1) => Task.FromResult(previous),
-                ("online" or "runtime-expiry" or "runtime-denial" or "runtime-uncertain" or "runtime-renewal" or "runtime-read-only" or "runtime-php-archive", _) => Task.FromResult(accepted),
+                ("online" or "runtime-expiry" or "runtime-denial" or "runtime-uncertain" or "runtime-renewal" or "runtime-read-only" or "runtime-php-archive" or "runtime-php-archive-prepare", _) => Task.FromResult(accepted),
                 _ => throw new InvalidOperationException("A missing activation must not request remote refresh."),
             };
         }
