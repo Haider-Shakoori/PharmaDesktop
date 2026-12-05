@@ -1,0 +1,40 @@
+<Window x:Class="BusinessOS.Pharmacy.Desktop.Authentication.StandaloneAdministratorSetupWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:ClassModifier="internal"
+        Icon="pack://application:,,,/Darmaltoon;component/Assets/Darmaltoon.ico"
+        Width="580" SizeToContent="Height" MaxHeight="720" ResizeMode="NoResize"
+        WindowStartupLocation="CenterScreen" Background="{DynamicResource AppBackgroundBrush}">
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <Border Margin="24" Padding="26" Style="{StaticResource SurfaceCard}">
+            <StackPanel x:Name="Editor">
+                <StackPanel Orientation="Horizontal" Margin="0,0,0,18">
+                    <Image Source="pack://application:,,,/Darmaltoon;component/Assets/DarmaltoonIcon.png"
+                           Width="40" Height="40" Stretch="Uniform"/>
+                    <TextBlock Text="Darmaltoon" FontSize="21" FontWeight="Bold" VerticalAlignment="Center" Margin="12,0,0,0"/>
+                </StackPanel>
+                <TextBlock x:Name="Heading" FontSize="25" FontWeight="Bold" TextWrapping="Wrap"/>
+                <TextBlock x:Name="Intro" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,8,0,18"/>
+                <TextBlock x:Name="UserLabel" FontWeight="SemiBold"/>
+                <TextBox x:Name="UsernameInput" MaxLength="48" FlowDirection="LeftToRight"
+                         AutomationProperties.LabeledBy="{Binding ElementName=UserLabel}"
+                         Margin="0,6,0,14" Padding="8,7"/>
+                <TextBlock x:Name="PasswordLabel" FontWeight="SemiBold"/>
+                <PasswordBox x:Name="PasswordInput" MaxLength="128" FlowDirection="LeftToRight"
+                             AutomationProperties.LabeledBy="{Binding ElementName=PasswordLabel}"
+                             Margin="0,6,0,14" Padding="8,7"/>
+                <TextBlock x:Name="ConfirmLabel" FontWeight="SemiBold"/>
+                <PasswordBox x:Name="ConfirmationInput" MaxLength="128" FlowDirection="LeftToRight"
+                             AutomationProperties.LabeledBy="{Binding ElementName=ConfirmLabel}"
+                             Margin="0,6,0,8" Padding="8,7"/>
+                <TextBlock x:Name="Status" TextWrapping="Wrap" Style="{StaticResource MutedText}"
+                           AutomationProperties.LiveSetting="Polite" MinHeight="24" Margin="0,0,0,10"/>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                    <Button x:Name="CancelButton" Click="OnCancelClick" MinWidth="80" Margin="0,0,8,0"/>
+                    <Button x:Name="CreateButton" Click="OnCreateClick" IsDefault="True" MinWidth="112"
+                            Style="{StaticResource PrimaryButton}"/>
+                </StackPanel>
+            </StackPanel>
+        </Border>
+    </ScrollViewer>
+</Window>

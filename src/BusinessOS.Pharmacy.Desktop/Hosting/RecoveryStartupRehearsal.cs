@@ -9,6 +9,7 @@ using BusinessOS.Pharmacy.Application.Abstractions.Licensing;
 using BusinessOS.Pharmacy.Application.Abstractions.Medicines;
 using BusinessOS.Pharmacy.Application.Abstractions.Networking;
 using BusinessOS.Pharmacy.Application.Abstractions.Persistence;
+using BusinessOS.Pharmacy.Application.Abstractions.Time;
 using BusinessOS.Pharmacy.Desktop.Activation;
 using BusinessOS.Pharmacy.Desktop.Authentication;
 using BusinessOS.Pharmacy.Desktop.Localization;
@@ -19,7 +20,9 @@ using BusinessOS.Pharmacy.Infrastructure.Storage;
 using BusinessOS.Pharmacy.LocalClient;
 using BusinessOS.Pharmacy.Desktop.Networking;
 using BusinessOS.Pharmacy.Licensing;
+using BusinessOS.Pharmacy.Persistence;
 using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
@@ -142,6 +145,8 @@ internal static class RecoveryStartupRehearsal
             await probe.VerifyLoopbackAsync();
             phase = "standalone-first-run-language";
             await VerifyStandaloneSetupChoicesAsync(directory, entitlement!, restart);
+            phase = "standalone-administrator-window";
+            await VerifyStandaloneAdministratorWindowAsync(directory, restart);
             phase = "staff-sign-in";
             Require(service.Current.Revision == 2 && service.Current.Denial is null && service.Current.Lease == replacement);
             var committedDigest = store.Read()?.EnvelopeSha256;
@@ -156,7 +161,7 @@ internal static class RecoveryStartupRehearsal
             {
                 success = true, phase, processId = Environment.ProcessId, revision = 2,
                 dbCreated = true, hostStarts = probe.HostStarts, lanCalls = probe.ControlCalls, serverId = probe.ServerId,
-                standaloneCatalogChoices = !restart, standaloneLanguageChoices = true, standaloneProfileChoices = true,
+                standaloneCatalogChoices = !restart, standaloneLanguageChoices = true, standaloneProfileChoices = true, standaloneAdministratorWindow = true,
             });
             return 0;
 
@@ -273,6 +278,73 @@ internal static class RecoveryStartupRehearsal
             var count = Convert.ToInt64(await sql.ExecuteScalarAsync());
             Require(choice.Import ? count > 0 : count == 0);
         }
+    }
+
+    private static async Task VerifyStandaloneAdministratorWindowAsync(string directory, bool restarting)
+    {
+        var vectorPath = Path.Combine(directory, "darmaltoon-standalone-admin-vector.json");
+        var vectorFile = new FileInfo(vectorPath);
+        Require(vectorFile.Exists && vectorFile.Length is > 0 and <= 16384 &&
+            (vectorFile.Attributes & FileAttributes.ReparsePoint) == 0);
+        using var document = JsonDocument.Parse(await File.ReadAllBytesAsync(vectorPath));
+        string Read(string name) => document.RootElement.GetProperty(name).GetString() ?? throw new InvalidOperationException();
+        var at = DateTimeOffset.FromUnixTimeSeconds(document.RootElement.GetProperty("trusted_now").GetInt64());
+        var options = Options.Create(new LicenseApiOptions { SigningPublicKey = Read("public_key") });
+        var leases = new SignedLeaseVerifier(options);
+        var lease = Read("lease");
+        var grant = Read("grant");
+        var entitlement = leases.Verify(lease);
+        Require(entitlement.TenantId == "tenant-fixture" && entitlement.DeviceId == "fe000000-0000-4000-8000-000000000001");
+        var paths = new ApplicationPaths(Path.Combine(directory, "standalone-dialog-admin"));
+        var network = new NetworkConfiguration { IsConfigured = true, Mode = DeploymentMode.Standalone, DiscoveryEnabled = false };
+        using var host = DesktopHost.BuildForRecoveryRehearsal(paths, network, services => services.RemoveAll<IHostedService>());
+        var store = new StandaloneAdminBootstrapStore(paths,
+            host.Services.GetRequiredService<IDbContextFactory<PharmacyDbContext>>(),
+            host.Services.GetRequiredService<IClock>());
+        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+        var bootstrap = new WindowsStandaloneAdminBootstrap(new StandaloneAdminGrantVerifier(options, leases), leases, store);
+        const string username = "fixture-owner";
+        const string password = "disposable-settings-paper-31";
+
+        if (!restarting)
+        {
+            Require(!File.Exists(paths.DatabasePath));
+            var window = new StandaloneAdministratorSetupWindow(UiLanguageCatalog.Resolve("ps"),
+                (name, secret) => bootstrap.ProvisionAsync(grant, lease, entitlement.DeviceId, at, name, secret));
+            Exception? failure = null;
+            window.ContentRendered += async (_, _) =>
+            {
+                try
+                {
+                    Require(window.IsVisible && window.FlowDirection == FlowDirection.RightToLeft);
+                    window.UsernameInput.Text = username;
+                    window.PasswordInput.Password = password;
+                    window.ConfirmationInput.Password = "different-test-confirmation";
+                    await window.SubmitAsync();
+                    Require(!File.Exists(paths.DatabasePath) && window.PasswordInput.Password.Length == 0 &&
+                        window.ConfirmationInput.Password.Length == 0);
+                    window.PasswordInput.Password = password;
+                    window.ConfirmationInput.Password = password;
+                    await window.SubmitAsync();
+                }
+                catch (Exception error)
+                {
+                    failure = error;
+                }
+                finally
+                {
+                    if (window.IsVisible) window.Close();
+                }
+            };
+            Require(window.ShowDialog() == true && failure is null);
+        }
+        else
+        {
+            Require(File.Exists(paths.DatabasePath));
+        }
+
+        Require(await bootstrap.VerifyPasswordAsync(lease, entitlement.DeviceId, at, username, password));
+        Require(!await bootstrap.VerifyPasswordAsync(lease, entitlement.DeviceId, at, username, "not-the-fixture-password"));
     }
 
     private static async Task RenderAsync(Window window)
