@@ -1,0 +1,39 @@
+{
+  "now": 1796000000,
+  "first_verified_at": 1795998800,
+  "public_key": "IVL40Zt5HSRFMkLhXy6rbLfP+ntqXtMAl5YOBpiB2xI=",
+  "denied_lease_claims": {
+    "v": 1,
+    "purpose": "offline_lease",
+    "platform": "windows",
+    "tenant_id": "tenant-fixture",
+    "subscription_id": "subscription-fixture",
+    "license_id": "license-fixture",
+    "activation_id": "activation-fixture",
+    "device_id": "device-fixture",
+    "license_version": 2,
+    "issued_at": 1795997000,
+    "expires_at": 1795998200,
+    "plan_code": "fixture",
+    "subscription_status": "active"
+  },
+  "denied_lease": "v1.eyJ2IjoxLCJwdXJwb3NlIjoib2ZmbGluZV9sZWFzZSIsInBsYXRmb3JtIjoid2luZG93cyIsInRlbmFudF9pZCI6InRlbmFudC1maXh0dXJlIiwic3Vic2NyaXB0aW9uX2lkIjoic3Vic2NyaXB0aW9uLWZpeHR1cmUiLCJsaWNlbnNlX2lkIjoibGljZW5zZS1maXh0dXJlIiwiYWN0aXZhdGlvbl9pZCI6ImFjdGl2YXRpb24tZml4dHVyZSIsImRldmljZV9pZCI6ImRldmljZS1maXh0dXJlIiwibGljZW5zZV92ZXJzaW9uIjoyLCJpc3N1ZWRfYXQiOjE3OTU5OTcwMDAsImV4cGlyZXNfYXQiOjE3OTU5OTgyMDAsInBsYW5fY29kZSI6ImZpeHR1cmUiLCJzdWJzY3JpcHRpb25fc3RhdHVzIjoiYWN0aXZlIn0.zMss0Cp_YBNL8qIUb9apjJSeEVFRF6gIa-icOuxyTyuh-_fQVqfPIvFK1etYKfWTc7aJDXWyAMuTxwhKZf8xBg",
+  "denial": "v1.eyJ2IjoxLCJwdXJwb3NlIjoiZGVza3RvcF9yZWZyZXNoX2RlbmlhbCIsInBsYXRmb3JtIjoid2luZG93cyIsInRlbmFudF9pZCI6InRlbmFudC1maXh0dXJlIiwic3Vic2NyaXB0aW9uX2lkIjoic3Vic2NyaXB0aW9uLWZpeHR1cmUiLCJsaWNlbnNlX2lkIjoibGljZW5zZS1maXh0dXJlIiwiYWN0aXZhdGlvbl9pZCI6ImFjdGl2YXRpb24tZml4dHVyZSIsImRldmljZV9pZCI6ImRldmljZS1maXh0dXJlIiwibGljZW5zZV92ZXJzaW9uIjoyLCJsZWFzZV9zaGEyNTYiOiIwODU4YzZlNDZlYWRiNmZjYTJiNzgxMTY0NjgzN2I2M2Y2YmU1Y2VhNDNiYWM1NDI2YmE2OWM2YTA0MWYzNDZkIiwicmVhc29uIjoiYWN0aXZhdGlvbl9yZXZva2VkIiwiYXV0aG9yaXR5X3JldmlzaW9uIjo4LCJpc3N1ZWRfYXQiOjE3OTU5OTg4MDAsImV4cGlyZXNfYXQiOjE3OTU5OTk3MDB9.5xNEEjXpDXhOtDV6-aOAg0Yv6lZCXxmdoQrziXr-PUOJ1Wd-fTQYLqXA4sTKqhHIPzLD1bBX7E2PyPhtepaIAg",
+  "replacement_lease_claims": {
+    "v": 1,
+    "purpose": "offline_lease",
+    "platform": "windows",
+    "tenant_id": "tenant-fixture",
+    "subscription_id": "subscription-fixture",
+    "license_id": "license-fixture",
+    "activation_id": "activation-fixture",
+    "device_id": "device-fixture",
+    "license_version": 3,
+    "issued_at": 1795999940,
+    "expires_at": 1796000300,
+    "plan_code": "fixture",
+    "subscription_status": "active"
+  },
+  "replacement_lease": "v1.eyJ2IjoxLCJwdXJwb3NlIjoib2ZmbGluZV9sZWFzZSIsInBsYXRmb3JtIjoid2luZG93cyIsInRlbmFudF9pZCI6InRlbmFudC1maXh0dXJlIiwic3Vic2NyaXB0aW9uX2lkIjoic3Vic2NyaXB0aW9uLWZpeHR1cmUiLCJsaWNlbnNlX2lkIjoibGljZW5zZS1maXh0dXJlIiwiYWN0aXZhdGlvbl9pZCI6ImFjdGl2YXRpb24tZml4dHVyZSIsImRldmljZV9pZCI6ImRldmljZS1maXh0dXJlIiwibGljZW5zZV92ZXJzaW9uIjozLCJpc3N1ZWRfYXQiOjE3OTU5OTk5NDAsImV4cGlyZXNfYXQiOjE3OTYwMDAzMDAsInBsYW5fY29kZSI6ImZpeHR1cmUiLCJzdWJzY3JpcHRpb25fc3RhdHVzIjoiYWN0aXZlIn0.vKfHcsVBDyaeYtPDyDylv8ZPWJRXEDUM5OWtU7roBPk8nrXtIHO10a9Lz0ddMVNEkSydi6TbO0ua5z-fTq4eCA",
+  "recovery": "v1.eyJ2IjoxLCJwdXJwb3NlIjoiZGVza3RvcF9yZWZyZXNoX3JlY292ZXJ5IiwicGxhdGZvcm0iOiJ3aW5kb3dzIiwidGVuYW50X2lkIjoidGVuYW50LWZpeHR1cmUiLCJzdWJzY3JpcHRpb25faWQiOiJzdWJzY3JpcHRpb24tZml4dHVyZSIsImxpY2Vuc2VfaWQiOiJsaWNlbnNlLWZpeHR1cmUiLCJhY3RpdmF0aW9uX2lkIjoiYWN0aXZhdGlvbi1maXh0dXJlIiwiZGV2aWNlX2lkIjoiZGV2aWNlLWZpeHR1cmUiLCJkZW5pZWRfbGljZW5zZV92ZXJzaW9uIjoyLCJyZXBsYWNlbWVudF9saWNlbnNlX3ZlcnNpb24iOjMsImRlbmllZF9sZWFzZV9zaGEyNTYiOiIwODU4YzZlNDZlYWRiNmZjYTJiNzgxMTY0NjgzN2I2M2Y2YmU1Y2VhNDNiYWM1NDI2YmE2OWM2YTA0MWYzNDZkIiwiZGVuaWFsX3NoYTI1NiI6ImUwNzM4NjFmNTNmNDlhNzlhMTZkMDNiODMzNTJmNDJiNWRjMzc2NWVkYTliZDYzMzE3ZjUxNDY5M2ExZDkwNjIiLCJyZXBsYWNlbWVudF9sZWFzZV9zaGEyNTYiOiJkMDQ2YTNmZGU0NTNjYTExZWU4ZjNhZTRlZTFlNDk5MWU0ZDJhMTZjMzBlMzMyZmRlZDZiN2Q0OTlmNTNhYTBmIiwiZGVuaWFsX3JldmlzaW9uIjo4LCJhdXRob3JpdHlfcmV2aXNpb24iOjksImlzc3VlZF9hdCI6MTc5NjAwMDAwMCwiZXhwaXJlc19hdCI6MTc5NjAwMDMwMH0.NQD3Fh-EtHpxq5J1I86YPn672Hv_4_ofMQIMKKRrKk3HCcp6tuNfY-iYo13Aa8QtQc2NKs625FI_S2rX3hZwAQ"
+}
