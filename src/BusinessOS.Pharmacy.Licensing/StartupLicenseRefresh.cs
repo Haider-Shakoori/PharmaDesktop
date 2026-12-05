@@ -30,7 +30,7 @@ public static class StartupLicenseRefresh
         (exception.StatusCode == HttpStatusCode.UnprocessableEntity &&
             exception.ValidationErrors.ContainsKey("license_key"));
 
-    private static bool IsTransportUnavailable(LicenseApiException exception) =>
+    internal static bool IsTransportUnavailable(LicenseApiException exception) =>
         exception.StatusCode is null &&
         (exception.InnerException is OperationCanceledException { InnerException: TimeoutException } ||
             exception.InnerException is HttpRequestException

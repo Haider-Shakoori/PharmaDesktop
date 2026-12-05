@@ -1,4 +1,9 @@
 using System.IO.Compression;
+using System.Security.Cryptography;
+#if DARMALTOON_LAN_REHEARSAL
+using System.Net;
+using BusinessOS.Pharmacy.LocalServer.Rehearsal;
+#endif
 using BusinessOS.Pharmacy.Application.Abstractions.Sales;
 using BusinessOS.Pharmacy.Application.Abstractions.Reports;
 using BusinessOS.Pharmacy.Application.Abstractions.Purchasing;
@@ -27,7 +32,19 @@ using BusinessOS.Pharmacy.Persistence;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.ResponseCompression;
 
+#if DARMALTOON_LAN_REHEARSAL
+var fixture = await LanBootFixture.CreateAsync(args);
+var paths = fixture.Paths;
+var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+{
+    Args = [],
+    ContentRootPath = AppContext.BaseDirectory,
+});
+fixture.Configure(builder.Configuration);
+#else
 var paths = new ApplicationPaths();
+var builder = WebApplication.CreateBuilder(args);
+#endif
 paths.EnsureCreated();
 
 var bootstrapConfigurationStore = new NetworkConfigurationStore(paths);
@@ -39,6 +56,7 @@ if (networkConfiguration.Mode != DeploymentMode.Server)
         "BusinessOS Pharmacy Local Server can run only when this computer is configured as Main Pharmacy Server.");
 }
 
+#if !DARMALTOON_LAN_REHEARSAL
 if (OperatingSystem.IsWindows())
 {
     var networkProfile = await new WindowsLocalServerServiceController()
@@ -52,17 +70,50 @@ if (OperatingSystem.IsWindows())
     }
 }
 
+#endif
+
+// Resolve only licensing before constructing a certificate, opening the
+// tenant database or starting Kestrel and discovery.
+var startupServices = new ServiceCollection();
+startupServices.AddBusinessOSInfrastructure(paths);
+startupServices.AddBusinessOSLicensing(builder.Configuration);
+startupServices.AddSingleton<LanStartupLicense>();
+#if DARMALTOON_LAN_REHEARSAL
+fixture.Configure(startupServices);
+#endif
+BusinessOS.Pharmacy.Domain.Licensing.EntitlementSnapshot? entitlement;
+try
+{
+    await using var preflight = startupServices.BuildServiceProvider();
+    entitlement = await preflight.GetRequiredService<LanStartupLicense>().CheckAsync();
+}
+catch (Exception error) when (error is LicenseApiException or CryptographicException or IOException or UnauthorizedAccessException or FormatException or System.Text.Json.JsonException or ArgumentException)
+{
+    // Do not log tokens, tenant data, or a provider's error body to the service console.
+    entitlement = null;
+}
+
+if (entitlement is null)
+{
+#if DARMALTOON_LAN_REHEARSAL
+    return await fixture.VerifyBlockedAsync();
+#else
+    Console.Error.WriteLine("The Main Pharmacy Server could not verify its licensing. Verify the activation in Darmaltoon before starting the LAN service.");
+    return 78;
+#endif
+}
+
 var bootstrapSecrets = new WindowsNetworkSecretStore(paths);
 var certificateProvider = new LocalServerCertificateProvider(paths, bootstrapSecrets);
 using var certificate = await certificateProvider.GetOrCreateAsync();
 var certificateSha256 = LocalServerCertificateProvider.Sha256Fingerprint(certificate);
 
-var builder = WebApplication.CreateBuilder(args);
-
+#if !DARMALTOON_LAN_REHEARSAL
 builder.Host.UseWindowsService(options =>
 {
     options.ServiceName = "BusinessOS Pharmacy Local Server";
 });
+#endif
 
 builder.WebHost.ConfigureKestrel(options =>
 {
@@ -73,10 +124,11 @@ builder.WebHost.ConfigureKestrel(options =>
     options.Limits.RequestHeadersTimeout = TimeSpan.FromSeconds(10);
     options.Limits.KeepAliveTimeout = TimeSpan.FromMinutes(2);
 
-    options.ListenAnyIP(networkConfiguration.ServerPort, listen =>
-    {
-        listen.UseHttps(certificate);
-    });
+#if DARMALTOON_LAN_REHEARSAL
+    options.Listen(IPAddress.Loopback, 0, listen => listen.UseHttps(certificate));
+#else
+    options.ListenAnyIP(networkConfiguration.ServerPort, listen => listen.UseHttps(certificate));
+#endif
 });
 
 builder.Services.AddBusinessOSInfrastructure(paths);
@@ -180,17 +232,6 @@ app.Use(async (context, next) =>
         await context.Response.WriteAsJsonAsync(new { message = exception.Message });
     }
 });
-
-var entitlement = await app.Services
-    .GetRequiredService<ILicenseService>()
-    .GetCachedEntitlementAsync();
-
-if (entitlement is null ||
-    !entitlement.IsOfflineLeaseValidAt(DateTimeOffset.UtcNow))
-{
-    throw new InvalidOperationException(
-        "The Main Pharmacy Server requires a valid BusinessOS pharmacy activation before the LAN service can start.");
-}
 
 await app.Services
     .GetRequiredService<ILocalDatabaseInitializer>()
@@ -535,4 +576,10 @@ authorized.MapPost("/closing/sales-blocked", async (SalesBlockedApiRequest reque
 authorized.MapPost("/reports/workspace", async (ReportRange range, IPharmacyReportService service, CancellationToken ct) => Results.Ok(await service.GetAsync(range, ct)));
 authorized.MapPost("/reports/csv", async (ReportCsvApiRequest request, IPharmacyReportService service, CancellationToken ct) => Results.Ok(await service.BuildCsvAsync(request.Type, request.Range, ct)));
 
+#if DARMALTOON_LAN_REHEARSAL
+await using var ownedApp = app;
+return await fixture.VerifyHealthyAsync(app, identity.ServerId, certificateSha256);
+#else
 await app.RunAsync();
+return 0;
+#endif

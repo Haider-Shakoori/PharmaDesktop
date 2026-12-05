@@ -9,6 +9,13 @@
     <Description>Darmaltoon authoritative local pharmacy LAN server</Description>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(Configuration)' == 'LanRehearsal'">
+    <DefineConstants>$(DefineConstants);DARMALTOON_LAN_REHEARSAL</DefineConstants>
+    <Description>Darmaltoon disposable LAN startup test (not for distribution)</Description>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(Configuration)' != 'LanRehearsal'">
+    <Compile Remove="Rehearsal\**\*.cs" />
+  </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\BusinessOS.Pharmacy.Application\BusinessOS.Pharmacy.Application.csproj" />
     <ProjectReference Include="..\BusinessOS.Pharmacy.Domain\BusinessOS.Pharmacy.Domain.csproj" />
