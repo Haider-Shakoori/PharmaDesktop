@@ -1,0 +1,164 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using BusinessOS.Pharmacy.Infrastructure;
+using BusinessOS.Pharmacy.Infrastructure.Storage;
+using BusinessOS.Pharmacy.Licensing;
+using BusinessOS.Pharmacy.Persistence;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
+using NSec.Cryptography;
+using Xunit;
+
+namespace BusinessOS.Pharmacy.IntegrationTests.Persistence;
+
+public sealed class StandaloneAdministratorBootstrapTests
+{
+    private static readonly DateTimeOffset Now = DateTimeOffset.FromUnixTimeSeconds(1796490000);
+    private const string Tenant = "tenant-fixture";
+    private const string Device = "fe000000-0000-4000-8000-000000000001";
+    private const string Password = "disposable-catalogue-paper-48";
+
+    [Fact]
+    public void Signed_bootstrap_grant_does_not_authorize_another_edition_device_or_lease()
+    {
+        using var key = Key.Create(SignatureAlgorithm.Ed25519);
+        var (lease, grants, _) = Fixture(key);
+        var good = Grant(key, lease);
+        Assert.Equal("owner-fixture-1", grants.Verify(good, lease, Device, Now).Id);
+        Assert.Throws<CryptographicException>(() => grants.Verify(good, lease, "other-device", Now));
+        Assert.Throws<CryptographicException>(() => grants.Verify(good, lease, Device, Now.AddMinutes(2)));
+        Assert.Throws<CryptographicException>(() => grants.Verify(good + ".invalid", lease, Device, Now));
+        Assert.Throws<CryptographicException>(() => grants.Verify(Grant(key, lease, "all_in_one"), lease, Device, Now));
+        Assert.Throws<CryptographicException>(() => grants.Verify(Grant(key, lease, cloudSync: true), lease, Device, Now));
+        Assert.Throws<CryptographicException>(() => grants.Verify(Grant(key, lease, tenant: "other-tenant"), lease, Device, Now));
+        Assert.Throws<CryptographicException>(() => grants.Verify(lease, lease, Device, Now));
+    }
+
+    [WindowsFact]
+    public async Task Administrator_is_created_once_and_protected_without_creating_a_cloud_or_LAN_user()
+    {
+        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+        var root = Directory.CreateTempSubdirectory("darmaltoon-local-owner-fixture-");
+        try
+        {
+            using var key = Key.Create(SignatureAlgorithm.Ed25519);
+            var (lease, grants, leases) = Fixture(key);
+            var paths = new ApplicationPaths(Path.Combine(root.FullName, "new-standalone"));
+            var services = new ServiceCollection().AddBusinessOSInfrastructure(paths).AddBusinessOSPersistence();
+            await using var provider = services.BuildServiceProvider();
+            var clock = provider.GetRequiredService<BusinessOS.Pharmacy.Application.Abstractions.Time.IClock>();
+            var contexts = provider.GetRequiredService<IDbContextFactory<PharmacyDbContext>>();
+            var store = new StandaloneAdminBootstrapStore(paths, contexts, clock);
+            var setup = new WindowsStandaloneAdminBootstrap(grants, leases, store);
+
+            await Assert.ThrowsAsync<CryptographicException>(() =>
+                setup.ProvisionAsync(Grant(key, lease, "all_in_one"), lease, Device, Now, "owner", Password));
+            Assert.False(File.Exists(paths.DatabasePath));
+
+            await setup.ProvisionAsync(Grant(key, lease), lease, Device, Now, "owner", Password);
+            var original = Assert.IsType<BusinessOS.Pharmacy.Application.Abstractions.Persistence.ProtectedStandaloneAdminRecord>(
+                await store.ReadAsync(Tenant));
+            Assert.Null(await store.ReadAsync("other-tenant"));
+            Assert.DoesNotContain(Password, Encoding.UTF8.GetString(original.Envelope));
+
+            var reopened = new WindowsStandaloneAdminBootstrap(grants, leases, new StandaloneAdminBootstrapStore(paths, contexts, clock));
+            Assert.True(await reopened.VerifyPasswordAsync(lease, Device, Now.AddMinutes(2), "owner", Password));
+            Assert.False(await reopened.VerifyPasswordAsync(lease, Device, Now, "owner", "long-but-wrong-41"));
+            Assert.False(await reopened.VerifyPasswordAsync(lease, Device, Now, "someone-else", Password));
+            Assert.False(await reopened.VerifyPasswordAsync(lease, "other-device", Now, "owner", Password));
+            Assert.False(await reopened.VerifyPasswordAsync(lease, Device, Now.AddHours(2), "owner", Password));
+
+            await Assert.ThrowsAnyAsync<IOException>(() =>
+                reopened.ProvisionAsync(Grant(key, lease), lease, Device, Now, "replacement", "another-test-password-88"));
+            var retained = Assert.IsType<BusinessOS.Pharmacy.Application.Abstractions.Persistence.ProtectedStandaloneAdminRecord>(
+                await store.ReadAsync(Tenant));
+            Assert.Equal(original.DatabaseInstanceId, retained.DatabaseInstanceId);
+            Assert.Equal(original.Envelope, retained.Envelope);
+            Assert.True(await reopened.VerifyPasswordAsync(lease, Device, Now, "owner", Password));
+
+            await using var read = new SqliteConnection($"Data Source={paths.DatabasePath};Mode=ReadOnly;Pooling=False");
+            await read.OpenAsync();
+            await using var command = read.CreateCommand();
+            command.CommandText = "SELECT COUNT(*) FROM local_lan_user_credentials";
+            Assert.Equal(0L, Convert.ToInt64(await command.ExecuteScalarAsync()));
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Existing_database_is_not_opened_or_replaced_by_bootstrap_store()
+    {
+        var root = Directory.CreateTempSubdirectory("darmaltoon-owner-existing-fixture-");
+        try
+        {
+            var paths = new ApplicationPaths(root.FullName);
+            paths.EnsureCreated();
+            var original = Encoding.UTF8.GetBytes("existing-file-sentinel");
+            await File.WriteAllBytesAsync(paths.DatabasePath, original);
+            var services = new ServiceCollection().AddBusinessOSInfrastructure(paths).AddBusinessOSPersistence();
+            await using var provider = services.BuildServiceProvider();
+            var store = new StandaloneAdminBootstrapStore(paths,
+                provider.GetRequiredService<IDbContextFactory<PharmacyDbContext>>(),
+                provider.GetRequiredService<BusinessOS.Pharmacy.Application.Abstractions.Time.IClock>());
+
+            await Assert.ThrowsAnyAsync<IOException>(() =>
+                store.InitializeNewDatabaseAsync(Tenant, _ => throw new InvalidOperationException("Existing database was opened.")));
+            Assert.Equal(original, await File.ReadAllBytesAsync(paths.DatabasePath));
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            root.Delete(recursive: true);
+        }
+    }
+
+    private static (string Lease, StandaloneAdminGrantVerifier Grants, SignedLeaseVerifier Leases) Fixture(Key key)
+    {
+        var options = Options.Create(new LicenseApiOptions
+        {
+            SigningPublicKey = Convert.ToBase64String(key.PublicKey.Export(KeyBlobFormat.RawPublicKey)),
+        });
+        var leases = new SignedLeaseVerifier(options);
+        var lease = Sign(key, new
+        {
+            v = 1, purpose = "offline_lease", platform = "windows", tenant_id = Tenant,
+            subscription_id = "sub-fixture", license_id = "lic-fixture", license_version = 2,
+            activation_id = "activation-fixture", device_id = Device, plan_code = "fixture",
+            subscription_status = "active", issued_at = Now.AddMinutes(-1).ToUnixTimeSeconds(),
+            expires_at = Now.AddHours(1).ToUnixTimeSeconds(),
+        });
+        return (lease, new StandaloneAdminGrantVerifier(options, leases), leases);
+    }
+
+    private static string Grant(Key key, string lease, string edition = "desktop_only", bool cloudSync = false, string tenant = Tenant) =>
+        Sign(key, new
+        {
+            v = 1, purpose = "standalone_admin_bootstrap", edition, platform = "windows", desktop_cloud_sync = cloudSync,
+            grant_id = "owner-fixture-1", tenant_id = tenant, subscription_id = "sub-fixture", license_id = "lic-fixture",
+            license_version = 2, activation_id = "activation-fixture", device_id = Device,
+            lease_sha256 = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(lease))),
+            issued_at = Now.AddSeconds(-5).ToUnixTimeSeconds(), expires_at = Now.AddMinutes(2).ToUnixTimeSeconds(),
+        });
+
+    private static string Sign(Key key, object payload)
+    {
+        static string Encode(byte[] value) => Convert.ToBase64String(value).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        var body = JsonSerializer.SerializeToUtf8Bytes(payload);
+        return "v1." + Encode(body) + "." + Encode(SignatureAlgorithm.Ed25519.Sign(key, body));
+    }
+
+    private sealed class WindowsFactAttribute : FactAttribute
+    {
+        public WindowsFactAttribute()
+        {
+            if (!OperatingSystem.IsWindows()) Skip = "Verifies CurrentUser DPAPI on Windows.";
+        }
+    }
+}
