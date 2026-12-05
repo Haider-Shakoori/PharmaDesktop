@@ -1,3 +1,4 @@
+using System.Net;
 using System.Security.Cryptography;
 using BusinessOS.Pharmacy.Application.Abstractions.Storage;
 using BusinessOS.Pharmacy.Application.Abstractions.Time;
@@ -8,6 +9,18 @@ namespace BusinessOS.Pharmacy.Licensing;
 
 public sealed record LanLicenseCheck(EntitlementSnapshot Entitlement, bool VerifiedOnline, DateTimeOffset TrustedNow);
 
+/// <summary>Optional authority fence; no released configuration registers a consumer yet.</summary>
+public interface ILanRefreshDenialFence
+{
+    void DemandAdmission(ActivationState cached, string device, DateTimeOffset trustedNow, string? candidateLease = null);
+    void RecordDenial(string signedEvidence, ActivationState cached, string device, DateTimeOffset trustedNow);
+}
+
+public sealed class LanSignedDenialException(string signedEvidence) : Exception("Signed licensing authority denial.")
+{
+    public string SignedEvidence { get; } = signedEvidence;
+}
+
 /// <summary>Read-only activation check for the independent LAN executable.</summary>
 public sealed class LanStartupLicense(
     IApplicationPaths paths,
@@ -15,7 +28,8 @@ public sealed class LanStartupLicense(
     ISignedLeaseVerifier verifier,
     ILicenseActivationClient client,
     IClock clock,
-    IOptions<LicenseApiOptions> options)
+    IOptions<LicenseApiOptions> options,
+    ILanRefreshDenialFence? denialFence = null)
 {
     public async Task<LanLicenseCheck?> CheckAsync(CancellationToken cancellationToken = default)
     {
@@ -34,17 +48,20 @@ public sealed class LanStartupLicense(
         var cached = verifier.Verify(state.LeaseToken);
         if (!string.Equals(device, cached.DeviceId, StringComparison.OrdinalIgnoreCase) ||
             cached.LicenseVersion < 1 || string.IsNullOrWhiteSpace(cached.ActivationId) || string.IsNullOrWhiteSpace(cached.TenantId) ||
-            !TryGetTrustedTime(state, out _))
+            !TryGetTrustedTime(state, out var beforeRefresh))
             return null;
 
+        denialFence?.DemandAdmission(state, device, beforeRefresh);
         EntitlementSnapshot candidate;
+        var candidateLease = state.LeaseToken;
         var serverTime = DateTimeOffset.MinValue;
         var verifiedOnline = true;
         try
         {
             var envelope = await client.RefreshAsync(
                 state.LeaseToken, new LicenseRefreshRequest(device, Environment.MachineName, null), cancellationToken);
-            candidate = verifier.Verify(envelope.Data.LeaseToken);
+            candidateLease = envelope.Data.LeaseToken;
+            candidate = verifier.Verify(candidateLease);
             serverTime = envelope.ServerTime;
             if (!string.Equals(candidate.ActivationId, envelope.Data.ActivationId, StringComparison.Ordinal) ||
                 !string.Equals(candidate.ActivationId, cached.ActivationId, StringComparison.Ordinal) ||
@@ -54,6 +71,13 @@ public sealed class LanStartupLicense(
                 !string.Equals(candidate.DeviceId, cached.DeviceId, StringComparison.OrdinalIgnoreCase) ||
                 candidate.LicenseVersion < cached.LicenseVersion || candidate.IssuedAt < cached.IssuedAt)
                 throw new CryptographicException("The LAN refresh did not match the protected installation.");
+        }
+        catch (LanSignedDenialException exception) when (denialFence is not null && !cancellationToken.IsCancellationRequested)
+        {
+            if (!TryGetTrustedTime(state, out var observation))
+                throw new CryptographicException("Trusted time for the signed denial could not be established.");
+            denialFence.RecordDenial(exception.SignedEvidence, state, device, observation);
+            throw new LicenseApiException("The licensing authority rejected this activation.", false, HttpStatusCode.Unauthorized);
         }
         catch (LicenseApiException exception)
             when (!cancellationToken.IsCancellationRequested && StartupLicenseRefresh.IsTransportUnavailable(exception))
@@ -75,6 +99,7 @@ public sealed class LanStartupLicense(
 
         // Unsigned envelope metadata may make the check stricter, never older.
         var trustedNow = serverTime > now ? serverTime : now;
+        denialFence?.DemandAdmission(current, device, trustedNow, candidateLease);
         if (!candidate.IsOfflineLeaseValidAt(trustedNow) ||
             candidate.SubscriptionState is not (SubscriptionState.Active or SubscriptionState.Trial or SubscriptionState.GracePeriod) ||
             candidate.SubscriptionExpiresAt is { } end && trustedNow >= end ||
