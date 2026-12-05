@@ -5,6 +5,7 @@ using System.Net;
 using BusinessOS.Pharmacy.LocalServer.Rehearsal;
 #endif
 using BusinessOS.Pharmacy.Application.Abstractions.Sales;
+using BusinessOS.Pharmacy.Application.Abstractions.Time;
 using BusinessOS.Pharmacy.Application.Abstractions.Reports;
 using BusinessOS.Pharmacy.Application.Abstractions.Purchasing;
 using BusinessOS.Pharmacy.Application.Abstractions.Inventory;
@@ -85,19 +86,20 @@ startupServices.AddSingleton<LanStartupLicense>();
 #if DARMALTOON_LAN_REHEARSAL
 fixture.Configure(startupServices);
 #endif
-BusinessOS.Pharmacy.Domain.Licensing.EntitlementSnapshot? entitlement;
+await using var preflight = startupServices.BuildServiceProvider();
+var licenseCheck = preflight.GetRequiredService<LanStartupLicense>();
+LanLicenseCheck? initial;
 try
 {
-    await using var preflight = startupServices.BuildServiceProvider();
-    entitlement = await preflight.GetRequiredService<LanStartupLicense>().CheckAsync();
+    initial = await licenseCheck.CheckAsync();
 }
 catch (Exception error) when (error is LicenseApiException or CryptographicException or IOException or UnauthorizedAccessException or FormatException or System.Text.Json.JsonException or ArgumentException)
 {
     // Do not log tokens, tenant data, or a provider's error body to the service console.
-    entitlement = null;
+    initial = null;
 }
 
-if (entitlement is null)
+if (initial is null)
 {
 #if DARMALTOON_LAN_REHEARSAL
     return await fixture.VerifyBlockedAsync();
@@ -106,6 +108,14 @@ if (entitlement is null)
     return 78;
 #endif
 }
+
+var entitlement = initial.Entitlement;
+#if DARMALTOON_LAN_REHEARSAL
+var timeline = fixture.Monotonic;
+#else
+var timeline = TimeProvider.System;
+#endif
+var access = new LanAccessGate(licenseCheck, preflight.GetRequiredService<IClock>(), timeline, initial);
 
 var bootstrapSecrets = new WindowsNetworkSecretStore(paths);
 var certificateProvider = new LocalServerCertificateProvider(paths, bootstrapSecrets);
@@ -147,6 +157,8 @@ builder.Services.AddScoped<UserSessionAuthenticationFilter>();
 builder.Services.AddScoped<LanUserAuthenticationService>();
 
 builder.Services.AddSingleton<LocalServerRuntimeState>();
+builder.Services.AddSingleton(access);
+builder.Services.AddHostedService<LanLicenseRevalidationWorker>();
 builder.Services.AddSingleton<NetworkFileLogger>();
 builder.Services.AddHostedService<UdpDiscoveryResponder>();
 builder.Services.AddResponseCompression(options =>
@@ -195,6 +207,25 @@ app.Use(async (context, next) =>
 {
     context.Response.Headers["Cache-Control"] = "no-store";
     context.Response.Headers["X-Content-Type-Options"] = "nosniff";
+    await next();
+});
+
+app.Use(async (context, next) =>
+{
+    var decision = access.CurrentDecision;
+    if (decision != LanAccessDecision.Allowed)
+    {
+        var (status, code) = decision switch
+        {
+            LanAccessDecision.Denied => (StatusCodes.Status403Forbidden, "lan_license_denied"),
+            LanAccessDecision.Expired => (StatusCodes.Status423Locked, "lan_license_expired"),
+            _ => (StatusCodes.Status503ServiceUnavailable, "lan_license_verification_required"),
+        };
+        context.Response.StatusCode = status;
+        await context.Response.WriteAsJsonAsync(new { code, message = "The LAN license no longer authorizes this request." });
+        return;
+    }
+
     await next();
 });
 
@@ -582,7 +613,7 @@ authorized.MapPost("/reports/csv", async (ReportCsvApiRequest request, IPharmacy
 
 #if DARMALTOON_LAN_REHEARSAL
 await using var ownedApp = app;
-return await fixture.VerifyHealthyAsync(app, identity.ServerId, certificateSha256);
+return await fixture.VerifyHealthyAsync(app, identity.ServerId, certificateSha256, access);
 #else
 await app.RunAsync();
 return 0;

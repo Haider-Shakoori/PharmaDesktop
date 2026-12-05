@@ -8,8 +8,9 @@ using BusinessOS.Pharmacy.LocalServer.Runtime;
 
 namespace BusinessOS.Pharmacy.LocalServer.Discovery;
 
-public sealed class UdpDiscoveryResponder(
+internal sealed class UdpDiscoveryResponder(
     LocalServerRuntimeState runtime,
+    LanAccessGate access,
     ILogger<UdpDiscoveryResponder> logger) : BackgroundService
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
@@ -43,6 +44,11 @@ public sealed class UdpDiscoveryResponder(
                         text,
                         UdpLocalServerDiscovery.DiscoveryRequest,
                         StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                if (access.CurrentDecision != LanAccessDecision.Allowed)
                 {
                     continue;
                 }

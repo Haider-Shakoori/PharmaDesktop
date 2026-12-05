@@ -6,6 +6,8 @@ using Microsoft.Extensions.Options;
 
 namespace BusinessOS.Pharmacy.Licensing;
 
+public sealed record LanLicenseCheck(EntitlementSnapshot Entitlement, bool VerifiedOnline, DateTimeOffset TrustedNow);
+
 /// <summary>Read-only activation check for the independent LAN executable.</summary>
 public sealed class LanStartupLicense(
     IApplicationPaths paths,
@@ -15,7 +17,7 @@ public sealed class LanStartupLicense(
     IClock clock,
     IOptions<LicenseApiOptions> options)
 {
-    public async Task<EntitlementSnapshot?> CheckAsync(CancellationToken cancellationToken = default)
+    public async Task<LanLicenseCheck?> CheckAsync(CancellationToken cancellationToken = default)
     {
         var state = await activation.LoadAsync(cancellationToken);
         if (state is null || string.IsNullOrWhiteSpace(state.LeaseToken) || !File.Exists(paths.InstallationIdPath))
@@ -37,6 +39,7 @@ public sealed class LanStartupLicense(
 
         EntitlementSnapshot candidate;
         var serverTime = DateTimeOffset.MinValue;
+        var verifiedOnline = true;
         try
         {
             var envelope = await client.RefreshAsync(
@@ -57,6 +60,7 @@ public sealed class LanStartupLicense(
         {
             // Only DNS/connection loss or HTTP client timeout permits offline startup.
             candidate = cached;
+            verifiedOnline = false;
         }
 
         // No SaveAsync: the desktop remains the writer of activation state.
@@ -77,7 +81,7 @@ public sealed class LanStartupLicense(
             candidate.SubscriptionState == SubscriptionState.Trial && candidate.TrialExpiresAt is { } trialEnd && trustedNow >= trialEnd)
             return null;
 
-        return candidate;
+        return new LanLicenseCheck(candidate, verifiedOnline, trustedNow);
     }
 
     private bool TryGetTrustedTime(ActivationState state, out DateTimeOffset trustedNow)
