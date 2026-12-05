@@ -167,6 +167,10 @@ if (builder.Configuration.GetValue<bool>("BusinessOS:Licensing:InventoryAdjustme
     // Intentionally off unless a staging operator opts in for this path.
     builder.Services.AddSingleton<IOperationalWriteGate, LanOperationalWriteGate>();
 }
+if (builder.Configuration.GetValue<bool>("BusinessOS:Licensing:PurchaseReceiptCommitGuard"))
+{
+    builder.Services.AddSingleton<IPurchaseReceiptWriteGate, LanOperationalWriteGate>();
+}
 builder.Services.AddHostedService<LanLicenseRevalidationWorker>();
 builder.Services.AddSingleton<NetworkFileLogger>();
 builder.Services.AddHostedService<UdpDiscoveryResponder>();

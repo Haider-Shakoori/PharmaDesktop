@@ -2,7 +2,7 @@ using BusinessOS.Pharmacy.Application.Abstractions.Persistence;
 
 namespace BusinessOS.Pharmacy.LocalServer.Runtime;
 
-internal sealed class LanOperationalWriteGate(LanAccessGate access) : IOperationalWriteGate
+internal sealed class LanOperationalWriteGate(LanAccessGate access) : IPurchaseReceiptWriteGate
 {
     public void DemandAdmission() => RequireAllowed(access.CurrentDecision);
 

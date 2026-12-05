@@ -321,6 +321,124 @@ public sealed class PurchasingTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Purchase_stock_commit_refusal_keeps_pending_receipt_or_leaves_no_one_step_records(bool oneStep)
+    {
+        var root = CreateTemporaryRoot();
+        var gate = new TestPurchaseReceiptWriteGate { RefuseCommit = true };
+
+        try
+        {
+            await using var provider = BuildProvider(root, gate);
+            await InitializeAsync(provider);
+            var purchasing = provider.GetRequiredService<IPurchasingService>();
+            var inventory = provider.GetRequiredService<IInventoryService>();
+            await inventory.EnsureDefaultsAsync();
+            var location = Assert.Single((await inventory.GetReferenceDataAsync()).Locations);
+            var supplier = await CreateSupplierAsync(provider, paymentTermsDays: 30);
+            var medicine = await CreateMedicineAsync(provider, "GRN-COMMIT-GUARD", "Commit guard receipt medicine");
+            var orderDate = new DateOnly(2026, 10, 6);
+            var expires = new DateOnly(2035, 1, 2);
+            const string lot = "GRN-GUARD-LOT";
+
+            string? orderId = null;
+            string? receiptId = null;
+            var complete = new CompletePurchaseRequest(
+                supplier, orderDate, "AFN", null, 3m, "cash", null, null,
+                [new CompletePurchaseLineRequest(
+                    medicine, 5m, 10m, DiscountAmount: 0m, LandedCostAllocated: 0m,
+                    BatchNumber: lot, ExpiresAt: expires, SalePrice: 15m)]);
+
+            if (!oneStep)
+            {
+                orderId = await purchasing.CreateOrderAsync(new CreatePurchaseOrderRequest(
+                    supplier, orderDate, null, "AFN", null,
+                    [new CreatePurchaseOrderLineRequest(medicine, 5m, 10m, DiscountAmount: 0m, LandedCostAllocated: 0m)]));
+                await purchasing.SubmitOrderAsync(orderId);
+                await purchasing.ApproveOrderAsync(orderId);
+                var line = Assert.Single((await purchasing.GetOrderAsync(orderId))!.Lines);
+                receiptId = await purchasing.CaptureGoodsReceiptAsync(orderId, new CaptureGoodsReceiptRequest(
+                    DateTimeOffset.Parse("2026-10-06T09:00:00+04:30"), "commit-guard-standard-receipt", null,
+                    [new CaptureGoodsReceiptLineRequest(line.Id, 5m, 0m, lot, null, expires, 10m, 15m)]));
+            }
+
+            async Task PostAsync()
+            {
+                if (oneStep)
+                    orderId = await purchasing.CompletePurchaseAsync(complete);
+                else
+                    await purchasing.PostGoodsReceiptAsync(receiptId!, location.Id);
+            }
+
+            var blocked = await Assert.ThrowsAsync<OperationalWriteBlockedException>(PostAsync);
+            Assert.Equal(OperationalWriteBlock.Expired, blocked.Reason);
+            Assert.Equal(1, gate.Admissions);
+            Assert.Equal(1, gate.Commits);
+
+            var paths = provider.GetRequiredService<ApplicationPaths>();
+            await using var db = new SqliteConnection($"Data Source={paths.DatabasePath};Mode=ReadOnly");
+            await db.OpenAsync();
+
+            async Task<long> CountAsync(string sql)
+            {
+                await using var query = db.CreateCommand();
+                query.CommandText = sql;
+                return Convert.ToInt64(await query.ExecuteScalarAsync());
+            }
+
+            Assert.Equal(0L, await CountAsync("SELECT COUNT(*) FROM product_batches"));
+            Assert.Equal(0L, await CountAsync("SELECT COUNT(*) FROM stock_movements"));
+            Assert.Equal(0L, await CountAsync("SELECT COUNT(*) FROM cloud_sync_outbox WHERE event_type='goods.receipt.posted'"));
+            Assert.Equal(0L, await CountAsync("SELECT COUNT(*) FROM purchase_invoices"));
+            Assert.Equal(0L, await CountAsync("SELECT COUNT(*) FROM supplier_payments"));
+            if (oneStep)
+            {
+                Assert.Null(orderId);
+                Assert.Equal(0L, await CountAsync("SELECT COUNT(*) FROM purchase_orders"));
+                Assert.Equal(0L, await CountAsync("SELECT COUNT(*) FROM goods_receipts"));
+                Assert.Equal(0L, await CountAsync("SELECT COUNT(*) FROM goods_receipt_lines"));
+            }
+            else
+            {
+                var pending = await purchasing.GetOrderAsync(orderId!);
+                Assert.Equal("approved", pending!.Order.Status);
+                Assert.Equal(0m, Assert.Single(pending.Lines).ReceivedQuantity);
+                var preserved = Assert.Single(pending.Receipts);
+                Assert.Equal("pending_inventory", preserved.Status);
+                Assert.Null(preserved.InventoryPostedAt);
+            }
+
+            gate.RefuseCommit = false;
+            await PostAsync();
+            var posted = await purchasing.GetOrderAsync(orderId!);
+            Assert.Equal("received", posted!.Order.Status);
+            Assert.Equal("posted", Assert.Single(posted.Receipts).Status);
+            Assert.Equal(5m, Assert.Single(posted.Lines).ReceivedQuantity);
+            if (oneStep)
+                Assert.Equal(3m, Assert.Single(posted.Invoices).PaidTotal);
+            Assert.Equal(1L, await CountAsync("SELECT COUNT(*) FROM product_batches"));
+            Assert.Equal(1L, await CountAsync("SELECT COUNT(*) FROM stock_movements"));
+            Assert.Equal(1L, await CountAsync("SELECT COUNT(*) FROM cloud_sync_outbox WHERE event_type='goods.receipt.posted'"));
+            Assert.Equal(oneStep ? 1L : 0L, await CountAsync("SELECT COUNT(*) FROM purchase_invoices"));
+            Assert.Equal(oneStep ? 1L : 0L, await CountAsync("SELECT COUNT(*) FROM supplier_payments"));
+
+            if (!oneStep)
+            {
+                await PostAsync();
+                Assert.Equal(2, gate.Commits);
+                Assert.Equal(1L, await CountAsync("SELECT COUNT(*) FROM stock_movements"));
+                Assert.Equal(1L, await CountAsync("SELECT COUNT(*) FROM cloud_sync_outbox WHERE event_type='goods.receipt.posted'"));
+            }
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            DeleteTemporaryRoot(root);
+        }
+    }
+
     [Fact]
     public async Task Partial_receipts_post_bonus_stock_and_weighted_cost_then_complete_order()
     {
@@ -695,7 +813,7 @@ public sealed class PurchasingTests
                 null));
     }
 
-    private static ServiceProvider BuildProvider(string root)
+    private static ServiceProvider BuildProvider(string root, IPurchaseReceiptWriteGate? gate = null)
     {
         var services = new ServiceCollection();
         var paths = new ApplicationPaths(root);
@@ -703,6 +821,8 @@ public sealed class PurchasingTests
         services.AddBusinessOSInfrastructure(paths);
         services.AddSingleton<IPermissionAuthorizer>(new AllowAllPermissionAuthorizer());
         services.AddSingleton<IUserSessionService>(new TestUserSessionService());
+        if (gate is not null)
+            services.AddSingleton(gate);
         services.AddBusinessOSPersistence();
 
         return services.BuildServiceProvider(validateScopes: true);
@@ -719,6 +839,24 @@ public sealed class PurchasingTests
         if (Directory.Exists(root))
         {
             Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private sealed class TestPurchaseReceiptWriteGate : IPurchaseReceiptWriteGate
+    {
+        public bool RefuseCommit { get; set; }
+        public int Admissions { get; private set; }
+        public int Commits { get; private set; }
+
+        public void DemandAdmission() => Admissions++;
+
+        public void Commit(Action commit, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Commits++;
+            if (RefuseCommit)
+                throw new OperationalWriteBlockedException(OperationalWriteBlock.Expired);
+            commit();
         }
     }
 

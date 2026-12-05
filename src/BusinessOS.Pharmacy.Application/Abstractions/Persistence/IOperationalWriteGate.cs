@@ -19,3 +19,8 @@ public interface IOperationalWriteGate
     void DemandAdmission();
     void Commit(Action commit, CancellationToken cancellationToken);
 }
+
+/// <summary>Separate switch for purchase paths that post received stock.</summary>
+public interface IPurchaseReceiptWriteGate : IOperationalWriteGate
+{
+}

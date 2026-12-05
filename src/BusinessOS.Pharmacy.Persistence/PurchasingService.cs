@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using BusinessOS.Pharmacy.Application.Abstractions.Authentication;
+using BusinessOS.Pharmacy.Application.Abstractions.Persistence;
 using BusinessOS.Pharmacy.Application.Abstractions.Purchasing;
 using BusinessOS.Pharmacy.Application.Abstractions.Time;
 using BusinessOS.Pharmacy.Persistence.Entities;
@@ -22,19 +23,22 @@ public sealed class PurchasingService : IPurchasingService
     private readonly IUserSessionService _sessions;
     private readonly IClock _clock;
     private readonly StockLedger _ledger;
+    private readonly IPurchaseReceiptWriteGate? _receiptWriteGate;
 
     public PurchasingService(
         IDbContextFactory<PharmacyDbContext> contextFactory,
         IPermissionAuthorizer permissions,
         IUserSessionService sessions,
         IClock clock,
-        StockLedger ledger)
+        StockLedger ledger,
+        IPurchaseReceiptWriteGate? receiptWriteGate = null)
     {
         _contextFactory = contextFactory;
         _permissions = permissions;
         _sessions = sessions;
         _clock = clock;
         _ledger = ledger;
+        _receiptWriteGate = receiptWriteGate;
     }
 
     public async Task<PurchaseReferenceData> GetReferenceDataAsync(
@@ -403,6 +407,7 @@ public sealed class PurchasingService : IPurchasingService
             }
         }
 
+        _receiptWriteGate?.DemandAdmission();
         var actorId = CurrentUserId();
         var now = _clock.UtcNow;
         var currency = request.Currency.Trim().ToUpperInvariant();
@@ -700,7 +705,10 @@ public sealed class PurchasingService : IPurchasingService
         await context.SaveChangesAsync(cancellationToken);
         await QueuePostedReceiptAsync(context, receipt, stockLocation, cancellationToken);
         await context.SaveChangesAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        if (_receiptWriteGate is null)
+            await transaction.CommitAsync(cancellationToken);
+        else
+            _receiptWriteGate.Commit(transaction.Commit, cancellationToken);
         return order.Id;
     }
 
@@ -937,6 +945,7 @@ public sealed class PurchasingService : IPurchasingService
         ArgumentException.ThrowIfNullOrWhiteSpace(receiptId);
         ArgumentException.ThrowIfNullOrWhiteSpace(stockLocationId);
 
+        _receiptWriteGate?.DemandAdmission();
         var actorId = CurrentUserId();
 
         await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
@@ -1098,7 +1107,10 @@ public sealed class PurchasingService : IPurchasingService
         await context.SaveChangesAsync(cancellationToken);
         await QueuePostedReceiptAsync(context, receipt, location, cancellationToken);
         await context.SaveChangesAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        if (_receiptWriteGate is null)
+            await transaction.CommitAsync(cancellationToken);
+        else
+            _receiptWriteGate.Commit(transaction.Commit, cancellationToken);
     }
 
     private async Task QueuePostedReceiptAsync(
