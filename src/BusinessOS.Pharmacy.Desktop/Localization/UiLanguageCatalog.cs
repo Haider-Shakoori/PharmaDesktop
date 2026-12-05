@@ -11,4 +11,7 @@ public static class UiLanguageCatalog
             new("fa", "دری (Dari)", "fa-AF", true),
             new("ps", "پښتو (Pashto)", "ps-AF", true)
         });
+
+    public static UiLanguage Resolve(string? code) =>
+        All.FirstOrDefault(language => string.Equals(language.Code, code, StringComparison.OrdinalIgnoreCase)) ?? All[0];
 }

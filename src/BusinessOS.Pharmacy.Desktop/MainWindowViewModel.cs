@@ -153,6 +153,11 @@ public sealed partial class MainWindowViewModel : ObservableObject
         GlobalSearchCommand = new AsyncRelayCommand(GlobalSearchAsync);
         ToggleSidebarCommand = new RelayCommand(ToggleSidebar);
         ToggleFullScreenCommand = new RelayCommand(ToggleFullScreen);
+        if (_networkConfiguration.Mode == DeploymentMode.Standalone)
+        {
+            SelectedLanguage = UiLanguageCatalog.Resolve(_networkConfiguration.InitialUiLanguageCode);
+            AccessManagement.SetLanguage(SelectedLanguage);
+        }
         RefreshNavigation();
     }
 

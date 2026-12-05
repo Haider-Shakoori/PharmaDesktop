@@ -1,5 +1,7 @@
 using System.Collections.ObjectModel;
+using System.Windows;
 using BusinessOS.Pharmacy.Application.Abstractions.Networking;
+using BusinessOS.Pharmacy.Desktop.Localization;
 using BusinessOS.Pharmacy.LocalClient;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -25,6 +27,7 @@ public sealed partial class DeploymentSetupViewModel : ObservableObject
     [ObservableProperty] private string statusMessage = "Choose how this computer will be used.";
     [ObservableProperty] private bool isBusy;
     [ObservableProperty] private bool importStarterCatalog;
+    [ObservableProperty] private UiLanguage selectedLanguage = UiLanguageCatalog.All[0];
 
     public DeploymentSetupViewModel(
         INetworkConfigurationStore configurationStore,
@@ -49,9 +52,37 @@ public sealed partial class DeploymentSetupViewModel : ObservableObject
 
     public bool IsStandaloneSetup => SelectedMode == DeploymentMode.Standalone;
     public bool IsNetworkSetup => !IsStandaloneSetup;
+    public IReadOnlyList<UiLanguage> Languages => UiLanguageCatalog.All;
+    public FlowDirection StandaloneFlowDirection => SelectedLanguage?.IsRightToLeft == true ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
+    public string LanguageLabel => Localize("Application language", "زبان برنامه", "د پروګرام ژبه");
+    public string CatalogLabel => Localize("Starter medicine catalog", "فهرست ابتدایی ادویه", "د درملو لومړنی لېست");
+    public string ImportCatalogLabel => Localize(
+        "Import the starter medicine catalog after activation",
+        "فهرست ابتدایی ادویه را پس از فعال‌سازی وارد کنید",
+        "له فعالولو وروسته د درملو لومړنی لېست وارد کړئ");
+    public string CatalogHint => Localize(
+        "Leave this unchecked to start with an empty catalog. You can add medicines or import your own CSV later.",
+        "برای شروع با فهرست خالی، این گزینه را انتخاب نکنید. بعداً می‌توانید ادویه اضافه کنید یا فایل CSV خود را وارد کنید.",
+        "د تش لېست لپاره دا غوراوی مه ټاکئ. وروسته درمل زیاتولای شئ یا خپل CSV فایل واردولای شئ.");
 
     public IAsyncRelayCommand DiscoverCommand { get; }
     public IAsyncRelayCommand SaveCommand { get; }
+
+    partial void OnSelectedLanguageChanged(UiLanguage value)
+    {
+        OnPropertyChanged(nameof(StandaloneFlowDirection));
+        OnPropertyChanged(nameof(LanguageLabel));
+        OnPropertyChanged(nameof(CatalogLabel));
+        OnPropertyChanged(nameof(ImportCatalogLabel));
+        OnPropertyChanged(nameof(CatalogHint));
+    }
+
+    private string Localize(string english, string dari, string pashto) => SelectedLanguage?.Code switch
+    {
+        "fa" => dari,
+        "ps" => pashto,
+        _ => english,
+    };
 
     partial void OnSelectedModeChanged(DeploymentMode value)
     {
@@ -104,6 +135,7 @@ public sealed partial class DeploymentSetupViewModel : ObservableObject
                             Mode = DeploymentMode.Standalone,
                             ServerName = "Standalone Pharmacy",
                             ImportStarterCatalog = ImportStarterCatalog,
+                            InitialUiLanguageCode = UiLanguageCatalog.Resolve(SelectedLanguage?.Code).Code,
                             ServerPort = ServerPort,
                             DiscoveryEnabled = false,
                             IsConfigured = true,

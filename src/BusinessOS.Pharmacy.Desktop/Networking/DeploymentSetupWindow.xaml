@@ -31,12 +31,15 @@
 
             <Border Style="{StaticResource SurfaceCard}" Margin="0,0,0,14"
                     Visibility="{Binding IsStandaloneSetup, Converter={StaticResource DeploymentSetupVisibility}}">
-                <StackPanel>
-                    <TextBlock Text="Starter medicine catalog" Style="{StaticResource SectionTitleText}" Margin="0,0,0,8"/>
-                    <CheckBox Content="Import the starter medicine catalog after activation"
+                <StackPanel FlowDirection="{Binding StandaloneFlowDirection}">
+                    <TextBlock Text="{Binding LanguageLabel}" Style="{StaticResource SectionTitleText}" Margin="0,0,0,8"/>
+                    <ComboBox ItemsSource="{Binding Languages}" SelectedItem="{Binding SelectedLanguage, Mode=TwoWay}"
+                              DisplayMemberPath="DisplayName" Margin="0,0,0,18" MinWidth="180" HorizontalAlignment="Left"
+                              AutomationProperties.Name="{Binding LanguageLabel}"/>
+                    <TextBlock Text="{Binding CatalogLabel}" Style="{StaticResource SectionTitleText}" Margin="0,0,0,8"/>
+                    <CheckBox Content="{Binding ImportCatalogLabel}"
                               IsChecked="{Binding ImportStarterCatalog, Mode=TwoWay}" Margin="0,0,0,9"/>
-                    <TextBlock Text="Leave this unchecked to start with an empty catalog. You can add medicines or import your own CSV later."
-                               Style="{StaticResource MutedText}" TextWrapping="Wrap"/>
+                    <TextBlock Text="{Binding CatalogHint}" Style="{StaticResource MutedText}" TextWrapping="Wrap"/>
                 </StackPanel>
             </Border>
 

@@ -10,6 +10,7 @@ using BusinessOS.Pharmacy.Application.Abstractions.Medicines;
 using BusinessOS.Pharmacy.Application.Abstractions.Networking;
 using BusinessOS.Pharmacy.Desktop.Activation;
 using BusinessOS.Pharmacy.Desktop.Authentication;
+using BusinessOS.Pharmacy.Desktop.Localization;
 using BusinessOS.Pharmacy.Domain.Authentication;
 using BusinessOS.Pharmacy.Domain.Licensing;
 using BusinessOS.Pharmacy.Infrastructure.Networking;
@@ -138,11 +139,8 @@ internal static class RecoveryStartupRehearsal
             Require(File.Exists(paths.DatabasePath) && !File.Exists(paths.ActivationStatePath));
             Require(probe.HostStarts == 1 && probe.ControlCalls == 3);
             await probe.VerifyLoopbackAsync();
-            if (!restart)
-            {
-                phase = "standalone-catalog-choice";
-                await VerifyStandaloneCatalogChoicesAsync(directory, entitlement!);
-            }
+            phase = "standalone-first-run-language";
+            await VerifyStandaloneSetupChoicesAsync(directory, entitlement!, restart);
             phase = "staff-sign-in";
             Require(service.Current.Revision == 2 && service.Current.Denial is null && service.Current.Lease == replacement);
             var committedDigest = store.Read()?.EnvelopeSha256;
@@ -157,7 +155,7 @@ internal static class RecoveryStartupRehearsal
             {
                 success = true, phase, processId = Environment.ProcessId, revision = 2,
                 dbCreated = true, hostStarts = probe.HostStarts, lanCalls = probe.ControlCalls, serverId = probe.ServerId,
-                standaloneCatalogChoices = !restart,
+                standaloneCatalogChoices = !restart, standaloneLanguageChoices = true,
             });
             return 0;
 
@@ -178,51 +176,78 @@ internal static class RecoveryStartupRehearsal
         }
     }
 
-    private static async Task VerifyStandaloneCatalogChoicesAsync(string directory, EntitlementSnapshot entitlement)
+    private static async Task VerifyStandaloneSetupChoicesAsync(string directory, EntitlementSnapshot entitlement, bool restarting)
     {
         Require(new NetworkConfiguration().ShouldImportStarterCatalog());
         Require(!new NetworkConfiguration { Mode = DeploymentMode.Client }.ShouldImportStarterCatalog());
-
-        foreach (var import in new[] { false, true })
+        Require(UiLanguageCatalog.Resolve(null).Code == "en" && UiLanguageCatalog.Resolve("unknown").Code == "en");
+        var choices = new[]
         {
-            var paths = new ApplicationPaths(Path.Combine(directory, import ? "starter-import" : "starter-skip"));
+            (Code: "en", Import: false, Flow: FlowDirection.LeftToRight, Label: "Application language"),
+            (Code: "fa", Import: true, Flow: FlowDirection.RightToLeft, Label: "زبان برنامه"),
+            (Code: "ps", Import: false, Flow: FlowDirection.RightToLeft, Label: "د پروګرام ژبه"),
+        };
+
+        foreach (var choice in choices)
+        {
+            var paths = new ApplicationPaths(Path.Combine(directory, "standalone-first-run-" + choice.Code));
             var configuration = new NetworkConfigurationStore(paths);
-            var viewModel = new DeploymentSetupViewModel(configuration,
-                new UdpLocalServerDiscovery(configuration),
-                new LanTerminalPairingClient(configuration, new WindowsNetworkSecretStore(paths)));
-            var setup = new DeploymentSetupWindow(viewModel);
-            Exception? failure = null;
-            setup.ContentRendered += async (_, _) =>
+            if (!restarting)
             {
-                try
+                var viewModel = new DeploymentSetupViewModel(configuration,
+                    new UdpLocalServerDiscovery(configuration),
+                    new LanTerminalPairingClient(configuration, new WindowsNetworkSecretStore(paths)));
+                var setup = new DeploymentSetupWindow(viewModel);
+                Exception? failure = null;
+                setup.ContentRendered += async (_, _) =>
                 {
-                    Require(setup.IsVisible && PresentationSource.FromVisual(setup) is not null);
-                    Require(viewModel.IsStandaloneSetup && !viewModel.IsNetworkSetup && !viewModel.ImportStarterCatalog);
-                    viewModel.ImportStarterCatalog = import;
-                    await viewModel.SaveCommand.ExecuteAsync(null);
-                }
-                catch (Exception error)
-                {
-                    failure = error;
-                }
-                finally
-                {
-                    if (setup.IsVisible) setup.Close();
-                }
-            };
-            Require(setup.ShowDialog() == true && failure is null && !File.Exists(paths.DatabasePath));
+                    try
+                    {
+                        Require(setup.IsVisible && PresentationSource.FromVisual(setup) is not null);
+                        Require(viewModel.IsStandaloneSetup && !viewModel.IsNetworkSetup && !viewModel.ImportStarterCatalog);
+                        Require(viewModel.SelectedLanguage.Code == "en" && viewModel.Languages.Count == 3);
+                        viewModel.SelectedLanguage = UiLanguageCatalog.Resolve(choice.Code);
+                        Require(viewModel.StandaloneFlowDirection == choice.Flow && viewModel.LanguageLabel == choice.Label);
+                        viewModel.ImportStarterCatalog = choice.Import;
+                        await viewModel.SaveCommand.ExecuteAsync(null);
+                    }
+                    catch (Exception error)
+                    {
+                        failure = error;
+                    }
+                    finally
+                    {
+                        if (setup.IsVisible) setup.Close();
+                    }
+                };
+                Require(setup.ShowDialog() == true && failure is null && !File.Exists(paths.DatabasePath));
+            }
+            else
+            {
+                Require(File.Exists(paths.NetworkConfigurationPath) && File.Exists(paths.DatabasePath));
+            }
+
             var reloaded = await new NetworkConfigurationStore(paths).LoadAsync();
             Require(reloaded.IsConfigured && reloaded.Mode == DeploymentMode.Standalone &&
-                    !reloaded.DiscoveryEnabled && reloaded.ImportStarterCatalog == import);
+                    !reloaded.DiscoveryEnabled && reloaded.ImportStarterCatalog == choice.Import &&
+                    reloaded.InitialUiLanguageCode == choice.Code);
             using var owner = DesktopHost.BuildForRecoveryRehearsal(paths, reloaded, services => services.RemoveAll<IHostedService>());
-            var starts = 0;
-            Task Start(CancellationToken _)
+            if (!restarting)
             {
-                starts++;
-                return Task.CompletedTask;
+                var starts = 0;
+                Task Start(CancellationToken _)
+                {
+                    starts++;
+                    return Task.CompletedTask;
+                }
+                Require(await StartupCoordinator.TryStartOwnerInfrastructureAsync(owner.Services, reloaded, entitlement, Start));
+                Require(starts == 1 && File.Exists(paths.DatabasePath));
             }
-            Require(await StartupCoordinator.TryStartOwnerInfrastructureAsync(owner.Services, reloaded, entitlement, Start));
-            Require(starts == 1 && File.Exists(paths.DatabasePath));
+
+            // Resolve the actual launcher view model after each process reads
+            // its own persisted files, without starting its workers.
+            var shell = owner.Services.GetRequiredService<MainWindowViewModel>();
+            Require(shell.SelectedLanguage.Code == choice.Code && shell.LayoutDirection == choice.Flow);
             await using var db = new SqliteConnection(new SqliteConnectionStringBuilder
             {
                 DataSource = paths.DatabasePath, Mode = SqliteOpenMode.ReadOnly, Pooling = false,
@@ -231,7 +256,7 @@ internal static class RecoveryStartupRehearsal
             using var sql = db.CreateCommand();
             sql.CommandText = "SELECT COUNT(*) FROM medicines";
             var count = Convert.ToInt64(await sql.ExecuteScalarAsync());
-            Require(import ? count > 0 : count == 0);
+            Require(choice.Import ? count > 0 : count == 0);
         }
     }
 

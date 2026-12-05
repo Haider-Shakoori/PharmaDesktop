@@ -24,6 +24,9 @@ public sealed record NetworkConfiguration
     // Unset installations keep their existing starter-catalog behavior.
     public bool? ImportStarterCatalog { get; init; }
 
+    // A display preference only; does not affect tenancy, licensing or data formats.
+    public string? InitialUiLanguageCode { get; init; }
+
     public bool ShouldImportStarterCatalog() => Mode != DeploymentMode.Client && ImportStarterCatalog != false;
 
     public void Validate()
