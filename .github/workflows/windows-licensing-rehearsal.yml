@@ -1,0 +1,31 @@
+name: Windows licensing rehearsal
+
+on:
+  push:
+    branches: ["feat/licensing-v2-desktop-baseline"]
+    paths:
+      - ".github/workflows/windows-licensing-rehearsal.yml"
+      - "src/BusinessOS.Pharmacy.Licensing/**"
+      - "tests/BusinessOS.Pharmacy.UnitTests/Licensing/**"
+      - "tests/BusinessOS.Pharmacy.UnitTests/Fixtures/desktop-refresh-*.json"
+      - "tests/BusinessOS.Pharmacy.UnitTests/BusinessOS.Pharmacy.UnitTests.csproj"
+
+permissions:
+  contents: read
+
+jobs:
+  protected-aggregate-fixtures:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - name: Run detached licensing fixtures in Windows temp
+        run: >-
+          dotnet test tests/BusinessOS.Pharmacy.UnitTests/BusinessOS.Pharmacy.UnitTests.csproj
+          -c Release --verbosity normal
+          --filter "(FullyQualifiedName~DetachedProtectedAggregateStoreTests|FullyQualifiedName~SignedRefreshRecoveryTests|FullyQualifiedName~WindowsProtectedAggregateFixtureTests)&FullyQualifiedName!~ASeparateLinuxProcessCanHoldTheOperatingSystemLock"
