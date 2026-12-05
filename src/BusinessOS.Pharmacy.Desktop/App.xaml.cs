@@ -16,11 +16,18 @@ namespace BusinessOS.Pharmacy.Desktop;
 
 public partial class App : System.Windows.Application
 {
+#if !DARMALTOON_RECOVERY_REHEARSAL
     private IHost? _host;
+#endif
 
     protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+
+#if DARMALTOON_RECOVERY_REHEARSAL
+        ShutdownMode = ShutdownMode.OnExplicitShutdown;
+        Shutdown(await Hosting.RecoveryStartupRehearsal.RunAsync(e.Args));
+#else
 
         ApplyStoredAppearance();
 
@@ -91,6 +98,7 @@ public partial class App : System.Windows.Application
         await _host.Services
             .GetRequiredService<StartupCoordinator>()
             .StartAsync();
+#endif
     }
 
     private static void ApplyStoredAppearance()
@@ -141,6 +149,7 @@ public partial class App : System.Windows.Application
         }
     }
 
+#if !DARMALTOON_RECOVERY_REHEARSAL
     protected override async void OnExit(ExitEventArgs e)
     {
         if (_host is not null)
@@ -152,4 +161,5 @@ public partial class App : System.Windows.Application
         Log.CloseAndFlush();
         base.OnExit(e);
     }
+#endif
 }

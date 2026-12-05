@@ -83,62 +83,7 @@ public sealed class StartupCoordinator
         var activationWindow = _services.GetRequiredService<ActivationWindow>();
         var activationViewModel = _services.GetRequiredService<ActivationViewModel>();
 
-        EntitlementSnapshot? entitlement = null;
-
-        try
-        {
-            entitlement = await licenseService.GetCachedEntitlementAsync(cancellationToken);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (ClockRollbackDetectedException)
-        {
-            activationViewModel.StatusMessage =
-                "Windows clock rollback was detected. Connect to the internet and verify the subscription.";
-        }
-        catch
-        {
-            activationViewModel.StatusMessage =
-                "The saved activation could not be verified. Please activate or verify the subscription online.";
-        }
-
-        var hasVerifiedCache = entitlement is not null;
-        entitlement = null;
-        try
-        {
-            // Preserve device activation after upgrade; an expired cache is not
-            // eligible for fallback but can still be refreshed by the server.
-            entitlement = hasVerifiedCache
-                ? await StartupLicenseRefresh.RefreshWithOfflineFallbackAsync(
-                    licenseService, cancellationToken)
-                : await licenseService.RefreshAsync(cancellationToken);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (InvalidOperationException exception)
-            when (!hasVerifiedCache && exception.Message.Contains(
-                "has not been activated",
-                StringComparison.OrdinalIgnoreCase))
-        {
-            // No saved activation exists on this PC; show normal activation.
-        }
-        catch (LicenseApiException exception) when (StartupLicenseRefresh.IsAuthoritativeRejection(exception))
-        {
-            activationViewModel.StatusMessage =
-                "The licensing server rejected this installation or subscription. Verify or reactivate it online.";
-        }
-        catch (Exception)
-        {
-            if (string.IsNullOrWhiteSpace(activationViewModel.StatusMessage))
-            {
-                activationViewModel.StatusMessage =
-                    "The existing activation could not be verified. Connect this PC to the internet and try again.";
-            }
-        }
+        var entitlement = await ResolveOwnerEntitlementAsync(licenseService, activationViewModel, cancellationToken);
 
         if (entitlement is null)
         {
@@ -232,6 +177,71 @@ public sealed class StartupCoordinator
         _mainViewModel.ApplyCurrentUser();
         await _dashboard.LoadAsync();
         ShowMainWindowMaximized();
+    }
+
+    internal static async Task<EntitlementSnapshot?> ResolveOwnerEntitlementAsync(
+        ILicenseService licenseService,
+        ActivationViewModel activationViewModel,
+        CancellationToken cancellationToken = default)
+    {
+        EntitlementSnapshot? entitlement = null;
+
+        try
+        {
+            entitlement = await licenseService.GetCachedEntitlementAsync(cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (ClockRollbackDetectedException)
+        {
+            activationViewModel.StatusMessage =
+                "Windows clock rollback was detected. Connect to the internet and verify the subscription.";
+        }
+        catch
+        {
+            activationViewModel.StatusMessage =
+                "The saved activation could not be verified. Please activate or verify the subscription online.";
+        }
+
+        var hasVerifiedCache = entitlement is not null;
+        entitlement = null;
+        try
+        {
+            // Preserve device activation after upgrade; an expired cache is not
+            // eligible for fallback but can still be refreshed by the server.
+            entitlement = hasVerifiedCache
+                ? await StartupLicenseRefresh.RefreshWithOfflineFallbackAsync(
+                    licenseService, cancellationToken)
+                : await licenseService.RefreshAsync(cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (InvalidOperationException exception)
+            when (!hasVerifiedCache && exception.Message.Contains(
+                "has not been activated",
+                StringComparison.OrdinalIgnoreCase))
+        {
+            // No saved activation exists on this PC; show normal activation.
+        }
+        catch (LicenseApiException exception) when (StartupLicenseRefresh.IsAuthoritativeRejection(exception))
+        {
+            activationViewModel.StatusMessage =
+                "The licensing server rejected this installation or subscription. Verify or reactivate it online.";
+        }
+        catch (Exception)
+        {
+            if (string.IsNullOrWhiteSpace(activationViewModel.StatusMessage))
+            {
+                activationViewModel.StatusMessage =
+                    "The existing activation could not be verified. Connect this PC to the internet and try again.";
+            }
+        }
+
+        return entitlement;
     }
 
     private void ShowMainWindowMaximized()
