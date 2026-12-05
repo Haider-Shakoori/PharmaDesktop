@@ -153,6 +153,65 @@ public sealed class InventoryBatchTests
     }
 
     [Fact]
+    public async Task Adjustment_blocked_at_commit_rolls_back_records_stock_outbox_and_sequence()
+    {
+        var root = CreateTemporaryRoot();
+        var gate = new AdjustmentWriteGate { BlockAtCommit = true };
+
+        try
+        {
+            await using var provider = BuildProvider(root, gate);
+            await InitializeAsync(provider);
+
+            var inventory = provider.GetRequiredService<IInventoryService>();
+            var catalog = provider.GetRequiredService<IMedicineCatalogService>();
+            await inventory.EnsureDefaultsAsync();
+            var location = (await inventory.GetReferenceDataAsync()).Locations.Single();
+            var medicine = await CreateMedicineAsync(catalog, "INV-COMMIT-GUARD", "Commit guard test");
+            var batch = await OpenAsync(inventory, medicine, location.Id, "COMMIT-GUARD", new DateOnly(2035, 1, 1), 5m);
+            var request = new InventoryAdjustmentRequest(batch, -2m, "damage", "Unposted test adjustment");
+
+            var rejected = await Assert.ThrowsAsync<OperationalWriteBlockedException>(() => inventory.AdjustAsync(request));
+            Assert.Equal(OperationalWriteBlock.Expired, rejected.Reason);
+            Assert.Equal(1, gate.Admissions);
+            Assert.Equal(1, gate.CommitAttempts);
+            var unchanged = await inventory.GetBatchAsync(batch);
+            Assert.Equal(5m, unchanged!.Batch.AvailableQuantity);
+            Assert.Single(unchanged.Movements);
+
+            var paths = provider.GetRequiredService<ApplicationPaths>();
+            await using var db = new SqliteConnection($"Data Source={paths.DatabasePath};Mode=ReadOnly");
+            await db.OpenAsync();
+
+            async Task<long> CountAsync(string sql)
+            {
+                await using var query = db.CreateCommand();
+                query.CommandText = sql;
+                return Convert.ToInt64(await query.ExecuteScalarAsync());
+            }
+
+            Assert.Equal(0L, await CountAsync("SELECT COUNT(*) FROM inventory_adjustments"));
+            Assert.Equal(0L, await CountAsync("SELECT COUNT(*) FROM inventory_adjustment_lines"));
+            Assert.Equal(0L, await CountAsync("SELECT COUNT(*) FROM cloud_sync_outbox WHERE event_type='inventory.adjusted'"));
+            Assert.Equal(0L, await CountAsync("SELECT COUNT(*) FROM local_sequences WHERE \"Key\"='inventory-adjustment'"));
+
+            gate.BlockAtCommit = false;
+            var committed = await inventory.AdjustAsync(request);
+            Assert.Equal(3m, committed.BalanceAfter);
+            Assert.EndsWith("-000001", committed.Number, StringComparison.Ordinal);
+            Assert.Equal(1L, await CountAsync("SELECT COUNT(*) FROM inventory_adjustments"));
+            Assert.Equal(1L, await CountAsync("SELECT COUNT(*) FROM inventory_adjustment_lines"));
+            Assert.Equal(1L, await CountAsync("SELECT COUNT(*) FROM cloud_sync_outbox WHERE event_type='inventory.adjusted'"));
+            Assert.Equal(1L, await CountAsync("SELECT \"CurrentValue\" FROM local_sequences WHERE \"Key\"='inventory-adjustment'"));
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            DeleteTemporaryRoot(root);
+        }
+    }
+
+    [Fact]
     public async Task Adjustment_and_batch_status_changes_are_audited()
     {
         var root = CreateTemporaryRoot();
@@ -396,7 +455,7 @@ public sealed class InventoryBatchTests
                 20m,
                 null));
 
-    private static ServiceProvider BuildProvider(string root)
+    private static ServiceProvider BuildProvider(string root, IOperationalWriteGate? gate = null)
     {
         var services = new ServiceCollection();
         var paths = new ApplicationPaths(root);
@@ -404,6 +463,8 @@ public sealed class InventoryBatchTests
         services.AddBusinessOSInfrastructure(paths);
         services.AddSingleton<IPermissionAuthorizer>(new AllowAllPermissionAuthorizer());
         services.AddSingleton<IUserSessionService>(new TestUserSessionService());
+        if (gate is not null)
+            services.AddSingleton(gate);
         services.AddBusinessOSPersistence();
 
         return services.BuildServiceProvider(validateScopes: true);
@@ -420,6 +481,24 @@ public sealed class InventoryBatchTests
         if (Directory.Exists(root))
         {
             Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private sealed class AdjustmentWriteGate : IOperationalWriteGate
+    {
+        public bool BlockAtCommit { get; set; }
+        public int Admissions { get; private set; }
+        public int CommitAttempts { get; private set; }
+
+        public void DemandAdmission() => Admissions++;
+
+        public void Commit(Action commit, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            CommitAttempts++;
+            if (BlockAtCommit)
+                throw new OperationalWriteBlockedException(OperationalWriteBlock.Expired);
+            commit();
         }
     }
 

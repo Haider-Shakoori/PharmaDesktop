@@ -37,6 +37,7 @@ public sealed class InventoryService : IInventoryService
     private readonly ILocalSequenceService _sequences;
     private readonly IClock _clock;
     private readonly StockLedger _ledger;
+    private readonly IOperationalWriteGate? _writeGate;
 
     public InventoryService(
         IDbContextFactory<PharmacyDbContext> contextFactory,
@@ -44,7 +45,8 @@ public sealed class InventoryService : IInventoryService
         IUserSessionService sessions,
         ILocalSequenceService sequences,
         IClock clock,
-        StockLedger ledger)
+        StockLedger ledger,
+        IOperationalWriteGate? writeGate = null)
     {
         _contextFactory = contextFactory;
         _permissions = permissions;
@@ -52,6 +54,7 @@ public sealed class InventoryService : IInventoryService
         _sequences = sequences;
         _clock = clock;
         _ledger = ledger;
+        _writeGate = writeGate;
     }
 
     public async Task EnsureDefaultsAsync(
@@ -459,17 +462,26 @@ public sealed class InventoryService : IInventoryService
         _permissions.Demand("inventory.adjust");
         ValidateAdjustment(request);
 
+        _writeGate?.DemandAdmission();
         var actorId = CurrentUserId();
-        var sequence = await _sequences.NextAsync(
-            "inventory-adjustment",
-            cancellationToken);
+        // Existing installations keep their current allocation behavior. With
+        // the gate enabled, even the sequence is part of the adjustment transaction.
+        var sequence = _writeGate is null
+            ? await _sequences.NextAsync("inventory-adjustment", cancellationToken)
+            : 0L;
         var now = _clock.UtcNow;
-        var number = $"ADJ-{StockLedger.BusinessDate(now):yyyyMMdd}-{sequence:000000}";
 
         await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
         await using var transaction = await InventoryWriteTransaction.BeginAsync(
             context,
             cancellationToken);
+
+        if (_writeGate is not null)
+        {
+            sequence = await LocalSequenceService.NextInTransactionAsync(
+                transaction, "inventory-adjustment", now, cancellationToken);
+        }
+        var number = $"ADJ-{StockLedger.BusinessDate(now):yyyyMMdd}-{sequence:000000}";
 
         var batch = await context.Set<ProductBatchEntity>()
             .SingleOrDefaultAsync(
@@ -539,7 +551,10 @@ public sealed class InventoryService : IInventoryService
             context, _sessions.Current, adjustment, line, batch, medicine, location, _clock.UtcNow);
 
         await context.SaveChangesAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        if (_writeGate is null)
+            await transaction.CommitAsync(cancellationToken);
+        else
+            _writeGate.Commit(transaction.Commit, cancellationToken);
 
         return new InventoryAdjustmentResult(
             adjustment.Id,

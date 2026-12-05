@@ -1,4 +1,5 @@
 using System.Data;
+using System.Data.Common;
 using BusinessOS.Pharmacy.Application.Abstractions.Persistence;
 using BusinessOS.Pharmacy.Application.Abstractions.Time;
 using Microsoft.EntityFrameworkCore;
@@ -22,13 +23,7 @@ public sealed class LocalSequenceService : ILocalSequenceService
         string sequenceKey,
         CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(sequenceKey);
-
-        if (sequenceKey.Length > 120)
-        {
-            throw new ArgumentOutOfRangeException(nameof(sequenceKey));
-        }
-
+        ValidateSequenceKey(sequenceKey);
         await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
         var connection = context.Database.GetDbConnection();
 
@@ -37,7 +32,22 @@ public sealed class LocalSequenceService : ILocalSequenceService
             await connection.OpenAsync(cancellationToken);
         }
 
+        return await AllocateAsync(connection, null, sequenceKey, _clock.UtcNow, cancellationToken);
+    }
+
+    internal static Task<long> NextInTransactionAsync(
+        DbTransaction transaction, string sequenceKey, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        ValidateSequenceKey(sequenceKey);
+        var connection = transaction.Connection ?? throw new InvalidOperationException("The sequence requires an active transaction.");
+        return AllocateAsync(connection, transaction, sequenceKey, now, cancellationToken);
+    }
+
+    private static async Task<long> AllocateAsync(
+        DbConnection connection, DbTransaction? transaction, string sequenceKey, DateTimeOffset now, CancellationToken cancellationToken)
+    {
         await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
         command.CommandText = """
             INSERT INTO local_sequences ("Key", "CurrentValue", "UpdatedAt")
             VALUES ($key, 1, $updatedAt)
@@ -54,10 +64,17 @@ public sealed class LocalSequenceService : ILocalSequenceService
 
         var updatedAtParameter = command.CreateParameter();
         updatedAtParameter.ParameterName = "$updatedAt";
-        updatedAtParameter.Value = _clock.UtcNow.ToString("O");
+        updatedAtParameter.Value = now.ToString("O");
         command.Parameters.Add(updatedAtParameter);
 
         var result = await command.ExecuteScalarAsync(cancellationToken);
         return Convert.ToInt64(result, System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    private static void ValidateSequenceKey(string sequenceKey)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sequenceKey);
+        if (sequenceKey.Length > 120)
+            throw new ArgumentOutOfRangeException(nameof(sequenceKey));
     }
 }

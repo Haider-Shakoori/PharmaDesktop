@@ -38,11 +38,10 @@ internal sealed class LanAccessGate(LanStartupLicense licenses, IClock clock, Ti
         }
     }
 
-#if DARMALTOON_LAN_REHEARSAL
     // The caller owns the explicit database transaction and rolls back on any
     // non-Allowed result. Synchronize final admission with the local denial
     // latch. Commit itself is synchronous and must not call back into licensing.
-    internal LanAccessDecision CompleteRehearsalWrite(Action commit, CancellationToken token)
+    internal LanAccessDecision CompleteOperationalWrite(Action commit, CancellationToken token)
     {
         lock (_lock)
         {
@@ -56,7 +55,6 @@ internal sealed class LanAccessGate(LanStartupLicense licenses, IClock clock, Ti
             return LanAccessDecision.Allowed;
         }
     }
-#endif
 
     internal (EntitlementSnapshot Entitlement, DateTimeOffset TrustedNow)? GetExpiredReadScope()
     {

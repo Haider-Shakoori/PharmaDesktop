@@ -1,3 +1,4 @@
+using BusinessOS.Pharmacy.Application.Abstractions.Persistence;
 using BusinessOS.Pharmacy.LocalServer.Runtime;
 using Microsoft.Data.Sqlite;
 
@@ -22,6 +23,7 @@ internal static class LanCommitBoundaryFixture
             await schema.ExecuteNonQueryAsync(token);
         }
 
+        var writeGate = new LanOperationalWriteGate(gate);
         timeline.Advance(untilExpiry - TimeSpan.FromSeconds(1));
 
         async Task Stage(SqliteTransaction transaction, string id)
@@ -47,7 +49,8 @@ internal static class LanCommitBoundaryFixture
         using (var timely = db.BeginTransaction())
         {
             await Stage(timely, "before-expiry");
-            Require(gate.CompleteRehearsalWrite(timely.Commit, token) == LanAccessDecision.Allowed);
+            writeGate.DemandAdmission();
+            writeGate.Commit(timely.Commit, token);
         }
         await ExpectOnlyCommitted();
 
@@ -56,7 +59,7 @@ internal static class LanCommitBoundaryFixture
             await Stage(canceled, "canceled");
             try
             {
-                gate.CompleteRehearsalWrite(canceled.Commit, new CancellationToken(canceled: true));
+                writeGate.Commit(canceled.Commit, new CancellationToken(canceled: true));
                 throw new InvalidOperationException("A canceled commit ran.");
             }
             catch (OperationCanceledException)
@@ -68,12 +71,19 @@ internal static class LanCommitBoundaryFixture
 
         using (var crossing = db.BeginTransaction())
         {
-            Require(gate.CurrentDecision == LanAccessDecision.Allowed);
+            writeGate.DemandAdmission();
             await Stage(crossing, "crossed-expiry");
             simulateWallClockRollback();
             timeline.Advance(TimeSpan.FromSeconds(1));
-            Require(gate.CompleteRehearsalWrite(crossing.Commit, token) == LanAccessDecision.Expired);
-            crossing.Rollback();
+            try
+            {
+                writeGate.Commit(crossing.Commit, token);
+                throw new InvalidOperationException("An expired commit ran.");
+            }
+            catch (OperationalWriteBlockedException e) when (e.Reason == OperationalWriteBlock.Expired)
+            {
+                crossing.Rollback();
+            }
         }
         await ExpectOnlyCommitted();
 

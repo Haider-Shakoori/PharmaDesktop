@@ -162,6 +162,11 @@ builder.Services.AddScoped<LanUserAuthenticationService>();
 
 builder.Services.AddSingleton<LocalServerRuntimeState>();
 builder.Services.AddSingleton(access);
+if (builder.Configuration.GetValue<bool>("BusinessOS:Licensing:InventoryAdjustmentCommitGuard"))
+{
+    // Intentionally off unless a staging operator opts in for this path.
+    builder.Services.AddSingleton<IOperationalWriteGate, LanOperationalWriteGate>();
+}
 builder.Services.AddHostedService<LanLicenseRevalidationWorker>();
 builder.Services.AddSingleton<NetworkFileLogger>();
 builder.Services.AddHostedService<UdpDiscoveryResponder>();
@@ -269,6 +274,17 @@ app.Use(async (context, next) =>
     {
         context.Response.StatusCode = StatusCodes.Status400BadRequest;
         await context.Response.WriteAsJsonAsync(new { message = exception.Message });
+    }
+    catch (OperationalWriteBlockedException exception)
+    {
+        var (status, code) = exception.Reason switch
+        {
+            OperationalWriteBlock.Expired => (StatusCodes.Status423Locked, "lan_license_expired"),
+            OperationalWriteBlock.Denied => (StatusCodes.Status403Forbidden, "lan_license_denied"),
+            _ => (StatusCodes.Status503ServiceUnavailable, "lan_license_verification_required"),
+        };
+        context.Response.StatusCode = status;
+        await context.Response.WriteAsJsonAsync(new { code, message = exception.Message });
     }
     catch (InvalidOperationException exception)
     {
