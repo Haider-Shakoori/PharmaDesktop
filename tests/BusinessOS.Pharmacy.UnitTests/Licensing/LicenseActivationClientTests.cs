@@ -104,7 +104,32 @@ public sealed class LicenseActivationClientTests
         Assert.Equal(HttpStatusCode.ServiceUnavailable, exception.StatusCode);
     }
 
-    private static LicenseActivationClient CreateClient(CapturingHandler handler)
+    [Theory]
+    [InlineData(HttpStatusCode.Unauthorized)]
+    [InlineData(HttpStatusCode.Forbidden)]
+    public async Task Opted_in_refresh_extracts_only_the_signed_denial_field(HttpStatusCode status)
+    {
+        var client = CreateClient(new CapturingHandler(status, """{"signed_denial":"v1.payload.signature"}"""), protectLanDenials: true);
+        var denied = await Assert.ThrowsAsync<LanSignedDenialException>(() =>
+            client.RefreshAsync("v1.lease.signature", new LicenseRefreshRequest("device", null, null)));
+        Assert.Equal("v1.payload.signature", denied.SignedEvidence);
+        Assert.DoesNotContain("v1.payload.signature", denied.Message);
+    }
+
+    [Theory]
+    [InlineData(false, HttpStatusCode.Forbidden, """{"signed_denial":"v1.payload.signature"}""")]
+    [InlineData(true, HttpStatusCode.ServiceUnavailable, """{"signed_denial":"v1.payload.signature"}""")]
+    [InlineData(true, HttpStatusCode.Forbidden, """{"signed_denial":"first","signed_denial":"second"}""")]
+    [InlineData(true, HttpStatusCode.Forbidden, """{"signed_denial":42}""")]
+    public async Task Refresh_does_not_treat_legacy_or_ambiguous_errors_as_signed_denials(bool enabled, HttpStatusCode status, string body)
+    {
+        var client = CreateClient(new CapturingHandler(status, body), protectLanDenials: enabled);
+        var error = await Assert.ThrowsAsync<LicenseApiException>(() =>
+            client.RefreshAsync("v1.lease.signature", new LicenseRefreshRequest("device", null, null)));
+        Assert.Equal(status, error.StatusCode);
+    }
+
+    private static LicenseActivationClient CreateClient(CapturingHandler handler, bool protectLanDenials = false)
     {
         var httpClient = new HttpClient(handler)
         {
@@ -114,7 +139,7 @@ public sealed class LicenseActivationClientTests
 
         return new LicenseActivationClient(
             new StubHttpClientFactory(httpClient),
-            Options.Create(new LicenseApiOptions()));
+            Options.Create(new LicenseApiOptions { EnableProtectedLanDenialFence = protectLanDenials }));
     }
 
     private static string SuccessJson() => """

@@ -16,7 +16,8 @@ public interface ILanRefreshDenialFence
     void RecordDenial(string signedEvidence, ActivationState cached, string device, DateTimeOffset trustedNow);
 }
 
-public sealed class LanSignedDenialException(string signedEvidence) : Exception("Signed licensing authority denial.")
+public sealed class LanSignedDenialException(string signedEvidence)
+    : LicenseApiException("Signed licensing authority denial.", false, HttpStatusCode.Unauthorized)
 {
     public string SignedEvidence { get; } = signedEvidence;
 }

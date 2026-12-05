@@ -1,4 +1,6 @@
 using System.Net;
+using System.Net.Http.Json;
+using BusinessOS.Pharmacy.Infrastructure;
 using System.Security.Cryptography;
 using System.Text.Json;
 using BusinessOS.Pharmacy.Application.Abstractions.Time;
@@ -24,7 +26,7 @@ internal static class LanDenialRestartFixture
         Require(new FileInfo(vectorFile).Length is > 0 and <= 32768);
         using var doc = JsonDocument.Parse(await File.ReadAllBytesAsync(vectorFile));
         string Read(string name) => doc.RootElement.GetProperty(name).GetString() ?? throw new InvalidOperationException();
-        var options = Options.Create(new LicenseApiOptions { SigningPublicKey = Read("public_key") });
+        var options = Options.Create(new LicenseApiOptions { SigningPublicKey = Read("public_key"), EnableProtectedLanDenialFence = true });
         var leases = new SignedLeaseVerifier(options);
         var old = Read("old_lease");
         var replacement = Read("replacement");
@@ -43,7 +45,7 @@ internal static class LanDenialRestartFixture
 
         var directory = Path.Combine(root, "durable-denial-rehearsal");
         var paths = new ApplicationPaths(Path.Combine(directory, "activation"));
-        var recordDirectory = Path.Combine(directory, "aggregate");
+        var recordDirectory = Path.Combine(paths.LicensingDirectory, WindowsLanProtectedDenialFence.DirectoryName);
         var activation = new WindowsActivationStore(paths);
         if (recording)
         {
@@ -59,9 +61,23 @@ internal static class LanDenialRestartFixture
         var state = await activation.LoadAsync() ?? throw new InvalidOperationException();
         Require(state.LeaseToken == old && state.DeviceId == device);
         var clock = new FixtureClock(at);
-        var fence = new LanProtectedDenialFence(recordDirectory, options, leases);
         var stub = new Authority(phase, at, denial, old, replacement, prior.ActivationId, prior.ExpiresAt, next.ExpiresAt);
-        var boot = new LanStartupLicense(paths, activation, leases, stub, clock, options, fence);
+        using var transport = new HttpClient(stub) { BaseAddress = new Uri("https://darmaltoon.test") };
+        var activationClient = new LicenseActivationClient(new FixtureClientFactory(transport), options);
+        var services = new ServiceCollection();
+        services.AddBusinessOSInfrastructure(paths);
+        services.AddSingleton<IClock>(clock);
+        services.AddSingleton<IOptions<LicenseApiOptions>>(options);
+        services.AddSingleton<ISignedLeaseVerifier>(leases);
+        services.AddSingleton<IActivationStore>(activation);
+        services.AddSingleton<ILicenseActivationClient>(activationClient);
+        services.AddSingleton<LanStartupLicense>();
+        var configuration = new ConfigurationManager();
+        configuration[$"{LicenseApiOptions.SectionName}:{nameof(LicenseApiOptions.EnableProtectedLanDenialFence)}"] = "true";
+        services.AddConfiguredLanDenialFence(configuration);
+        await using var provider = services.BuildServiceProvider();
+        var fence = (WindowsLanProtectedDenialFence)provider.GetRequiredService<ILanRefreshDenialFence>();
+        var boot = provider.GetRequiredService<LanStartupLicense>();
 
         switch (phase)
         {
@@ -77,7 +93,7 @@ internal static class LanDenialRestartFixture
                 Console.WriteLine("Live LAN gate retained a verified signed denial in protected state.");
                 break;
             case "denial-fence-restart":
-                var unprotected = new LanStartupLicense(paths, activation, leases, stub, clock, options);
+                var unprotected = new LanStartupLicense(paths, activation, leases, activationClient, clock, options);
                 Require((await unprotected.CheckAsync()) is { VerifiedOnline: false });
                 await ExpectDenial(boot);
                 Require(stub.Calls == 1); // The protected check never contacts the unavailable authority.
@@ -99,7 +115,7 @@ internal static class LanDenialRestartFixture
                 Console.WriteLine("Recovered state did not permit an offline replay of the denied prior lease.");
                 break;
             case "denial-fence-missing":
-                var envelope = Path.Combine(recordDirectory, "licensing-v2-aggregate.rehearsal.bin");
+                var envelope = Path.Combine(recordDirectory, DetachedProtectedAggregateStore.LanAuthorityStateName);
                 CheckPath(envelope);
                 var hold = Path.Combine(recordDirectory, "fixture-held-envelope.bin");
                 File.Move(envelope, hold);
@@ -117,6 +133,23 @@ internal static class LanDenialRestartFixture
                 {
                     File.Move(hold, envelope);
                 }
+            case "denial-fence-corrupt":
+                var protectedFile = Path.Combine(recordDirectory, DetachedProtectedAggregateStore.LanAuthorityStateName);
+                CheckPath(protectedFile);
+                var valid = await File.ReadAllBytesAsync(protectedFile);
+                var damaged = valid.ToArray();
+                damaged[damaged.Length / 2] ^= 1;
+                await File.WriteAllBytesAsync(protectedFile, damaged);
+                try
+                {
+                    await ExpectInvalidAsync(boot, stub);
+                    Console.WriteLine("Corrupt protected state blocked startup without network or database access.");
+                }
+                finally
+                {
+                    await File.WriteAllBytesAsync(protectedFile, valid);
+                }
+                break;
             default:
                 throw new InvalidOperationException("Invalid isolated test phase.");
         }
@@ -129,6 +162,13 @@ internal static class LanDenialRestartFixture
         try { await startup.CheckAsync(); }
         catch (LicenseApiException e) when (e.StatusCode == HttpStatusCode.Unauthorized) { return; }
         throw new InvalidOperationException("The protected licensing check should have rejected the lease.");
+    }
+
+    private static async Task ExpectInvalidAsync(LanStartupLicense startup, Authority authority)
+    {
+        try { await startup.CheckAsync(); }
+        catch (CryptographicException) when (authority.Calls == 0) { return; }
+        throw new InvalidOperationException("Corrupt authority evidence was not rejected.");
     }
 
     private static void ExpectInvalid(Action attempt)
@@ -150,28 +190,40 @@ internal static class LanDenialRestartFixture
         public DateTimeOffset UtcNow { get; } = at;
     }
 
+    private sealed class FixtureClientFactory(HttpClient client) : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => client;
+    }
+
     private sealed class Authority(string phase, DateTimeOffset at, string denial, string original, string replacement,
-        string activation, DateTimeOffset originalExpiry, DateTimeOffset replacementExpiry) : ILicenseActivationClient
+        string activation, DateTimeOffset originalExpiry, DateTimeOffset replacementExpiry) : HttpMessageHandler
     {
         public int Calls { get; private set; }
 
-        public Task<LicenseActivationEnvelope> RefreshAsync(string leaseToken, LicenseRefreshRequest request, CancellationToken cancellationToken)
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            Require(leaseToken == original);
+            Require(request.Method == HttpMethod.Post && request.RequestUri?.AbsolutePath == "/api/v1/desktop/license/refresh" &&
+                request.Headers.Authorization is { Scheme: "Bearer" } auth && auth.Parameter == original);
             var call = ++Calls;
-            if (phase == "denial-fence-record" && call == 2) throw new LanSignedDenialException(denial);
+            if (phase == "denial-fence-record" && call == 2)
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Forbidden)
+                {
+                    Content = JsonContent.Create(new { signed_denial = denial }),
+                });
+            }
             if (phase is "denial-fence-restart" or "denial-fence-recovered-offline")
-                throw new LicenseApiException("Synthetic connection loss.", true,
-                    innerException: new HttpRequestException(HttpRequestError.ConnectionError, "Loopback unavailable."));
-            var recovered = phase == "denial-fence-recover";
-            return Task.FromResult(new LicenseActivationEnvelope(new LicenseActivationData(activation,
-                recovered ? replacement : original, recovered ? replacementExpiry : originalExpiry, "active",
-                new TenantSummary("01J00000000000000000000001", "Synthetic", "fixture", "https://example.test", "UTC", "AFN", "en"),
-                new PlanSummary("fixture", null, 1, 7, default)), at));
-        }
+                throw new HttpRequestException(HttpRequestError.ConnectionError, "Loopback unavailable.");
 
-        public Task<LicenseActivationEnvelope> ActivateAsync(LicenseActivationRequest request, CancellationToken cancellationToken = default) =>
-            throw new InvalidOperationException("Active licensing may not be written in the LAN rehearsal.");
+            var recovered = phase == "denial-fence-recover";
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = JsonContent.Create(new LicenseActivationEnvelope(new LicenseActivationData(activation,
+                    recovered ? replacement : original, recovered ? replacementExpiry : originalExpiry, "active",
+                    new TenantSummary("01J00000000000000000000001", "Synthetic", "fixture", "https://example.test", "UTC", "AFN", "en"),
+                    new PlanSummary("fixture", null, 1, 7, default)), at)),
+            });
+        }
     }
 }

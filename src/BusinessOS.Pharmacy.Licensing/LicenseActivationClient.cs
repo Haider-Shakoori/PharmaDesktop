@@ -65,6 +65,15 @@ public sealed class LicenseActivationClient : ILicenseActivationClient
                 HttpCompletionOption.ResponseHeadersRead,
                 cancellationToken);
 
+            if (_options.EnableProtectedLanDenialFence && bearerToken is not null &&
+                response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+            {
+                var evidence = await ReadSignedDenialAsync(response.Content, cancellationToken);
+                if (evidence is not null)
+                    throw new LanSignedDenialException(evidence);
+                throw new LicenseApiException("The licensing authority did not provide signed denial evidence.", false, response.StatusCode);
+            }
+
             var responseText = await response.Content.ReadAsStringAsync(cancellationToken);
 
             if (!response.IsSuccessStatusCode)
@@ -110,6 +119,52 @@ public sealed class LicenseActivationClient : ILicenseActivationClient
                 isRetryable: true,
                 statusCode: exception.StatusCode,
                 innerException: exception);
+        }
+    }
+
+    private static async Task<string?> ReadSignedDenialAsync(HttpContent content, CancellationToken cancellationToken)
+    {
+        const int limit = 16 * 1024;
+        if (!string.Equals(content.Headers.ContentType?.MediaType, "application/json", StringComparison.OrdinalIgnoreCase) ||
+            content.Headers.ContentLength > limit)
+            return null;
+
+        await using var input = await content.ReadAsStreamAsync(cancellationToken);
+        var buffer = new byte[limit + 1];
+        var count = 0;
+        while (count < buffer.Length)
+        {
+            var size = await input.ReadAsync(buffer.AsMemory(count), cancellationToken);
+            if (size == 0) break;
+            count += size;
+        }
+        if (count == 0 || count > limit)
+            return null;
+
+        try
+        {
+            using var document = JsonDocument.Parse(buffer.AsMemory(0, count), new JsonDocumentOptions { MaxDepth = 4 });
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+                return null;
+            string? evidence = null;
+            foreach (var property in root.EnumerateObject())
+            {
+                if (!property.NameEquals("signed_denial")) continue;
+                if (evidence is not null || property.Value.ValueKind != JsonValueKind.String ||
+                    property.Value.GetString() is not { Length: > 0 and <= 8192 } value)
+                    return null;
+                evidence = value;
+            }
+            return evidence;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+        finally
+        {
+            System.Security.Cryptography.CryptographicOperations.ZeroMemory(buffer);
         }
     }
 

@@ -32,8 +32,8 @@ public sealed class ProtectedAggregateConflictException : InvalidOperationExcept
 /// </summary>
 public sealed class DetachedProtectedAggregateStore
 {
-    private const string StateName = "licensing-v2-aggregate.rehearsal.bin";
-    private const string LockName = StateName + ".lock";
+    private const string RehearsalStateName = "licensing-v2-aggregate.rehearsal.bin";
+    public const string LanAuthorityStateName = "lan-license-authority.v1.bin";
     private const int DigestLength = 64;
     private const int MaximumPlaintext = 64 * 1024;
     private const int MaximumEnvelope = 96 * 1024;
@@ -41,13 +41,23 @@ public sealed class DetachedProtectedAggregateStore
     private readonly IProtectedAggregateCodec _codec;
     private readonly string _directory;
     private readonly string _statePath;
+    private readonly string _stateName;
 
     public DetachedProtectedAggregateStore(string trustedDirectory, IProtectedAggregateCodec codec)
+        : this(trustedDirectory, codec, RehearsalStateName)
+    {
+    }
+
+    public static DetachedProtectedAggregateStore ForLanAuthority(string trustedDirectory, IProtectedAggregateCodec codec) =>
+        new(trustedDirectory, codec, LanAuthorityStateName);
+
+    private DetachedProtectedAggregateStore(string trustedDirectory, IProtectedAggregateCodec codec, string stateName)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(trustedDirectory);
         ArgumentNullException.ThrowIfNull(codec);
         _directory = Path.GetFullPath(trustedDirectory);
-        _statePath = Path.Combine(_directory, StateName);
+        _stateName = stateName;
+        _statePath = Path.Combine(_directory, _stateName);
         _codec = codec;
     }
 
@@ -103,7 +113,7 @@ public sealed class DetachedProtectedAggregateStore
         }
 
         var protectedDigest = Digest(envelope);
-        var temporaryPath = Path.Combine(_directory, $".{StateName}.{Guid.NewGuid():N}.tmp");
+        var temporaryPath = Path.Combine(_directory, $".{_stateName}.{Guid.NewGuid():N}.tmp");
         var ownsTemporary = false;
         try
         {
@@ -145,7 +155,7 @@ public sealed class DetachedProtectedAggregateStore
             throw new IOException("The rehearsal aggregate requires a trusted ordinary directory.");
         }
 
-        var lockPath = Path.Combine(_directory, LockName);
+        var lockPath = Path.Combine(_directory, _stateName + ".lock");
         RejectNonRegularEntry(lockPath);
         // The operating system holds this lock across processes. Never remove
         // the lock file, which would allow another process to lock another inode.

@@ -34,7 +34,7 @@ using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.ResponseCompression;
 
 #if DARMALTOON_LAN_REHEARSAL
-if (args is ["denial-fence-record" or "denial-fence-restart" or "denial-fence-recover" or "denial-fence-recovered-offline" or "denial-fence-missing"])
+if (args is ["denial-fence-record" or "denial-fence-restart" or "denial-fence-recover" or "denial-fence-recovered-offline" or "denial-fence-missing" or "denial-fence-corrupt"])
     return await LanDenialRestartFixture.RunAsync(args[0]);
 if (args is ["runtime-php-archive-restart"])
     return await LanArchiveRestartFixture.RunAsync();
@@ -86,6 +86,7 @@ if (OperatingSystem.IsWindows())
 var startupServices = new ServiceCollection();
 startupServices.AddBusinessOSInfrastructure(paths);
 startupServices.AddBusinessOSLicensing(builder.Configuration);
+startupServices.AddConfiguredLanDenialFence(builder.Configuration);
 startupServices.AddSingleton<LanStartupLicense>();
 #if DARMALTOON_LAN_REHEARSAL
 fixture.Configure(startupServices);

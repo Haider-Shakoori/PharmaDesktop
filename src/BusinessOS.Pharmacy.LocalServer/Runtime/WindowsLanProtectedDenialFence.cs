@@ -5,25 +5,27 @@ using System.Text.Json;
 using BusinessOS.Pharmacy.Licensing;
 using Microsoft.Extensions.Options;
 
-namespace BusinessOS.Pharmacy.LocalServer.Rehearsal;
+namespace BusinessOS.Pharmacy.LocalServer.Runtime;
 
-/// <summary>Detached single-writer rehearsal. Never opened by a Release build.</summary>
-internal sealed class LanProtectedDenialFence : ILanRefreshDenialFence
+/// <summary>Windows protected LAN authority state. Registration is explicitly opt-in.</summary>
+internal sealed class WindowsLanProtectedDenialFence : ILanRefreshDenialFence
 {
+    internal const string DirectoryName = "lan-authority";
+
     private readonly DetachedProtectedAggregateStore _store;
     private readonly PersistedRefreshDenialPolicy _denial;
     private readonly SignedRefreshRecoveryVerifier _recovery;
 
-    public LanProtectedDenialFence(string trustedDirectory, IOptions<LicenseApiOptions> options, ISignedLeaseVerifier leases)
+    internal WindowsLanProtectedDenialFence(string trustedDirectory, IOptions<LicenseApiOptions> options, ISignedLeaseVerifier leases)
     {
-        _store = new DetachedProtectedAggregateStore(trustedDirectory, new DpapiCodec());
+        _store = DetachedProtectedAggregateStore.ForLanAuthority(trustedDirectory, new DpapiCodec());
         var signedDenial = new SignedRefreshDenialVerifier(options, leases);
         _denial = new PersistedRefreshDenialPolicy(signedDenial);
         _recovery = new SignedRefreshRecoveryVerifier(options, leases, signedDenial);
     }
 
     // Explicit provisioning only; nothing in refresh or startup initializes a missing record.
-    public void Provision(ActivationState cached) => _store.Initialize(Encode(new State(1, Digest(cached.LeaseToken), null, null)));
+    internal void Provision(ActivationState cached) => _store.Initialize(Encode(new State(1, Digest(cached.LeaseToken), null, null)));
 
     public void DemandAdmission(ActivationState cached, string device, DateTimeOffset trustedNow, string? candidateLease = null)
     {
@@ -44,7 +46,7 @@ internal sealed class LanProtectedDenialFence : ILanRefreshDenialFence
     public void RecordDenial(string signedEvidence, ActivationState cached, string device, DateTimeOffset trustedNow)
     {
         var (state, version) = Load(cached, device);
-        // This rehearsal handles one reviewed recovery cycle. A subsequent
+        // This opt-in path handles one reviewed recovery cycle. A subsequent
         // authority event needs reconciliation against the new official lease.
         if (state.Recovery is not null)
             throw InvalidState();
@@ -52,7 +54,7 @@ internal sealed class LanProtectedDenialFence : ILanRefreshDenialFence
         _store.ReplaceExpected(version, Encode(state with { Denial = observed }));
     }
 
-    public void Recover(string proof, string replacement, ActivationState cached, string device, DateTimeOffset trustedNow)
+    internal void Recover(string proof, string replacement, ActivationState cached, string device, DateTimeOffset trustedNow)
     {
         var (state, version) = Load(cached, device);
         if (state.Denial is null || state.Recovery is not null)
@@ -88,7 +90,7 @@ internal sealed class LanProtectedDenialFence : ILanRefreshDenialFence
 
     private sealed class DpapiCodec : IProtectedAggregateCodec
     {
-        private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("Darmaltoon.LAN.DenialRehearsal.v1");
+        private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("Darmaltoon.LAN.DenialAuthority.v1");
 
         public byte[] Protect(ReadOnlySpan<byte> plaintext) => Transform(plaintext, true);
         public byte[] Unprotect(ReadOnlySpan<byte> envelope) => Transform(envelope, false);

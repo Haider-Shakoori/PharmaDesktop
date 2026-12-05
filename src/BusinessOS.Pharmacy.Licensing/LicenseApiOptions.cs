@@ -10,6 +10,7 @@ public sealed class LicenseApiOptions
     public string SessionLoginPath { get; init; } = "/api/v1/desktop/session/login";
     public string SessionRefreshPath { get; init; } = "/api/v1/desktop/session/refresh";
     public string SigningPublicKey { get; init; } = string.Empty;
+    public bool EnableProtectedLanDenialFence { get; init; }
     public int TimeoutSeconds { get; init; } = 15;
     public int ClockRollbackToleranceMinutes { get; init; } = 10;
 }

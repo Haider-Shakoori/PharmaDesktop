@@ -2,7 +2,7 @@ using System.Net;
 
 namespace BusinessOS.Pharmacy.Licensing;
 
-public sealed class LicenseApiException : Exception
+public class LicenseApiException : Exception
 {
     public LicenseApiException(
         string message,
