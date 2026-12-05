@@ -14,7 +14,7 @@
     <Description>Darmaltoon disposable LAN startup test (not for distribution)</Description>
   </PropertyGroup>
   <ItemGroup Condition="'$(Configuration)' != 'LanRehearsal'">
-    <Compile Remove="Rehearsal\**\*.cs" />
+    <Compile Remove="Rehearsal\**\*.cs;Security\ExpiredLan*.cs" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\BusinessOS.Pharmacy.Application\BusinessOS.Pharmacy.Application.csproj" />

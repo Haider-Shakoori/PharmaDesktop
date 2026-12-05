@@ -34,7 +34,7 @@ using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.ResponseCompression;
 
 #if DARMALTOON_LAN_REHEARSAL
-var fixture = await LanBootFixture.CreateAsync(args);
+using var fixture = await LanBootFixture.CreateAsync(args);
 var paths = fixture.Paths;
 var builder = WebApplication.CreateBuilder(new WebApplicationOptions
 {
@@ -215,6 +215,11 @@ app.Use(async (context, next) =>
     var decision = access.CurrentDecision;
     if (decision != LanAccessDecision.Allowed)
     {
+#if DARMALTOON_LAN_REHEARSAL
+        if (decision == LanAccessDecision.Expired && await fixture.TryHandleExpiredReadAsync(context, access,
+                app.Services.GetRequiredService<LocalServerRuntimeState>()))
+            return;
+#endif
         var (status, code) = decision switch
         {
             LanAccessDecision.Denied => (StatusCodes.Status403Forbidden, "lan_license_denied"),

@@ -14,7 +14,7 @@ using Microsoft.Extensions.Options;
 
 namespace BusinessOS.Pharmacy.LocalServer.Rehearsal;
 
-internal sealed class LanBootFixture
+internal sealed class LanBootFixture : IDisposable
 {
     private readonly string _mode;
     private readonly string _priorDigest;
@@ -24,6 +24,7 @@ internal sealed class LanBootFixture
     private readonly DateTimeOffset _nextExpiry;
     private readonly string _publicKey;
     private readonly StubAuthority _authority;
+    private readonly LanExpiredReadFixture? _archive;
 
     private LanBootFixture(ApplicationPaths paths, string mode, string priorDigest,
         string networkDigest, DateTimeOffset now, DateTimeOffset priorExpiry, DateTimeOffset nextExpiry, string publicKey, StubAuthority authority)
@@ -37,6 +38,7 @@ internal sealed class LanBootFixture
         _nextExpiry = nextExpiry;
         _publicKey = publicKey;
         _authority = authority;
+        _archive = mode == "runtime-read-only" ? new LanExpiredReadFixture(paths) : null;
     }
 
     public ApplicationPaths Paths { get; }
@@ -47,7 +49,7 @@ internal sealed class LanBootFixture
         Require(OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true" &&
                 Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") == "github-hosted" &&
                 args.Length == 1 && args[0] is "missing" or "denied" or "invalid" or "upstream-error" or "expired-offline" or "offline" or "online" or
-                "runtime-expiry" or "runtime-denial" or "runtime-uncertain" or "runtime-renewal" or "runtime-offline");
+                "runtime-expiry" or "runtime-denial" or "runtime-uncertain" or "runtime-renewal" or "runtime-offline" or "runtime-read-only");
         var root = Environment.GetEnvironmentVariable("RUNNER_TEMP");
         Require(root is not null && Path.IsPathFullyQualified(root));
         var directory = Path.Combine(root!, "darmaltoon-lan-rehearsal");
@@ -113,6 +115,11 @@ internal sealed class LanBootFixture
         services.AddSingleton<ILicenseActivationClient>(_authority);
     }
 
+    public async Task<bool> TryHandleExpiredReadAsync(HttpContext context, LanAccessGate access, LocalServerRuntimeState runtime) =>
+        _archive is not null && await _archive.TryHandleAsync(context, access, runtime);
+
+    public void Dispose() => _archive?.Dispose();
+
     public Task<int> VerifyBlockedAsync()
     {
         Require(_mode is "missing" or "denied" or "invalid" or "upstream-error" or "expired-offline");
@@ -143,8 +150,13 @@ internal sealed class LanBootFixture
             using var body = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(timeout.Token));
             Require(body.RootElement.GetProperty("serverId").GetString() == serverId);
             CheckReadOnly();
+            if (_archive is not null)
+            {
+                var identity = app.Services.GetRequiredService<LocalServerRuntimeState>().Require().Identity;
+                await _archive.SeedTestRecordsAsync(identity.TenantId, timeout.Token);
+            }
             if (_mode.StartsWith("runtime-", StringComparison.Ordinal))
-                await VerifyRuntimeAsync(access, client, address, timeout.Token);
+                await VerifyRuntimeAsync(access, client, address, serverId, timeout.Token);
             else
                 Console.WriteLine($"LAN {_mode}: actual Kestrel HTTPS health passed; protected activation unchanged.");
         }
@@ -156,7 +168,7 @@ internal sealed class LanBootFixture
         return 0;
     }
 
-    private async Task VerifyRuntimeAsync(LanAccessGate access, HttpClient client, Uri address, CancellationToken cancellation)
+    private async Task VerifyRuntimeAsync(LanAccessGate access, HttpClient client, Uri address, string serverId, CancellationToken cancellation)
     {
         var acceptedAt = _clock.UtcNow;
         async Task AssertHttp(HttpStatusCode status, string? code = null, bool usePost = false)
@@ -176,6 +188,11 @@ internal sealed class LanBootFixture
 
         switch (_mode)
         {
+            case "runtime-read-only":
+                Monotonic.Advance(_nextExpiry - acceptedAt);
+                await (_archive ?? throw new InvalidOperationException()).VerifyAsync(client, address, access, serverId, Monotonic, cancellation);
+                CheckReadOnly(2);
+                break;
             case "runtime-expiry":
                 _clock.UtcNow = acceptedAt.AddHours(-1);
                 Monotonic.Advance(_nextExpiry - acceptedAt - TimeSpan.FromSeconds(1));
@@ -263,7 +280,7 @@ internal sealed class LanBootFixture
             var call = ++Calls;
             return (mode, call) switch
             {
-                ("denied", _) or ("runtime-denial", 2) => throw new LicenseApiException("Synthetic denial.", false, HttpStatusCode.Unauthorized),
+                ("denied", _) or ("runtime-denial", 2) or ("runtime-read-only", 2) => throw new LicenseApiException("Synthetic denial.", false, HttpStatusCode.Unauthorized),
                 ("upstream-error", _) or ("runtime-uncertain", 2) => throw new LicenseApiException("Synthetic HTTP error.", true, HttpStatusCode.ServiceUnavailable),
                 ("offline" or "expired-offline", _) or ("runtime-uncertain", 3) or ("runtime-offline", 2) =>
                     throw new LicenseApiException("Synthetic connection loss.", true,
@@ -271,7 +288,7 @@ internal sealed class LanBootFixture
                 ("invalid", _) => Task.FromResult(accepted with { Data = accepted.Data with { LeaseToken = accepted.Data.LeaseToken + ".invalid" } }),
                 ("runtime-renewal", 1) => Task.FromResult(previous),
                 ("runtime-offline", 1) => Task.FromResult(previous),
-                ("online" or "runtime-expiry" or "runtime-denial" or "runtime-uncertain" or "runtime-renewal", _) => Task.FromResult(accepted),
+                ("online" or "runtime-expiry" or "runtime-denial" or "runtime-uncertain" or "runtime-renewal" or "runtime-read-only", _) => Task.FromResult(accepted),
                 _ => throw new InvalidOperationException("A missing activation must not request remote refresh."),
             };
         }

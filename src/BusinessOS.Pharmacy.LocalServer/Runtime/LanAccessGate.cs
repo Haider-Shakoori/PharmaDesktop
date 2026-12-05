@@ -38,6 +38,22 @@ internal sealed class LanAccessGate(LanStartupLicense licenses, IClock clock, Ti
         }
     }
 
+    internal (EntitlementSnapshot Entitlement, DateTimeOffset TrustedNow)? GetExpiredReadScope()
+    {
+        lock (_lock)
+        {
+            var now = ObserveTime();
+            if (_denied || _verificationRequired || Usable(_current, now))
+                return null;
+
+            var expired = now >= _current.ExpiresAt ||
+                _current.SubscriptionExpiresAt is { } end && now >= end ||
+                _current.SubscriptionState == SubscriptionState.Trial &&
+                _current.TrialExpiresAt is { } trialEnd && now >= trialEnd;
+            return expired ? (_current, now) : null;
+        }
+    }
+
     public async Task RevalidateAsync(CancellationToken cancellationToken)
     {
         await _refresh.WaitAsync(cancellationToken);
