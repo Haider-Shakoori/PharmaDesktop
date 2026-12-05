@@ -119,6 +119,79 @@ public sealed class StandaloneAdministratorBootstrapTests
         }
     }
 
+    [Fact]
+    public async Task Interrupted_preparation_can_retry_without_leaving_a_partial_live_database()
+    {
+        var root = Directory.CreateTempSubdirectory("darmaltoon-owner-retry-fixture-");
+        try
+        {
+            var paths = new ApplicationPaths(root.FullName);
+            await using var provider = new ServiceCollection().AddBusinessOSInfrastructure(paths)
+                .AddBusinessOSPersistence().BuildServiceProvider();
+            var store = new StandaloneAdminBootstrapStore(paths,
+                provider.GetRequiredService<IDbContextFactory<PharmacyDbContext>>(),
+                provider.GetRequiredService<BusinessOS.Pharmacy.Application.Abstractions.Time.IClock>());
+
+            await Assert.ThrowsAsync<CryptographicException>(() =>
+                store.InitializeNewDatabaseAsync(Tenant, _ => throw new CryptographicException("Simulated protection failure.")));
+            Assert.False(File.Exists(paths.DatabasePath));
+            Assert.Empty(Directory.EnumerateDirectories(paths.RootDirectory, ".owner-bootstrap-*"));
+
+            using var canceled = new CancellationTokenSource();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                store.InitializeNewDatabaseAsync(Tenant, _ =>
+                {
+                    canceled.Cancel();
+                    return [20, 21, 22];
+                }, canceled.Token));
+            Assert.False(File.Exists(paths.DatabasePath));
+
+            var bytes = new byte[] { 42, 86, 17 };
+            await store.InitializeNewDatabaseAsync(Tenant, _ => bytes.ToArray());
+            var reopened = await store.ReadAsync(Tenant);
+            Assert.NotNull(reopened);
+            Assert.Equal(bytes, reopened!.Envelope);
+            Assert.NotEqual(Guid.Empty, reopened.DatabaseInstanceId);
+            Assert.Empty(Directory.EnumerateDirectories(paths.RootDirectory, ".owner-bootstrap-*"));
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task A_database_appearing_before_publish_is_never_overwritten()
+    {
+        var root = Directory.CreateTempSubdirectory("darmaltoon-owner-publish-race-fixture-");
+        try
+        {
+            var paths = new ApplicationPaths(root.FullName);
+            await using var provider = new ServiceCollection().AddBusinessOSInfrastructure(paths)
+                .AddBusinessOSPersistence().BuildServiceProvider();
+            var store = new StandaloneAdminBootstrapStore(paths,
+                provider.GetRequiredService<IDbContextFactory<PharmacyDbContext>>(),
+                provider.GetRequiredService<BusinessOS.Pharmacy.Application.Abstractions.Time.IClock>());
+            var winner = Encoding.UTF8.GetBytes("existing pharmacy won the simulated publish race");
+
+            await Assert.ThrowsAnyAsync<IOException>(() =>
+                store.InitializeNewDatabaseAsync(Tenant, _ =>
+                {
+                    using var file = new FileStream(paths.DatabasePath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                    file.Write(winner);
+                    return [1, 2, 3];
+                }));
+            Assert.Equal(winner, await File.ReadAllBytesAsync(paths.DatabasePath));
+            Assert.Empty(Directory.EnumerateDirectories(paths.RootDirectory, ".owner-bootstrap-*"));
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            root.Delete(recursive: true);
+        }
+    }
+
     private static (string Lease, string Grant, StandaloneAdminGrantVerifier Grants, SignedLeaseVerifier Leases, DateTimeOffset At)
         WindowsFixture(Key key)
     {
