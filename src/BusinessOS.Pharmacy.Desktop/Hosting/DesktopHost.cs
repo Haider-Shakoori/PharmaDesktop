@@ -40,7 +40,17 @@ public static class DesktopHost
 {
     public static IHost Build(
         ApplicationPaths? paths = null,
-        NetworkConfiguration? networkConfiguration = null)
+        NetworkConfiguration? networkConfiguration = null) =>
+        BuildCore(paths, networkConfiguration, null);
+
+#if DARMALTOON_RECOVERY_REHEARSAL
+    internal static IHost BuildForRecoveryRehearsal(
+        ApplicationPaths paths, NetworkConfiguration networkConfiguration, Action<IServiceCollection> configure) =>
+        BuildCore(paths, networkConfiguration, configure);
+#endif
+
+    private static IHost BuildCore(
+        ApplicationPaths? paths, NetworkConfiguration? networkConfiguration, Action<IServiceCollection>? configure)
     {
         paths ??= new ApplicationPaths();
         paths.EnsureCreated();
@@ -172,6 +182,7 @@ public static class DesktopHost
                 services.AddSingleton<MainWindowViewModel>();
                 services.AddSingleton<MainWindow>();
                 services.AddSingleton<StartupCoordinator>();
+                configure?.Invoke(services);
             })
             .Build();
     }

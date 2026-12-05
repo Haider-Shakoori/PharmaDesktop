@@ -1,15 +1,23 @@
 using System.IO;
 using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Windows;
 using BusinessOS.Pharmacy.Application.Abstractions.Authentication;
 using BusinessOS.Pharmacy.Application.Abstractions.Licensing;
+using BusinessOS.Pharmacy.Application.Abstractions.Medicines;
+using BusinessOS.Pharmacy.Application.Abstractions.Networking;
 using BusinessOS.Pharmacy.Desktop.Activation;
 using BusinessOS.Pharmacy.Desktop.Authentication;
 using BusinessOS.Pharmacy.Domain.Authentication;
 using BusinessOS.Pharmacy.Domain.Licensing;
+using BusinessOS.Pharmacy.Infrastructure.Storage;
 using BusinessOS.Pharmacy.Licensing;
+using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 
 namespace BusinessOS.Pharmacy.Desktop.Hosting;
@@ -68,12 +76,39 @@ internal static class RecoveryStartupRehearsal
             var store = new DetachedProtectedAggregateStore(directory, new RehearsalDpapi());
             var service = new IsolatedLicenseService(store, leases, reviewedAt);
             var activationVm = new ActivationViewModel(service, options);
+            var paths = new ApplicationPaths(Path.Combine(directory, "desktop-host"));
+            Require(restart ? File.Exists(paths.DatabasePath) : !Directory.Exists(paths.RootDirectory));
+            var network = new NetworkConfiguration
+            {
+                Mode = DeploymentMode.Server,
+                IsConfigured = true,
+                ServerName = "Disposable Windows recovery fixture",
+                DiscoveryEnabled = false,
+            };
+            using var probe = new OperationalProbe(paths, prior.TenantId);
+            // Build the actual DesktopHost. Replace workers and system controls
+            // so this run never contacts production or starts an OS service.
+            using var host = DesktopHost.BuildForRecoveryRehearsal(paths, network, services =>
+            {
+                services.RemoveAll<IHostedService>();
+                services.AddSingleton<IHostedService>(probe);
+                services.RemoveAll<ILocalServerServiceController>();
+                services.AddSingleton<ILocalServerServiceController>(probe);
+                services.RemoveAll<IMedicineSeedService>();
+                services.AddSingleton<IMedicineSeedService, NoCatalogSeed>();
+                services.RemoveAll<ILicenseService>();
+                services.AddSingleton<ILicenseService>(service);
+            });
+            var startHost = (CancellationToken cancellationToken) => host.StartAsync(cancellationToken);
 
             if (!restart)
             {
                 phase = "denied-activation-window";
                 var originalDigest = store.Initialize(Encode(new State(priorToken, denial, 1)));
-                Require(await StartupCoordinator.ResolveOwnerEntitlementAsync(service, activationVm) is null);
+                var denied = await StartupCoordinator.ResolveOwnerEntitlementAsync(service, activationVm);
+                Require(denied is null);
+                Require(!await StartupCoordinator.TryStartOwnerInfrastructureAsync(host.Services, network, denied, startHost));
+                Require(!File.Exists(paths.DatabasePath) && probe.HostStarts == 0 && probe.ControlCalls == 0);
                 Require(activationVm.StatusMessage.Contains("server rejected", StringComparison.Ordinal));
                 var activationWindow = new ActivationWindow(activationVm);
                 await RenderAsync(activationWindow);
@@ -81,7 +116,10 @@ internal static class RecoveryStartupRehearsal
                 phase = "rejected-proof";
                 Expect<CryptographicException>(() => Apply(proof + ".invalid"));
                 Require(store.Read()?.EnvelopeSha256 == originalDigest);
-                Require(await StartupCoordinator.ResolveOwnerEntitlementAsync(service, activationVm) is null);
+                var stillDenied = await StartupCoordinator.ResolveOwnerEntitlementAsync(service, activationVm);
+                Require(stillDenied is null);
+                Require(!await StartupCoordinator.TryStartOwnerInfrastructureAsync(host.Services, network, stillDenied, startHost));
+                Require(!File.Exists(paths.DatabasePath) && probe.HostStarts == 0 && probe.ControlCalls == 0);
                 activationWindow.Close();
 
                 phase = "validated-transition";
@@ -90,9 +128,14 @@ internal static class RecoveryStartupRehearsal
                 Require(committed is not null && committed != originalDigest);
             }
 
-            phase = "staff-sign-in";
+            phase = "database-host-loopback";
             var entitlement = await StartupCoordinator.ResolveOwnerEntitlementAsync(service, activationVm);
             Require(entitlement?.TenantId == prior.TenantId);
+            Require(await StartupCoordinator.TryStartOwnerInfrastructureAsync(host.Services, network, entitlement, startHost));
+            Require(File.Exists(paths.DatabasePath) && !File.Exists(paths.ActivationStatePath));
+            Require(probe.HostStarts == 1 && probe.ControlCalls == 3);
+            await probe.VerifyLoopbackAsync();
+            phase = "staff-sign-in";
             Require(service.Current.Revision == 2 && service.Current.Denial is null && service.Current.Lease == replacement);
             var committedDigest = store.Read()?.EnvelopeSha256;
             Expect<CryptographicException>(() => Apply(proof));
@@ -101,7 +144,12 @@ internal static class RecoveryStartupRehearsal
             await RenderAsync(login);
             login.Close();
 
-            WriteResult(result, new { success = true, phase, processId = Environment.ProcessId, revision = 2 });
+            await host.StopAsync(TimeSpan.FromSeconds(5));
+            WriteResult(result, new
+            {
+                success = true, phase, processId = Environment.ProcessId, revision = 2,
+                dbCreated = true, hostStarts = probe.HostStarts, lanCalls = probe.ControlCalls, serverId = probe.ServerId,
+            });
             return 0;
 
             void Apply(string candidate)
@@ -180,6 +228,101 @@ internal static class RecoveryStartupRehearsal
 
         public Task<EntitlementSnapshot> ActivateAsync(string licenseKey, CancellationToken cancellationToken = default) =>
             throw new InvalidOperationException("The disposable harness never activates a license online.");
+    }
+
+    private sealed class NoCatalogSeed : IMedicineSeedService
+    {
+        public Task<int> SeedDefaultsOnceAsync(CancellationToken cancellationToken = default) => Task.FromResult(0);
+    }
+
+    private sealed class OperationalProbe(ApplicationPaths paths, string tenant) : IHostedService, ILocalServerServiceController, IDisposable
+    {
+        private TcpListener? _listener;
+        public int HostStarts { get; private set; }
+        public int ControlCalls { get; private set; }
+        public string? ServerId { get; private set; }
+
+        public Task StartAsync(CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Require(HostStarts == 0 && ControlCalls == 0 && File.Exists(paths.DatabasePath));
+            using var db = OpenDatabase();
+            using var command = db.CreateCommand();
+            command.CommandText = "SELECT COUNT(*) FROM local_database_identity";
+            Require(Convert.ToInt64(command.ExecuteScalar()) == 1);
+            HostStarts++;
+            return Task.CompletedTask;
+        }
+
+        Task IHostedService.StopAsync(CancellationToken cancellationToken)
+        {
+            Dispose();
+            return Task.CompletedTask;
+        }
+
+        Task<LocalServerServiceStatus> ILocalServerServiceController.StartAsync(CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            // Exercise an actual loopback listener at the boundary, not SCM or firewall.
+            Require(HostStarts == 1 && ControlCalls == 2);
+            using var db = OpenDatabase();
+            using var command = db.CreateCommand();
+            command.CommandText = "SELECT server_id FROM local_server_identity WHERE tenant_id = $tenant";
+            command.Parameters.AddWithValue("$tenant", tenant);
+            ServerId = command.ExecuteScalar() as string;
+            Require(Guid.TryParse(ServerId, out _));
+            ControlCalls++;
+            _listener = new TcpListener(IPAddress.Loopback, 0);
+            _listener.Start();
+            return Task.FromResult(new LocalServerServiceStatus(true, true, true, "Disposable loopback listener."));
+        }
+
+        public async Task VerifyLoopbackAsync()
+        {
+            if (_listener?.LocalEndpoint is not IPEndPoint endpoint)
+                throw new InvalidOperationException("The loopback listener was never started.");
+
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            using var client = new TcpClient();
+            var accept = _listener.AcceptTcpClientAsync(timeout.Token);
+            await client.ConnectAsync(IPAddress.Loopback, endpoint.Port, timeout.Token);
+            using var connection = await accept;
+            Require(connection.Connected);
+        }
+
+        public Task<FirewallConfigurationResult> EnsurePrivateFirewallRuleAsync(int port, CancellationToken cancellationToken = default)
+        {
+            Require(HostStarts == 1 && ControlCalls == 0 && port == NetworkConfiguration.DefaultServerPort);
+            ControlCalls++;
+            return Task.FromResult(new FirewallConfigurationResult(true, "Recorded; no firewall change."));
+        }
+
+        public Task<FirewallConfigurationResult> EnsurePrivateDiscoveryFirewallRuleAsync(int discoveryPort, CancellationToken cancellationToken = default)
+        {
+            Require(HostStarts == 1 && ControlCalls == 1 && discoveryPort == NetworkConfiguration.DefaultDiscoveryPort);
+            ControlCalls++;
+            return Task.FromResult(new FirewallConfigurationResult(true, "Recorded; no firewall change."));
+        }
+
+        public Task<LocalServerServiceStatus> GetStatusAsync(CancellationToken cancellationToken = default) => throw new InvalidOperationException();
+        public Task<LocalServerServiceStatus> StopAsync(CancellationToken cancellationToken = default) => throw new InvalidOperationException();
+        public Task<NetworkProfileStatus> GetNetworkProfileStatusAsync(CancellationToken cancellationToken = default) => throw new InvalidOperationException();
+        public Task<FirewallConfigurationResult> GetPrivateFirewallRuleStatusAsync(int port, CancellationToken cancellationToken = default) => throw new InvalidOperationException();
+        public Task<FirewallConfigurationResult> GetPrivateDiscoveryFirewallRuleStatusAsync(int discoveryPort, CancellationToken cancellationToken = default) => throw new InvalidOperationException();
+
+        public void Dispose() => _listener?.Stop();
+
+        private SqliteConnection OpenDatabase()
+        {
+            var db = new SqliteConnection(new SqliteConnectionStringBuilder
+            {
+                DataSource = paths.DatabasePath,
+                Mode = SqliteOpenMode.ReadOnly,
+                Pooling = false,
+            }.ToString());
+            db.Open();
+            return db;
+        }
     }
 
     private sealed class NoStaffAuthentication : IUserSessionService

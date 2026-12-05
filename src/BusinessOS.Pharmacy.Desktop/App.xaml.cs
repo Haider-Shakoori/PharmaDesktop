@@ -18,6 +18,7 @@ public partial class App : System.Windows.Application
 {
 #if !DARMALTOON_RECOVERY_REHEARSAL
     private IHost? _host;
+    private bool _hostStartRequested;
 #endif
 
     protected override async void OnStartup(StartupEventArgs e)
@@ -88,16 +89,19 @@ public partial class App : System.Windows.Application
             }
         }
 
-        _host = DesktopHost.Build(paths, networkConfiguration);
-        await _host.StartAsync();
-
-        _host.Services
+        var host = DesktopHost.Build(paths, networkConfiguration);
+        _host = host;
+        host.Services
             .GetRequiredService<GlobalExceptionHandler>()
             .Attach(this);
 
         await _host.Services
             .GetRequiredService<StartupCoordinator>()
-            .StartAsync();
+            .StartAsync(async cancellationToken =>
+            {
+                _hostStartRequested = true;
+                await host.StartAsync(cancellationToken);
+            });
 #endif
     }
 
@@ -154,7 +158,9 @@ public partial class App : System.Windows.Application
     {
         if (_host is not null)
         {
-            await _host.StopAsync(TimeSpan.FromSeconds(5));
+            if (_hostStartRequested)
+                await _host.StopAsync(TimeSpan.FromSeconds(5));
+
             _host.Dispose();
         }
 

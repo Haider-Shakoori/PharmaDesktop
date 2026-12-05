@@ -16,38 +16,28 @@ public sealed class StartupCoordinator
 {
     private readonly IServiceProvider _services;
     private readonly NetworkConfiguration _networkConfiguration;
-    private readonly MainWindow _mainWindow;
-    private readonly MainWindowViewModel _mainViewModel;
-    private readonly DashboardViewModel _dashboard;
+    private MainWindow? _mainWindow;
     private bool _handlingLogout;
 
-    public StartupCoordinator(
-        IServiceProvider services,
-        NetworkConfiguration networkConfiguration,
-        MainWindow mainWindow,
-        MainWindowViewModel mainViewModel,
-        DashboardViewModel dashboard)
+    public StartupCoordinator(IServiceProvider services, NetworkConfiguration networkConfiguration)
     {
         _services = services;
         _networkConfiguration = networkConfiguration;
-        _mainWindow = mainWindow;
-        _mainViewModel = mainViewModel;
-        _dashboard = dashboard;
-        _mainViewModel.LogoutRequested += OnLogoutRequested;
     }
 
-    public async Task StartAsync(CancellationToken cancellationToken = default)
+    public async Task StartAsync(Func<CancellationToken, Task> startHost, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(startHost);
         if (_networkConfiguration.Mode == DeploymentMode.Client)
         {
-            await StartClientAsync(cancellationToken);
+            await StartClientAsync(startHost, cancellationToken);
             return;
         }
 
-        await StartDatabaseOwnerAsync(cancellationToken);
+        await StartDatabaseOwnerAsync(startHost, cancellationToken);
     }
 
-    private async Task StartClientAsync(CancellationToken cancellationToken)
+    private async Task StartClientAsync(Func<CancellationToken, Task> startHost, CancellationToken cancellationToken)
     {
         if (!_networkConfiguration.IsConfigured ||
             string.IsNullOrWhiteSpace(_networkConfiguration.ServerHost) ||
@@ -64,30 +54,26 @@ public sealed class StartupCoordinator
             return;
         }
 
+        await startHost(cancellationToken);
         if (!ShowLogin())
         {
             System.Windows.Application.Current.Shutdown();
             return;
         }
 
-        _mainViewModel.ApplyCurrentUser();
-        await _dashboard.LoadAsync();
-        ShowMainWindowMaximized();
+        await ShowMainWindowForCurrentUserAsync();
     }
 
-    private async Task StartDatabaseOwnerAsync(CancellationToken cancellationToken)
+    private async Task StartDatabaseOwnerAsync(Func<CancellationToken, Task> startHost, CancellationToken cancellationToken)
     {
         var licenseService = _services.GetRequiredService<ILicenseService>();
-        var localDatabase = _services.GetRequiredService<ILocalDatabaseInitializer>();
-        var medicineSeeds = _services.GetRequiredService<IMedicineSeedService>();
-        var activationWindow = _services.GetRequiredService<ActivationWindow>();
         var activationViewModel = _services.GetRequiredService<ActivationViewModel>();
 
         var entitlement = await ResolveOwnerEntitlementAsync(licenseService, activationViewModel, cancellationToken);
 
         if (entitlement is null)
         {
-            if (activationWindow.ShowDialog() != true)
+            if (_services.GetRequiredService<ActivationWindow>().ShowDialog() != true)
             {
                 System.Windows.Application.Current.Shutdown();
                 return;
@@ -100,6 +86,36 @@ public sealed class StartupCoordinator
                 return;
             }
         }
+
+        if (!await TryStartOwnerInfrastructureAsync(_services, _networkConfiguration, entitlement, startHost, cancellationToken))
+        {
+            System.Windows.Application.Current.Shutdown();
+            return;
+        }
+
+        if (!ShowLogin())
+        {
+            System.Windows.Application.Current.Shutdown();
+            return;
+        }
+
+        await ShowMainWindowForCurrentUserAsync();
+    }
+
+    internal static async Task<bool> TryStartOwnerInfrastructureAsync(
+        IServiceProvider services,
+        NetworkConfiguration networkConfiguration,
+        EntitlementSnapshot? entitlement,
+        Func<CancellationToken, Task> startHost,
+        CancellationToken cancellationToken = default)
+    {
+        if (entitlement is null || networkConfiguration.Mode == DeploymentMode.Client)
+        {
+            return false;
+        }
+
+        var localDatabase = services.GetRequiredService<ILocalDatabaseInitializer>();
+        var medicineSeeds = services.GetRequiredService<IMedicineSeedService>();
 
         try
         {
@@ -126,26 +142,27 @@ public sealed class StartupCoordinator
                 MessageBoxButton.OK,
                 MessageBoxImage.Warning);
 
-            System.Windows.Application.Current.Shutdown();
-            return;
+            return false;
         }
 
-        if (_networkConfiguration.Mode == DeploymentMode.Server)
+        await startHost(cancellationToken);
+
+        if (networkConfiguration.Mode == DeploymentMode.Server)
         {
-            var terminals = _services.GetRequiredService<ILocalTerminalService>();
+            var terminals = services.GetRequiredService<ILocalTerminalService>();
             await terminals.GetOrCreateServerIdentityAsync(
                 entitlement.TenantId,
-                _networkConfiguration.ServerName,
+                networkConfiguration.ServerName,
                 cancellationToken);
 
             try
             {
-                var controller = _services.GetRequiredService<ILocalServerServiceController>();
+                var controller = services.GetRequiredService<ILocalServerServiceController>();
                 _ = await controller.EnsurePrivateFirewallRuleAsync(
-                    _networkConfiguration.ServerPort,
+                    networkConfiguration.ServerPort,
                     cancellationToken);
                 _ = await controller.EnsurePrivateDiscoveryFirewallRuleAsync(
-                    _networkConfiguration.DiscoveryPort,
+                    networkConfiguration.DiscoveryPort,
                     cancellationToken);
                 var serviceStatus = await controller.StartAsync(cancellationToken);
 
@@ -168,15 +185,7 @@ public sealed class StartupCoordinator
             }
         }
 
-        if (!ShowLogin())
-        {
-            System.Windows.Application.Current.Shutdown();
-            return;
-        }
-
-        _mainViewModel.ApplyCurrentUser();
-        await _dashboard.LoadAsync();
-        ShowMainWindowMaximized();
+        return true;
     }
 
     internal static async Task<EntitlementSnapshot?> ResolveOwnerEntitlementAsync(
@@ -244,8 +253,17 @@ public sealed class StartupCoordinator
         return entitlement;
     }
 
-    private void ShowMainWindowMaximized()
+    private async Task ShowMainWindowForCurrentUserAsync()
     {
+        var mainViewModel = _services.GetRequiredService<MainWindowViewModel>();
+        if (_mainWindow is null)
+        {
+            _mainWindow = _services.GetRequiredService<MainWindow>();
+            mainViewModel.LogoutRequested += OnLogoutRequested;
+        }
+
+        mainViewModel.ApplyCurrentUser();
+        await _services.GetRequiredService<DashboardViewModel>().LoadAsync();
         _mainWindow.WindowState = WindowState.Maximized;
         _mainWindow.Show();
         _mainWindow.Activate();
@@ -259,7 +277,7 @@ public sealed class StartupCoordinator
 
     private async void OnLogoutRequested(object? sender, EventArgs e)
     {
-        if (_handlingLogout)
+        if (_handlingLogout || _mainWindow is null)
         {
             return;
         }
@@ -275,9 +293,7 @@ public sealed class StartupCoordinator
                 return;
             }
 
-            _mainViewModel.ApplyCurrentUser();
-            await _dashboard.LoadAsync();
-            ShowMainWindowMaximized();
+            await ShowMainWindowForCurrentUserAsync();
         }
         finally
         {
