@@ -45,7 +45,7 @@ public sealed class StandaloneAdministratorBootstrapTests
         try
         {
             using var key = Key.Create(SignatureAlgorithm.Ed25519);
-            var (lease, grants, leases) = Fixture(key);
+            var (lease, grant, grants, leases, at) = WindowsFixture(key);
             var paths = new ApplicationPaths(Path.Combine(root.FullName, "new-standalone"));
             var services = new ServiceCollection().AddBusinessOSInfrastructure(paths).AddBusinessOSPersistence();
             await using var provider = services.BuildServiceProvider();
@@ -55,29 +55,29 @@ public sealed class StandaloneAdministratorBootstrapTests
             var setup = new WindowsStandaloneAdminBootstrap(grants, leases, store);
 
             await Assert.ThrowsAsync<CryptographicException>(() =>
-                setup.ProvisionAsync(Grant(key, lease, "all_in_one"), lease, Device, Now, "owner", Password));
+                setup.ProvisionAsync(Grant(key, lease, "all_in_one"), lease, Device, at, "owner", Password));
             Assert.False(File.Exists(paths.DatabasePath));
 
-            await setup.ProvisionAsync(Grant(key, lease), lease, Device, Now, "owner", Password);
+            await setup.ProvisionAsync(grant, lease, Device, at, "owner", Password);
             var original = Assert.IsType<BusinessOS.Pharmacy.Application.Abstractions.Persistence.ProtectedStandaloneAdminRecord>(
                 await store.ReadAsync(Tenant));
             Assert.Null(await store.ReadAsync("other-tenant"));
             Assert.DoesNotContain(Password, Encoding.UTF8.GetString(original.Envelope));
 
             var reopened = new WindowsStandaloneAdminBootstrap(grants, leases, new StandaloneAdminBootstrapStore(paths, contexts, clock));
-            Assert.True(await reopened.VerifyPasswordAsync(lease, Device, Now.AddMinutes(2), "owner", Password));
-            Assert.False(await reopened.VerifyPasswordAsync(lease, Device, Now, "owner", "long-but-wrong-41"));
-            Assert.False(await reopened.VerifyPasswordAsync(lease, Device, Now, "someone-else", Password));
-            Assert.False(await reopened.VerifyPasswordAsync(lease, "other-device", Now, "owner", Password));
-            Assert.False(await reopened.VerifyPasswordAsync(lease, Device, Now.AddHours(2), "owner", Password));
+            Assert.True(await reopened.VerifyPasswordAsync(lease, Device, at.AddMinutes(2), "owner", Password));
+            Assert.False(await reopened.VerifyPasswordAsync(lease, Device, at, "owner", "long-but-wrong-41"));
+            Assert.False(await reopened.VerifyPasswordAsync(lease, Device, at, "someone-else", Password));
+            Assert.False(await reopened.VerifyPasswordAsync(lease, "other-device", at, "owner", Password));
+            Assert.False(await reopened.VerifyPasswordAsync(lease, Device, at.AddHours(2), "owner", Password));
 
             await Assert.ThrowsAnyAsync<IOException>(() =>
-                reopened.ProvisionAsync(Grant(key, lease), lease, Device, Now, "replacement", "another-test-password-88"));
+                reopened.ProvisionAsync(grant, lease, Device, at, "replacement", "another-test-password-88"));
             var retained = Assert.IsType<BusinessOS.Pharmacy.Application.Abstractions.Persistence.ProtectedStandaloneAdminRecord>(
                 await store.ReadAsync(Tenant));
             Assert.Equal(original.DatabaseInstanceId, retained.DatabaseInstanceId);
             Assert.Equal(original.Envelope, retained.Envelope);
-            Assert.True(await reopened.VerifyPasswordAsync(lease, Device, Now, "owner", Password));
+            Assert.True(await reopened.VerifyPasswordAsync(lease, Device, at, "owner", Password));
 
             await using var read = new SqliteConnection($"Data Source={paths.DatabasePath};Mode=ReadOnly;Pooling=False");
             await read.OpenAsync();
@@ -117,6 +117,31 @@ public sealed class StandaloneAdministratorBootstrapTests
             SqliteConnection.ClearAllPools();
             root.Delete(recursive: true);
         }
+    }
+
+    private static (string Lease, string Grant, StandaloneAdminGrantVerifier Grants, SignedLeaseVerifier Leases, DateTimeOffset At)
+        WindowsFixture(Key key)
+    {
+        if (Environment.GetEnvironmentVariable("DARMALTOON_USE_STANDALONE_ADMIN_VECTOR") != "1")
+        {
+            var local = Fixture(key);
+            return (local.Lease, Grant(key, local.Lease), local.Grants, local.Leases, Now);
+        }
+
+        Assert.Equal("true", Environment.GetEnvironmentVariable("GITHUB_ACTIONS"));
+        Assert.Equal("github-hosted", Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT"));
+        var temporary = Environment.GetEnvironmentVariable("RUNNER_TEMP");
+        Assert.False(string.IsNullOrWhiteSpace(temporary));
+        Assert.True(Path.IsPathFullyQualified(temporary!));
+        var file = new FileInfo(Path.Combine(temporary!, "desktop-recovery-vector", "darmaltoon-standalone-admin-vector.json"));
+        Assert.True(file.Exists && file.Length is > 0 and <= 16384 && (file.Attributes & FileAttributes.ReparsePoint) == 0);
+        using var vector = JsonDocument.Parse(File.ReadAllBytes(file.FullName));
+        var root = vector.RootElement;
+        string Read(string name) => root.GetProperty(name).GetString() ?? throw new InvalidOperationException();
+        var options = Options.Create(new LicenseApiOptions { SigningPublicKey = Read("public_key") });
+        var leases = new SignedLeaseVerifier(options);
+        return (Read("lease"), Read("grant"), new StandaloneAdminGrantVerifier(options, leases),
+            leases, DateTimeOffset.FromUnixTimeSeconds(root.GetProperty("trusted_now").GetInt64()));
     }
 
     private static (string Lease, StandaloneAdminGrantVerifier Grants, SignedLeaseVerifier Leases) Fixture(Key key)
