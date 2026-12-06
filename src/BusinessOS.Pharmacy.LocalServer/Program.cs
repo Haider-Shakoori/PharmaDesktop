@@ -48,6 +48,10 @@ var builder = WebApplication.CreateBuilder(new WebApplicationOptions
 fixture.Configure(builder.Configuration);
 #else
 var paths = new ApplicationPaths();
+if (args is ["--standalone-v2-lan", var bind])
+    return await BusinessOS.Pharmacy.LocalServer.Standalone.StandaloneLanHost.RunAsync(paths, bind);
+if (args.FirstOrDefault() == "--standalone-v2-lan")
+    return 78;
 var builder = WebApplication.CreateBuilder(new WebApplicationOptions
 {
     Args = args,
