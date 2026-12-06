@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json;
 using BusinessOS.Pharmacy.Application.Abstractions.Administration;
 using BusinessOS.Pharmacy.Application.Abstractions.Authentication;
+using BusinessOS.Pharmacy.Application.Abstractions.Networking;
 using BusinessOS.Pharmacy.Application.Abstractions.Persistence;
 
 namespace BusinessOS.Pharmacy.Licensing;
@@ -43,6 +44,28 @@ public sealed class StandaloneAccessAuthority(StandaloneRuntimeLicense runtime,
         var permissions = roles.SelectMany(x => x.Permissions).Distinct().Select(x => Codes[x - 1]).ToHashSet(StringComparer.Ordinal);
         return new StaffPrincipal("standalone-staff-" + user.Id.ToString(CultureInfo.InvariantCulture), user.Name, user.Login,
             roles.Select(x => x.Code).ToHashSet(StringComparer.Ordinal), permissions);
+    }
+
+    /// <summary>Re-check terminal staff against the current confirmed local pharmacy without returning credentials.</summary>
+    public async Task<bool> ValidateLanStaffSessionAsync(LocalLanSessionPrincipal session, CancellationToken ct = default)
+    {
+        if (!runtime.CanWrite || runtime.Identity is not { } identity || session.TenantId != identity.TenantId ||
+            session.Roles.Contains("owner"))
+            return false;
+
+        var database = Database(identity);
+        var state = Decode(await store.ReadAsync(identity.TenantId, database, ct), database);
+        var staff = state.Users.SingleOrDefault(user => user.Active &&
+            "standalone-staff-" + user.Id.ToString(CultureInfo.InvariantCulture) == session.UserId);
+        if (staff is null || !string.Equals(staff.Login, session.Email, StringComparison.Ordinal))
+            return false;
+
+        var roles = state.Roles.Where(role => staff.Roles.Contains(role.Id)).ToArray();
+        var permissions = roles.SelectMany(role => role.Permissions).Distinct().Select(id => Codes[id - 1]).ToHashSet(StringComparer.Ordinal);
+        return runtime.CanWrite && runtime.Identity is { } current && current.DatabaseId == database &&
+            current.ActivationId == identity.ActivationId && current.Revision == identity.Revision &&
+            roles.Select(role => role.Code).ToHashSet(StringComparer.Ordinal).SetEquals(session.Roles) &&
+            permissions.SetEquals(session.Permissions);
     }
 
     internal async Task<AccessManagementSnapshot> LoadAsync(CancellationToken ct)

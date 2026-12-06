@@ -68,6 +68,7 @@ internal static class StandaloneLanHost
         services.AddSingleton<StandaloneOwnerSessionService>();
         services.AddSingleton<LocalServerRuntimeState>();
         services.AddScoped<TerminalAuthenticationFilter>();
+        services.AddScoped<UserSessionAuthenticationFilter>();
         services.AddRateLimiter(options =>
         {
             options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
@@ -195,6 +196,14 @@ internal static class StandaloneLanHost
                 return Results.Ok(new LocalLoginResponse(session.SessionToken, session.Principal.ExpiresAt,
                     new LocalUserResponse(user.UserId, user.Name, user.Email, user.Roles, user.Permissions)));
             }).RequireRateLimiting("auth");
+            terminal.MapPost("/auth/session/validate", async (HttpContext http, StandaloneAccessAuthority staff, CancellationToken ct) =>
+            {
+                if (http.Items[LanRequestKeys.Session] is not LocalLanSessionPrincipal session ||
+                    !await staff.ValidateLanStaffSessionAsync(session, ct))
+                    return Results.Unauthorized();
+
+                return Results.NoContent();
+            }).AddEndpointFilter<UserSessionAuthenticationFilter>();
             // No pharmacy read/write routes yet. The legacy route graph is not
             // mounted here; there is no fallthrough to cloud or unguarded writes.
             await ((IHost)app).RunAsync(stop.Token);
