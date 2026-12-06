@@ -46,13 +46,6 @@ public sealed class BranchProductBatchLinkageLedgerTests
                 await seed.OpenAsync();
                 await using var cmd = seed.CreateCommand();
                 cmd.CommandText = """
-                    CREATE TABLE branch_product_batch_linkage (
-                        tenant_id TEXT NOT NULL, database_instance_id TEXT NOT NULL, branch_id TEXT NOT NULL,
-                        stock_location_id TEXT NOT NULL, local_batch_id TEXT COLLATE NOCASE NOT NULL,
-                        server_batch_ulid TEXT COLLATE NOCASE NOT NULL, audit_reference TEXT NOT NULL,
-                        PRIMARY KEY (database_instance_id, local_batch_id),
-                        UNIQUE (database_instance_id, server_batch_ulid)
-                    );
                     INSERT INTO local_database_identity (Id, DatabaseInstanceId, TenantId, CreatedAt, LastOpenedAt)
                         VALUES (1, $instance, 'tenant', $now, $now);
                     INSERT INTO branches (id, code, name, is_default, is_active, created_at, updated_at)
@@ -99,7 +92,18 @@ public sealed class BranchProductBatchLinkageLedgerTests
             var accepted = scenario is "valid" or "original-lineage" or "local-remap" or "server-collision";
             if (accepted)
             {
+                Assert.Null(await ledger.ResolveAsync(grant, local));
                 Assert.True(await ledger.RecordAsync(grant, mapping, proof));
+                Assert.Equal(mapping, await ledger.ResolveAsync(grant, local));
+                evidenceVerifier.Revoked = true;
+                await Assert.ThrowsAsync<InvalidOperationException>(() => ledger.ResolveAsync(grant, local));
+                evidenceVerifier.Revoked = false;
+                await Assert.ThrowsAsync<InvalidOperationException>(() => ledger.ResolveAsync(grant,
+                    local with { DatabaseInstanceId = Guid.NewGuid() }));
+                await Assert.ThrowsAsync<InvalidOperationException>(() => ledger.RecordAsync(grant, mapping,
+                    proof with { Kind = proof.Kind == BranchProductBatchEvidenceKind.VerifiedOriginalLineage
+                        ? BranchProductBatchEvidenceKind.AuditedExplicitReconciliation
+                        : BranchProductBatchEvidenceKind.VerifiedOriginalLineage }));
                 Assert.False(await ledger.RecordAsync(grant, mapping, proof));
                 if (scenario == "local-remap")
                     await Assert.ThrowsAsync<InvalidOperationException>(() => ledger.RecordAsync(grant,
@@ -120,7 +124,9 @@ public sealed class BranchProductBatchLinkageLedgerTests
                 return (await check.ExecuteScalarAsync())?.ToString();
             }
 
-            Assert.Equal(accepted ? "1" : "0", await Scalar("SELECT count(*) FROM branch_product_batch_linkage"));
+            Assert.Equal(accepted ? "1" : "0", await Scalar(
+                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='branch_product_batch_linkage'"));
+            if (accepted) Assert.Equal("1", await Scalar("SELECT count(*) FROM branch_product_batch_linkage"));
             if (accepted)
                 Assert.Equal("batch:01arz3ndektsv4rrffq69g5fav:audit-123",
                     await Scalar("SELECT local_batch_id || ':' || server_batch_ulid || ':' || audit_reference FROM branch_product_batch_linkage"));
@@ -134,9 +140,10 @@ public sealed class BranchProductBatchLinkageLedgerTests
 
     private sealed class FixtureVerifier(bool authorized) : IBranchProductBatchEvidenceVerifier
     {
+        public bool Revoked { get; set; }
         public void DemandVerified(BranchStockMetadataGrant grant, BranchProductBatchMapping mapping, BranchProductBatchEvidence evidence)
         {
-            if (!authorized || evidence.BackendIdentityReference != "backend-456" || evidence.LocalAuditReference != "audit-123")
+            if (!authorized || Revoked || evidence.BackendIdentityReference != "backend-456" || evidence.LocalAuditReference != "audit-123")
                 throw new InvalidOperationException("Fixture evidence denied.");
         }
     }
