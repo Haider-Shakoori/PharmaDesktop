@@ -2,6 +2,7 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using BusinessOS.Pharmacy.Infrastructure.Storage;
 using BusinessOS.Pharmacy.Licensing;
 using NSec.Cryptography;
 using Xunit;
@@ -258,6 +259,69 @@ public sealed class StandaloneActivationClientTests
         else
             await Assert.ThrowsAsync<CryptographicException>(() => client.ActivateConnectedAsync("fixture-license", device));
         Assert.Equal(expectedCalls, calls);
+    }
+
+    [Fact]
+    public void Connected_windows_store_preserves_other_modes_and_rejects_wrong_scope_rollback_and_tampering()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        using var server = Key.Create(SignatureAlgorithm.Ed25519);
+        using var device = new FixtureDevice();
+        using var otherKey = new FixtureDevice();
+        using var http = StandaloneActivationClient.CreateLicensingHttpClient();
+        var client = new StandaloneActivationClient(http, Convert.ToBase64String(server.PublicKey.Export(KeyBlobFormat.RawPublicKey)));
+        var paths = new ApplicationPaths(Path.Combine(Path.GetTempPath(), "darmaltoon-connected-test-" + Guid.NewGuid().ToString("N")));
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var fingerprint = Hash("ecdsa-p256-sha256\0" + device.PublicKeyPem.Trim() + "\n");
+
+        string Token(long issued, string tenant = "tenant-a", string edition = "all_in_one") => Sign(server, new
+        {
+            v = 1, purpose = "license_entitlements", tenant_id = tenant, subscription_id = "subscription-a",
+            activation_id = "activation-a", device_id = device.DeviceId, license_id = "license-a",
+            device_key_fingerprint = fingerprint, platform = "windows", license_version = 1, entitlement_version = 1,
+            subscription_status = "active", published_at = now - 120, issued_at = issued,
+            expires_at = now + 360, subscription_expires_at = now + 3600,
+            policy = new { schema_version = 1, entitlement_version = 1, edition, desktop = true,
+                web = true, mobile = true, desktop_cloud_sync = true, max_windows_devices = 1, offline_verification_seconds = 3600 },
+        });
+
+        try
+        {
+            paths.EnsureCreated();
+            var standalone = Path.Combine(paths.LicensingDirectory, DetachedProtectedAggregateStore.StandaloneStateName);
+            var connected = Path.Combine(paths.LicensingDirectory, DetachedProtectedAggregateStore.ConnectedStateName);
+            File.WriteAllText(paths.ActivationStatePath, "legacy fixture");
+            File.WriteAllText(standalone, "standalone fixture");
+            var store = new WindowsConnectedActivationStore(paths, client);
+            Assert.Null(store.ReadForOnlineSignIn(device));
+            Assert.Throws<CryptographicException>(() => store.SaveOnlineEntitlement(Token(now - 20, edition: "desktop_only"), device));
+
+            var lease = Token(now - 20);
+            store.SaveOnlineEntitlement(lease, device);
+            store.SaveOnlineEntitlement(lease, device);
+            Assert.Equal(lease, new WindowsConnectedActivationStore(paths, client).ReadForOnlineSignIn(device));
+            Assert.Throws<CryptographicException>(() => store.ReadForOnlineSignIn(otherKey));
+            Assert.Throws<CryptographicException>(() => store.SaveOnlineEntitlement(Token(now - 5, "tenant-b"), device));
+            Assert.Throws<CryptographicException>(() => store.SaveOnlineEntitlement(Token(now - 30), device));
+
+            var renewal = Token(now - 5);
+            store.SaveOnlineEntitlement(renewal, device);
+            Assert.Equal(renewal, store.ReadForOnlineSignIn(device));
+            var bytes = File.ReadAllBytes(connected);
+            Assert.DoesNotContain(renewal, Encoding.UTF8.GetString(bytes));
+            bytes[bytes.Length / 2] ^= 0x01;
+            File.WriteAllBytes(connected, bytes);
+            Assert.ThrowsAny<CryptographicException>(() => store.ReadForOnlineSignIn(device));
+            Assert.ThrowsAny<CryptographicException>(() => store.SaveOnlineEntitlement(renewal, device));
+            Assert.Equal("legacy fixture", File.ReadAllText(paths.ActivationStatePath));
+            Assert.Equal("standalone fixture", File.ReadAllText(standalone));
+        }
+        finally
+        {
+            if (Directory.Exists(paths.RootDirectory))
+                Directory.Delete(paths.RootDirectory, recursive: true);
+        }
     }
 
     private static string Hash(string value) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value)));

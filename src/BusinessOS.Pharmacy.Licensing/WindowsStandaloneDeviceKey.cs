@@ -93,7 +93,8 @@ public sealed class WindowsStandaloneDeviceKey : IStandaloneDeviceKey
         {
             // An existing activation must not silently acquire a replacement.
             if (File.Exists(paths.ActivationStatePath) ||
-                File.Exists(Path.Combine(paths.LicensingDirectory, "standalone-v2.activation.bin")))
+                File.Exists(Path.Combine(paths.LicensingDirectory, DetachedProtectedAggregateStore.StandaloneStateName)) ||
+                File.Exists(Path.Combine(paths.LicensingDirectory, DetachedProtectedAggregateStore.ConnectedStateName)))
                 throw new CryptographicException("Existing activation requires authorized device recovery.");
             try
             {

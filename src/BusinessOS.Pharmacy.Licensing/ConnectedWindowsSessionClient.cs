@@ -114,7 +114,7 @@ public sealed partial class StandaloneActivationClient
         return new ConnectedWindowsSession(accessToken, lease.TenantId, userId, DateTimeOffset.FromUnixTimeSeconds(sessionExpires));
     }
 
-    private ConnectedLease ReadConnectedLease(string token, IStandaloneDeviceKey key)
+    internal ConnectedLease ReadConnectedLease(string token, IStandaloneDeviceKey key, bool allowExpiredForIdentity = false)
     {
         using var signed = VerifyEnvelope(token);
         var root = signed.RootElement;
@@ -135,16 +135,16 @@ public sealed partial class StandaloneActivationClient
             policy.GetProperty("max_windows_devices").GetInt32() != 1 ||
             revision < 1 || licenseVersion < 1 || policy.GetProperty("entitlement_version").GetInt32() != revision ||
             status is not ("active" or "trial") || issued <= 0 || issued > now + 300 ||
-            root.GetProperty("published_at").GetInt64() > issued || expires <= now || expires <= issued ||
+            root.GetProperty("published_at").GetInt64() > issued || (!allowExpiredForIdentity && expires <= now) || expires <= issued ||
             expires > root.GetProperty("subscription_expires_at").GetInt64() ||
             expires - issued > Math.Min(status == "trial" ? 86400 : 604800, policy.GetProperty("offline_verification_seconds").GetInt32()))
             throw new CryptographicException("The connected entitlement is not current or authorized for this installation.");
         return new ConnectedLease(Text(root, "tenant_id"), Text(root, "subscription_id"), Text(root, "license_id"),
-            Text(root, "activation_id"), fingerprint, licenseVersion, revision, expires);
+            Text(root, "activation_id"), fingerprint, licenseVersion, revision, issued, expires);
     }
 
-    private sealed record ConnectedLease(string TenantId, string SubscriptionId, string LicenseId,
-        string ActivationId, string Fingerprint, int LicenseVersion, int Revision, long ExpiresAt);
+    internal sealed record ConnectedLease(string TenantId, string SubscriptionId, string LicenseId,
+        string ActivationId, string Fingerprint, int LicenseVersion, int Revision, long IssuedAt, long ExpiresAt);
 }
 
 public sealed record ConnectedWindowsSession(string AccessToken, string TenantId, long UserId, DateTimeOffset ExpiresAt)
