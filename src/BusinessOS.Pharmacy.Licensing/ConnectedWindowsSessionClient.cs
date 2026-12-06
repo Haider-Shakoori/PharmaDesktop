@@ -1,0 +1,113 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+
+namespace BusinessOS.Pharmacy.Licensing;
+
+public sealed partial class StandaloneActivationClient
+{
+    private const string ConnectedSessionBase = "https://darmaltoon.com/api/v2/desktop/session";
+
+    // This is not a standalone activation or a legacy desktop session. The
+    // caller must supply an already enrolled key and retain the exact signed
+    // connected entitlement separately from any standalone database authority.
+    public async Task<ConnectedWindowsSession> SignInConnectedAsync(
+        string entitlementToken, IStandaloneDeviceKey key, string email, string password,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(email);
+        ArgumentException.ThrowIfNullOrEmpty(password);
+        email = email.Trim();
+        var lease = ReadConnectedLease(entitlementToken, key);
+        using var challenge = await PostAtAsync(ConnectedSessionBase + "/challenge", new
+        {
+            entitlement_token = entitlementToken, device_id = key.DeviceId, email,
+        }, cancellationToken);
+
+        var data = challenge.RootElement.GetProperty("data");
+        var challengeToken = Text(data, "challenge_token");
+        var payload = Text(data, "signing_payload");
+        using var signed = VerifyEnvelope(challengeToken);
+        var root = signed.RootElement;
+        var proof = root.GetProperty("challenge");
+        var issued = root.GetProperty("issued_at").GetInt64();
+        var expires = root.GetProperty("expires_at").GetInt64();
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var expectedDigest = Digest("darmaltoon.connected-session.v1\0" + Digest(entitlementToken) + "\0" + email.ToLowerInvariant());
+        if (Text(root, "purpose") != "connected_windows_session_challenge" || root.GetProperty("v").GetInt32() != 1 ||
+            Text(proof, "domain") != "darmaltoon.device-proof" || proof.GetProperty("v").GetInt32() != 1 ||
+            Text(proof, "intent") != "desktop_session_login" || Text(proof, "platform") != "windows" ||
+            Text(proof, "tenant_id") != lease.TenantId || Text(proof, "activation_id") != lease.ActivationId ||
+            Text(proof, "device_id") != key.DeviceId || Text(proof, "key_fingerprint") != lease.Fingerprint ||
+            Text(proof, "key_algorithm") != "ecdsa-p256-sha256" || Text(proof, "request_digest") != expectedDigest ||
+            issued <= 0 || issued > now + 300 || lease.ExpiresAt <= now || expires <= now || expires - issued is < 1 or > 180 ||
+            proof.GetProperty("issued_at").GetInt64() != issued || proof.GetProperty("expires_at").GetInt64() != expires ||
+            data.GetProperty("expires_at").GetInt64() != expires ||
+            !string.Equals(proof.GetRawText(), payload, StringComparison.Ordinal))
+            throw new CryptographicException("The connected sign-in challenge is invalid.");
+
+        using var response = await PostAtAsync(ConnectedSessionBase + "/login", new
+        {
+            entitlement_token = entitlementToken, device_id = key.DeviceId, email, password,
+            challenge_token = challengeToken, signature = Convert.ToBase64String(key.Sign(payload)),
+        }, cancellationToken);
+        var login = response.RootElement.GetProperty("data");
+        var accessToken = Text(login, "access_token");
+        using var session = VerifyEnvelope(accessToken);
+        var claims = session.RootElement;
+        var sessionIssued = claims.GetProperty("issued_at").GetInt64();
+        var sessionExpires = claims.GetProperty("expires_at").GetInt64();
+        now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var userId = claims.GetProperty("user_id").GetInt64();
+        if (Text(claims, "purpose") != "connected_windows_session" || claims.GetProperty("v").GetInt32() != 1 ||
+            Text(claims, "tenant_id") != lease.TenantId || Text(claims, "subscription_id") != lease.SubscriptionId ||
+            Text(claims, "license_id") != lease.LicenseId || claims.GetProperty("license_version").GetInt32() != lease.LicenseVersion ||
+            claims.GetProperty("entitlement_version").GetInt32() != lease.Revision || Text(claims, "activation_id") != lease.ActivationId ||
+            Text(claims, "device_id") != key.DeviceId || Text(claims, "device_key_fingerprint") != lease.Fingerprint ||
+            claims.GetProperty("session_version").GetInt32() < 1 || userId < 1 ||
+            sessionIssued < issued || sessionIssued > now + 300 || sessionExpires <= now ||
+            sessionExpires - sessionIssued is < 1 or > 900 || sessionExpires > lease.ExpiresAt ||
+            login.GetProperty("user").GetProperty("id").GetInt64() != userId ||
+            login.GetProperty("access_expires_at").GetDateTimeOffset().ToUnixTimeSeconds() != sessionExpires)
+            throw new CryptographicException("The connected sign-in response does not match this installation.");
+
+        // The unsigned user profile is never used as authorization.
+        return new ConnectedWindowsSession(accessToken, lease.TenantId, userId, DateTimeOffset.FromUnixTimeSeconds(sessionExpires));
+    }
+
+    private ConnectedLease ReadConnectedLease(string token, IStandaloneDeviceKey key)
+    {
+        using var signed = VerifyEnvelope(token);
+        var root = signed.RootElement;
+        var policy = root.GetProperty("policy");
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var issued = root.GetProperty("issued_at").GetInt64();
+        var expires = root.GetProperty("expires_at").GetInt64();
+        var revision = root.GetProperty("entitlement_version").GetInt32();
+        var licenseVersion = root.GetProperty("license_version").GetInt32();
+        var fingerprint = Fingerprint(key);
+        var status = Text(root, "subscription_status");
+        if (root.GetProperty("v").GetInt32() != 1 || Text(root, "purpose") != "license_entitlements" ||
+            Text(root, "platform") != "windows" || Text(root, "device_id") != key.DeviceId ||
+            Text(root, "device_key_fingerprint") != fingerprint || root.TryGetProperty("offline_allocation", out _) ||
+            Text(policy, "edition") is not ("all_in_one" or "custom") || policy.GetProperty("schema_version").GetInt32() != 1 ||
+            !policy.GetProperty("desktop").GetBoolean() || !policy.GetProperty("desktop_cloud_sync").GetBoolean() ||
+            (!policy.GetProperty("web").GetBoolean() && !policy.GetProperty("mobile").GetBoolean()) ||
+            policy.GetProperty("max_windows_devices").GetInt32() != 1 ||
+            revision < 1 || licenseVersion < 1 || policy.GetProperty("entitlement_version").GetInt32() != revision ||
+            status is not ("active" or "trial") || issued <= 0 || issued > now + 300 ||
+            root.GetProperty("published_at").GetInt64() > issued || expires <= now || expires <= issued ||
+            expires > root.GetProperty("subscription_expires_at").GetInt64() ||
+            expires - issued > Math.Min(status == "trial" ? 86400 : 604800, policy.GetProperty("offline_verification_seconds").GetInt32()))
+            throw new CryptographicException("The connected entitlement is not current or authorized for this installation.");
+        return new ConnectedLease(Text(root, "tenant_id"), Text(root, "subscription_id"), Text(root, "license_id"),
+            Text(root, "activation_id"), fingerprint, licenseVersion, revision, expires);
+    }
+
+    private sealed record ConnectedLease(string TenantId, string SubscriptionId, string LicenseId,
+        string ActivationId, string Fingerprint, int LicenseVersion, int Revision, long ExpiresAt);
+}
+
+public sealed record ConnectedWindowsSession(string AccessToken, string TenantId, long UserId, DateTimeOffset ExpiresAt)
+{
+    public override string ToString() => nameof(ConnectedWindowsSession);
+}

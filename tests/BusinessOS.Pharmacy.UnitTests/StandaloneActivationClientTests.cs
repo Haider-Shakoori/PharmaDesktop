@@ -114,6 +114,94 @@ public sealed class StandaloneActivationClientTests
         Assert.Throws<CryptographicException>(() => client.VerifyEntitlement(token, other));
     }
 
+    [Theory]
+    [InlineData("valid", 2)]
+    [InlineData("wrong_request", 1)]
+    [InlineData("standalone", 0)]
+    [InlineData("wrong_session", 2)]
+    public async Task Connected_sign_in_verifies_scope_before_sending_credentials_or_accepting_session(string mode, int expectedCalls)
+    {
+        using var server = Key.Create(SignatureAlgorithm.Ed25519);
+        using var device = new FixtureDevice();
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var fingerprint = Hash("ecdsa-p256-sha256\0" + device.PublicKeyPem.Trim() + "\n");
+        var policy = new
+        {
+            schema_version = 1, entitlement_version = 1,
+            edition = mode == "standalone" ? "desktop_only" : "all_in_one",
+            desktop = true, web = true, mobile = true, desktop_cloud_sync = true,
+            max_windows_devices = 1, offline_verification_seconds = 3600,
+        };
+        var lease = Sign(server, new
+        {
+            v = 1, purpose = "license_entitlements", tenant_id = "tenant-a", subscription_id = "subscription-a",
+            activation_id = "activation-a", device_id = device.DeviceId, license_id = "license-a",
+            device_key_fingerprint = fingerprint, platform = "windows", license_version = 1, entitlement_version = 1,
+            subscription_status = "active", policy, published_at = now - 60, issued_at = now - 30,
+            expires_at = now + 360, subscription_expires_at = now + 3600,
+        });
+        var email = mode == "wrong_request" ? "different@example.test" : "owner@example.test";
+        var proof = new
+        {
+            domain = "darmaltoon.device-proof", v = 1, challenge_id = "synthetic", nonce = "synthetic",
+            intent = "desktop_session_login", platform = "windows", tenant_id = "tenant-a", activation_id = "activation-a",
+            device_id = device.DeviceId, key_algorithm = "ecdsa-p256-sha256", key_fingerprint = fingerprint,
+            request_digest = Hash("darmaltoon.connected-session.v1\0" + Hash(lease) + "\0" + email),
+            issued_at = now, expires_at = now + 90,
+        };
+        var payload = JsonSerializer.Serialize(proof);
+        var challenge = Sign(server, new
+        {
+            v = 1, purpose = "connected_windows_session_challenge", challenge = proof,
+            issued_at = now, expires_at = now + 90,
+        });
+        var access = Sign(server, new
+        {
+            v = 1, purpose = "connected_windows_session", tenant_id = "tenant-a", subscription_id = "subscription-a",
+            activation_id = mode == "wrong_session" ? "activation-b" : "activation-a",
+            device_id = device.DeviceId, license_id = "license-a", device_key_fingerprint = fingerprint,
+            license_version = 1, entitlement_version = 1, session_version = 1, user_id = 7,
+            issued_at = now, expires_at = now + 300,
+        });
+
+        var calls = 0;
+        using var http = new HttpClient(new Handler(async request =>
+        {
+            calls++;
+            using var doc = JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
+            var data = doc.RootElement;
+            Assert.Equal(lease, data.GetProperty("entitlement_token").GetString());
+            if (calls == 1)
+            {
+                Assert.Equal("https://darmaltoon.com/api/v2/desktop/session/challenge", request.RequestUri!.AbsoluteUri);
+                Assert.False(data.TryGetProperty("password", out _));
+                return new { data = new { challenge_token = challenge, signing_payload = payload, expires_at = now + 90 } };
+            }
+            Assert.Equal("https://darmaltoon.com/api/v2/desktop/session/login", request.RequestUri!.AbsoluteUri);
+            Assert.Equal("fixture-password", data.GetProperty("password").GetString());
+            Assert.Equal(challenge, data.GetProperty("challenge_token").GetString());
+            Assert.True(device.Verify(payload, Convert.FromBase64String(data.GetProperty("signature").GetString()!)));
+            return new { data = new { access_token = access, access_expires_at = DateTimeOffset.FromUnixTimeSeconds(now + 300), user = new { id = 7 } } };
+        }));
+
+        var client = new StandaloneActivationClient(http, Convert.ToBase64String(server.PublicKey.Export(KeyBlobFormat.RawPublicKey)));
+        if (mode == "valid")
+        {
+            var session = await client.SignInConnectedAsync(lease, device, "owner@example.test", "fixture-password");
+            Assert.Equal(7L, session.UserId);
+            Assert.Equal("tenant-a", session.TenantId);
+            Assert.DoesNotContain(access, session.ToString());
+        }
+        else
+        {
+            await Assert.ThrowsAsync<CryptographicException>(() =>
+                client.SignInConnectedAsync(lease, device, "owner@example.test", "fixture-password"));
+        }
+        Assert.Equal(expectedCalls, calls);
+    }
+
+    private static string Hash(string value) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
+
     private static string Sign(Key server, object claims)
     {
         var body = JsonSerializer.SerializeToUtf8Bytes(claims);

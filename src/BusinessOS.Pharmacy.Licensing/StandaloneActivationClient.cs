@@ -7,7 +7,7 @@ using NSec.Cryptography;
 namespace BusinessOS.Pharmacy.Licensing;
 
 /// <summary>Separate v2 transport; never falls back to a legacy activation.</summary>
-public sealed class StandaloneActivationClient
+public sealed partial class StandaloneActivationClient
 {
     private const string Base = "https://darmaltoon.com/api/v2/desktop/activation";
     private const int MaxResponseBytes = 32768;
@@ -249,12 +249,15 @@ public sealed class StandaloneActivationClient
         return JsonDocument.Parse(body);
     }
 
-    private async Task<JsonDocument> PostAsync(string suffix, object request, CancellationToken cancellationToken)
+    private Task<JsonDocument> PostAsync(string suffix, object request, CancellationToken cancellationToken) =>
+        PostAtAsync(Base + suffix, request, cancellationToken);
+
+    private async Task<JsonDocument> PostAtAsync(string endpoint, object request, CancellationToken cancellationToken)
     {
-        using var message = new HttpRequestMessage(HttpMethod.Post, Base + suffix) { Content = JsonContent.Create(request) };
+        using var message = new HttpRequestMessage(HttpMethod.Post, endpoint) { Content = JsonContent.Create(request) };
         message.Headers.Accept.ParseAdd("application/json");
         using var response = await _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-        if (response.RequestMessage?.RequestUri?.AbsoluteUri != Base + suffix)
+        if (response.RequestMessage?.RequestUri?.AbsoluteUri != endpoint)
             throw new CryptographicException("Unexpected licensing endpoint.");
         if (!response.IsSuccessStatusCode)
             throw new StandaloneAuthorityException(response.StatusCode);
