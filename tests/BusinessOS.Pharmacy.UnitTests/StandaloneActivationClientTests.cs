@@ -1,0 +1,105 @@
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using BusinessOS.Pharmacy.Licensing;
+using NSec.Cryptography;
+using Xunit;
+
+namespace BusinessOS.Pharmacy.UnitTests;
+
+public sealed class StandaloneActivationClientTests
+{
+    [Fact]
+    public async Task Signed_challenge_and_entitlement_are_bound_to_the_device_and_no_legacy_request_is_sent()
+    {
+        using var server = Key.Create(SignatureAlgorithm.Ed25519);
+        using var device = new FixtureDevice();
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var fingerprint = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+            "ecdsa-p256-sha256\0" + device.PublicKeyPem.Trim() + "\n"))).ToLowerInvariant();
+        var challenge = new
+        {
+            domain = "darmaltoon.device-proof", v = 1, challenge_id = "fixture-challenge", nonce = "fixture-nonce",
+            intent = "register_device_key", tenant_id = "tenant-a", activation_id = "activation-a",
+            device_id = device.DeviceId, platform = "windows", key_algorithm = "ecdsa-p256-sha256",
+            key_fingerprint = fingerprint, issued_at = now, expires_at = now + 90,
+        };
+        var payload = JsonSerializer.Serialize(challenge);
+        var challengeToken = Sign(server, new
+        {
+            v = 1, purpose = "standalone_device_activation_challenge", license_id = "license-a",
+            license_version = 1, windows_key_version = 1, entitlement_version = 1,
+            challenge, issued_at = now, expires_at = now + 90,
+        });
+        var policy = new
+        {
+            schema_version = 1, entitlement_version = 1, edition = "desktop_only",
+            web = false, desktop = true, mobile = false, desktop_cloud_sync = false,
+            max_active_users = 2, max_branches = 1, max_windows_devices = 1, max_lan_terminals = 0,
+            max_android_devices = 0, max_ios_devices = 0, offline_verification_seconds = 3600,
+            features = Array.Empty<string>(),
+        };
+        var token = Sign(server, new
+        {
+            v = 1, purpose = "license_entitlements", license_id = "license-a", license_version = 1,
+            subscription_id = "subscription-a", tenant_id = "tenant-a", activation_id = "activation-a",
+            device_id = device.DeviceId, device_key_fingerprint = fingerprint, platform = "windows",
+            subscription_status = "active", entitlement_version = 1, published_at = now - 60,
+            issued_at = now, subscription_expires_at = now + 7200, expires_at = now + 3600, policy,
+        });
+        var calls = 0;
+        using var http = new HttpClient(new Handler(async request =>
+        {
+            calls++;
+            using var document = JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
+            var root = document.RootElement;
+            Assert.Equal("fixture-license", root.GetProperty("license_key").GetString());
+            Assert.Equal(device.DeviceId, root.GetProperty("device_id").GetString());
+            if (calls == 1)
+            {
+                Assert.Equal("https://darmaltoon.com/api/v2/desktop/activation/challenge", request.RequestUri!.AbsoluteUri);
+                return new { data = new { challenge_token = challengeToken, signing_payload = payload, expires_at = now + 90 } };
+            }
+            Assert.Equal("https://darmaltoon.com/api/v2/desktop/activation/complete", request.RequestUri!.AbsoluteUri);
+            Assert.Equal(challengeToken, root.GetProperty("challenge_token").GetString());
+            Assert.True(device.Verify(payload, Convert.FromBase64String(root.GetProperty("signature").GetString()!)));
+            return new { data = new { activation_id = "activation-a", entitlement_token = token, expires_at = now + 3600 } };
+        }));
+        var client = new StandaloneActivationClient(http, Convert.ToBase64String(server.PublicKey.Export(KeyBlobFormat.RawPublicKey)));
+        var activated = await client.ActivateAsync("fixture-license", device);
+        Assert.Equal("activation-a", activated.ActivationId);
+        Assert.Equal(2, calls);
+        using var other = new FixtureDevice();
+        Assert.Throws<CryptographicException>(() => client.VerifyEntitlement(token, other));
+    }
+
+    private static string Sign(Key server, object claims)
+    {
+        var body = JsonSerializer.SerializeToUtf8Bytes(claims);
+        return "v1." + Encode(body) + "." + Encode(SignatureAlgorithm.Ed25519.Sign(server, body));
+    }
+
+    private static string Encode(byte[] bytes) => Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+
+    private sealed class FixtureDevice : IStandaloneDeviceKey
+    {
+        private readonly ECDsa _key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        public string DeviceId => "11111111-1111-4111-8111-111111111111";
+        public string PublicKeyPem => _key.ExportSubjectPublicKeyInfoPem();
+        public string ProviderName => "fixture";
+        public byte[] Sign(string payload) => _key.SignData(Encoding.UTF8.GetBytes(payload), HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence);
+        public bool Verify(string payload, byte[] signature) => _key.VerifyData(Encoding.UTF8.GetBytes(payload), signature, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence);
+        public void Dispose() => _key.Dispose();
+    }
+
+    private sealed class Handler(Func<HttpRequestMessage, Task<object>> respond) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            new(HttpStatusCode.OK)
+            {
+                RequestMessage = request,
+                Content = new StringContent(JsonSerializer.Serialize(await respond(request)), Encoding.UTF8, "application/json"),
+            };
+    }
+}
