@@ -76,6 +76,7 @@ public sealed class BranchCloudSyncTests
 
     private sealed class Store : IBranchCloudSyncStore
     {
+        public bool CanAcceptOperationalPushes => true;
         public string? Cursor { get; private set; }
         public int Commits { get; private set; }
         public List<CloudSyncOutboxItem> Accepted { get; } = [];
@@ -90,7 +91,7 @@ public sealed class BranchCloudSyncTests
         }
 
         public Task AcceptOriginalAsync(BranchSyncScope scope, CloudSyncOutboxItem row,
-            CloudSyncPushAcknowledgement acknowledgement, CancellationToken ct)
+            string? serverId, DateTimeOffset? serverUpdatedAt, CancellationToken ct)
         {
             Accepted.Add(row);
             return Task.CompletedTask;

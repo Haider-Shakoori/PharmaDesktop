@@ -271,7 +271,9 @@ public sealed class PosService : IPosService
             throw new InvalidOperationException("Stock location was not found or is inactive.");
         }
 
-        var quantities = await context.Set<SaleLineEntity>()
+        var permittedLines = branch is null ? context.Set<SaleLineEntity>().AsQueryable()
+            : ScopeSales(context.Set<SaleEntity>(), branch).SelectMany(sale => sale.Lines);
+        var quantities = await permittedLines
             .AsNoTracking()
             .Where(line =>
                 line.Sale.StockLocationId == stockLocationId &&
@@ -307,7 +309,7 @@ public sealed class PosService : IPosService
             })
             .ToDictionaryAsync(x => x.Id, cancellationToken);
 
-        var lastPrices = await context.Set<SaleLineEntity>()
+        var lastPrices = await permittedLines
             .AsNoTracking()
             .Where(line =>
                 line.Sale.StockLocationId == stockLocationId &&
@@ -368,6 +370,7 @@ public sealed class PosService : IPosService
             await VerifyBranchDatabaseAsync(context, branch, session, request.StockLocationId, cancellationToken);
         }
 
+        var replayExists = false;
         if (branch is not null)
         {
             // An idempotency key is global. Inspect only its routing metadata
@@ -376,6 +379,7 @@ public sealed class PosService : IPosService
                 .Where(x => x.IdempotencyKey == idempotencyKey)
                 .Select(x => new { x.StockLocationId, x.StockLocation.BranchId, x.CreatedBy, x.Status })
                 .SingleOrDefaultAsync(cancellationToken);
+            replayExists = replay is not null;
             if (replay is not null && (replay.StockLocationId != request.StockLocationId ||
                 replay.BranchId != branch.BranchId || replay.CreatedBy != actorId || replay.Status != "completed"))
                 throw BranchDenied();
@@ -386,6 +390,8 @@ public sealed class PosService : IPosService
             .SingleOrDefaultAsync(
                 x => x.IdempotencyKey == idempotencyKey,
                 cancellationToken);
+
+        if (replayExists && existing is null) throw BranchDenied();
 
         if (existing is not null)
         {
@@ -950,8 +956,11 @@ public sealed class PosService : IPosService
     {
         if (branch is null) return query;
         var allowed = branch.AllowedLocationIds.ToArray();
-        return query.Where(x => x.StockLocation.BranchId == branch.BranchId && x.StockLocation.IsActive &&
-            allowed.Contains(x.StockLocationId));
+        var branchId = branch.BranchId;
+        return query.Where(x => x.StockLocation.BranchId == branchId && x.StockLocation.IsActive &&
+            allowed.Contains(x.StockLocationId) &&
+            !x.Lines.Any(line => line.Allocations.Any(allocation =>
+                allocation.ProductBatch.BranchId != branchId || allocation.ProductBatch.StockLocationId != x.StockLocationId)));
     }
 
     private static void VerifySaleAllocations(SaleEntity sale, BranchPosWriteScope? branch)

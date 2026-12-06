@@ -98,7 +98,7 @@ public sealed class BranchPosWriteTests
         await inventory.EnsureDefaultsAsync();
         var first = (await inventory.GetReferenceDataAsync()).Locations.Single().Id;
         await inventory.CreateOpeningStockAsync(new CreateOpeningStockRequest(
-            medicine, first, "SYNTHETIC", null, null, 4m, 10m, 20m, null));
+            medicine, first, "SYNTHETIC", null, new DateOnly(2099, 1, 1), 4m, 10m, 20m, null));
         var connectionString = new SqliteConnectionStringBuilder { DataSource = new ApplicationPaths(root).DatabasePath }.ToString();
         Guid dbInstance;
         string branch;

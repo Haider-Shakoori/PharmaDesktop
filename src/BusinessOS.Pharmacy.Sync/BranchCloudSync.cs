@@ -1,49 +1,7 @@
-using System.Security.Cryptography;
 using System.Text.Json;
 using BusinessOS.Pharmacy.Application.Abstractions.Sync;
 
 namespace BusinessOS.Pharmacy.Sync;
-
-/// <summary>One fresh authenticated selection, not a source of permission in itself.</summary>
-public sealed class BranchSyncScope
-{
-    private readonly HashSet<string> _locations;
-
-    public BranchSyncScope(string tenantId, string userId, string activationId, string branchId,
-        string revision, IEnumerable<string> locationIds, bool canPostSales)
-    {
-        TenantId = RequireId(tenantId);
-        UserId = RequireId(userId);
-        ActivationId = RequireId(activationId);
-        BranchId = RequireId(branchId);
-        Revision = RequireRevision(revision);
-        _locations = locationIds.Select(RequireId).ToHashSet(StringComparer.Ordinal);
-        CanPostSales = canPostSales;
-        ScopeKey = "branch-sync-v1:" + Convert.ToHexStringLower(SHA256.HashData(
-            JsonSerializer.SerializeToUtf8Bytes(new[] { TenantId, UserId, ActivationId, BranchId, Revision })));
-    }
-
-    public string TenantId { get; }
-    public string UserId { get; }
-    public string ActivationId { get; }
-    public string BranchId { get; }
-    public string Revision { get; }
-    public bool CanPostSales { get; }
-    public string ScopeKey { get; }
-
-    public bool IncludesLocation(string id) => _locations.Contains(id);
-
-    public bool Matches(BranchSyncScope current) => ScopeKey == current.ScopeKey &&
-        CanPostSales == current.CanPostSales && _locations.SetEquals(current._locations);
-
-    internal static string RequireRevision(string revision) =>
-        revision is { Length: 64 } && revision.All(c => c is (>= '0' and <= '9') or (>= 'a' and <= 'f'))
-            ? revision : throw new CloudSyncAuthorizationException("A verified branch scope revision is required.");
-
-    private static string RequireId(string id) =>
-        !string.IsNullOrWhiteSpace(id) && id.Length <= 128 && id.All(c => !char.IsControl(c))
-            ? id : throw new CloudSyncAuthorizationException("The branch scope identity is incomplete.");
-}
 
 public interface IBranchCloudSyncTransport
 {
@@ -51,21 +9,6 @@ public interface IBranchCloudSyncTransport
         string? cursor, int limit, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<CloudSyncPushAcknowledgement>> PushBranchAsync(string accessToken, string revision,
         IReadOnlyList<CloudSyncOutboxItem> events, CancellationToken cancellationToken = default);
-}
-
-/// <summary>
-/// Intentionally separate from the existing tenant-wide store. An implementation must
-/// reject a stale active scope and expected checkpoint atomically with branch-aware writes.
-/// Acknowledgements use the original tenant/actor, outbox ID and idempotency key.
-/// Unknown-owner or unsupported events must remain durable and untouched.
-/// </summary>
-public interface IBranchCloudSyncStore
-{
-    Task<string?> ReadCheckpointAsync(BranchSyncScope scope, string stream, CancellationToken cancellationToken);
-    Task ApplyPageAsync(BranchSyncScope scope, string stream, string? expectedCursor, string? nextCursor,
-        IReadOnlyList<CloudSyncRemoteRecord> records, CancellationToken cancellationToken);
-    Task AcceptOriginalAsync(BranchSyncScope scope, CloudSyncOutboxItem original,
-        CloudSyncPushAcknowledgement acknowledgement, CancellationToken cancellationToken);
 }
 
 /// <summary>Opt-in coordinator; never routes a scoped run to the legacy transport or store.</summary>
@@ -100,7 +43,7 @@ public sealed class BranchCloudSync(
         IReadOnlyList<CloudSyncOutboxItem> candidates, CancellationToken ct = default)
     {
         await RequireCurrentAsync(scope, ct);
-        if (!scope.CanPostSales) return 0;
+        if (!scope.CanPostSales || !store.CanAcceptOperationalPushes) return 0;
         var batch = candidates.Where(item => IsAuthorizedOriginalSale(scope, item))
             .GroupBy(item => item.IdempotencyKey, StringComparer.Ordinal)
             .Where(group => group.Count() == 1).Select(group => group.Single()).Take(25).ToArray();
@@ -117,7 +60,7 @@ public sealed class BranchCloudSync(
             var ack = match.Single();
             if (ack.RequiresReconciliation || ack.Status != "accepted") continue;
             await RequireCurrentAsync(scope, ct);
-            await store.AcceptOriginalAsync(scope, original, ack, ct);
+            await store.AcceptOriginalAsync(scope, original, ack.ServerId, ack.ServerUpdatedAt, ct);
             accepted++;
         }
         return accepted;
