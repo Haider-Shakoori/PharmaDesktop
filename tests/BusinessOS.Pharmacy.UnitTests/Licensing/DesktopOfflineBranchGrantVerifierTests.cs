@@ -1,0 +1,142 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using BusinessOS.Pharmacy.Domain.Authentication;
+using BusinessOS.Pharmacy.Licensing;
+using NSec.Cryptography;
+using Xunit;
+
+namespace BusinessOS.Pharmacy.UnitTests.Licensing;
+
+public sealed class DesktopOfflineBranchGrantVerifierTests
+{
+    [Theory]
+    [InlineData("valid")]
+    [InlineData("expired")]
+    [InlineData("location_outside")]
+    [InlineData("mismatched_user")]
+    [InlineData("ungranted_permission")]
+    [InlineData("mismatched_lease")]
+    public void Offline_grant_requires_exact_session_lease_mapping_permissions_and_time(string scenario)
+    {
+        using var server = Key.Create(SignatureAlgorithm.Ed25519);
+        var now = DateTimeOffset.FromUnixTimeSeconds(1796568000);
+        var epoch = now.ToUnixTimeSeconds();
+        var lease = Sign(server, new
+        {
+            v = 1, purpose = "offline_lease", tenant_id = "tenant-a", activation_id = "activation-a", device_id = "device-a",
+            platform = "windows", license_id = "license-a", license_version = 1, subscription_id = "sub-a",
+            issued_at = epoch - 120, expires_at = epoch + 720,
+        });
+        var access = Sign(server, new
+        {
+            v = 1, purpose = "desktop_access", tenant_id = "tenant-a", activation_id = "activation-a", device_id = "device-a",
+            user_id = 12, session_version = 2, permissions = new[] { "inventory.view" },
+            issued_at = epoch - 120, expires_at = epoch + 600,
+        });
+        var grant = Sign(server, new
+        {
+            v = 1, purpose = "desktop_branch_offline", schema_version = 1, tenant_id = "tenant-a",
+            user_id = scenario == "mismatched_user" ? "13" : "12", activation_id = "activation-a", device_id = "device-a",
+            platform = "windows", license_id = "license-a", license_version = 1, subscription_id = "sub-a", session_version = 2,
+            mode = "assigned", revision = new string('a', 64), branch_ids = new[] { "branch-a" }, location_ids = new[] { "location-a" },
+            locations = new[] { new { id = "location-a", branch_id = scenario == "location_outside" ? "branch-b" : "branch-a" } },
+            permissions = new[] { scenario == "ungranted_permission" ? "inventory.write" : "inventory.view" },
+            issued_at = epoch - 90, expires_at = scenario == "expired" ? epoch : epoch + 300,
+            session_sha256 = Digest(access), activation_lease_sha256 = Digest(scenario == "mismatched_lease" ? "other" : lease),
+        });
+        var verifier = new DesktopOfflineBranchGrantVerifier(Convert.ToBase64String(server.PublicKey.Export(KeyBlobFormat.RawPublicKey)));
+        if (scenario == "valid")
+        {
+            var decoded = verifier.Verify(grant, lease, access, now);
+            Assert.Equal("branch-a", decoded.LocationBranches["location-a"]);
+            Assert.Equal(12L, decoded.UserId);
+        }
+        else
+        {
+            Assert.Throws<CryptographicException>(() => verifier.Verify(grant, lease, access, now));
+        }
+    }
+
+    [Fact]
+    public void Branch_selection_auto_selects_single_and_rejects_unassigned_switch()
+    {
+        var first = new DesktopBranchChoice("branch-a", "A", "Main");
+        var second = new DesktopBranchChoice("branch-b", "B", "Second");
+        var one = new DesktopBranchSelection(new DesktopBranchCatalog("tenant", "1", "rev",
+            new[] { first }, Array.Empty<DesktopBranchLocation>()));
+        Assert.Equal(first, one.Selected);
+        Assert.Throws<InvalidOperationException>(() => one.Select("branch-b"));
+        Assert.Equal(first, one.Selected);
+        var many = new DesktopBranchSelection(new DesktopBranchCatalog("tenant", "1", "rev",
+            new[] { first, second }, Array.Empty<DesktopBranchLocation>()));
+        Assert.Null(many.Selected);
+        many.Select("branch-b");
+        Assert.Equal(second, many.Selected);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Branch_catalog_fetch_is_authenticated_and_rejects_a_response_for_another_user(bool wrongUser)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var signed = new UserSessionSnapshot("12", "tenant-a", "activation-a", "device-a", "Fixture",
+            "fixture@example.test", new HashSet<string>(), new HashSet<string>(), now.AddMinutes(-1), now.AddMinutes(10));
+        var session = new DesktopSessionState("fixture-access", signed, now, now, null);
+        using var http = new HttpClient(new CatalogHandler(request =>
+        {
+            Assert.Equal(HttpMethod.Get, request.Method);
+            Assert.Equal("https://darmaltoon.com/api/v1/desktop/access/branch-scope", request.RequestUri!.AbsoluteUri);
+            Assert.Equal("fixture-access", request.Headers.Authorization?.Parameter);
+            return new
+            {
+                data = new
+                {
+                    schema_version = 1, tenant_id = "tenant-a", user_id = wrongUser ? "13" : "12",
+                    mode = "assigned", revision = new string('a', 64), enforcement = "preview_only",
+                    branch_ids = new[] { "branch-a" }, location_ids = new[] { "location-a" },
+                    branches = new[] { new { id = "branch-a", code = "A", name = "Main" } },
+                    locations = new[] { new { id = "location-a", branch_id = "branch-a" } },
+                },
+            };
+        }));
+        var reader = new DesktopBranchCatalogClient(http, new FixedSessionStore(session), new FixedVerifier(signed));
+        if (wrongUser)
+            await Assert.ThrowsAsync<CryptographicException>(() => reader.ReadAsync());
+        else
+            Assert.Equal("branch-a", new DesktopBranchSelection(await reader.ReadAsync()).Selected?.Id);
+    }
+
+    private sealed class FixedSessionStore(DesktopSessionState session) : IUserSessionStore
+    {
+        public Task<DesktopSessionState?> LoadAsync(CancellationToken ct = default) =>
+            Task.FromResult<DesktopSessionState?>(session);
+        public Task SaveAsync(DesktopSessionState state, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task ClearAsync(CancellationToken ct = default) => throw new NotSupportedException();
+    }
+
+    private sealed class FixedVerifier(UserSessionSnapshot snapshot) : ISignedDesktopSessionVerifier
+    {
+        public UserSessionSnapshot Verify(string token) => snapshot;
+    }
+
+    private sealed class CatalogHandler(Func<HttpRequestMessage, object> handle) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                RequestMessage = request,
+                Content = new StringContent(JsonSerializer.Serialize(handle(request))),
+            });
+    }
+
+    private static string Sign(Key server, object claims)
+    {
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(claims);
+        return "v1." + Encode(bytes) + "." + Encode(SignatureAlgorithm.Ed25519.Sign(server, bytes));
+    }
+
+    private static string Digest(string value) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
+    private static string Encode(byte[] bytes) => Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+}

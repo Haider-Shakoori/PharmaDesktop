@@ -14,6 +14,13 @@
     <RootNamespace>BusinessOS.Pharmacy.Desktop</RootNamespace>
     <ApplicationIcon>Assets\Darmaltoon.ico</ApplicationIcon>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'BranchAssignmentPreview'">
+    <DefineConstants>$(DefineConstants);DARMALTOON_BRANCH_ASSIGNMENT_PREVIEW</DefineConstants>
+    <Description>Darmaltoon branch assignment preview (not for distribution)</Description>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(Configuration)' != 'BranchAssignmentPreview'">
+    <Compile Remove="Hosting\BranchAssignmentPreview.cs" />
+  </ItemGroup>
   <PropertyGroup Condition="'$(Configuration)' == 'RecoveryRehearsal'">
     <DefineConstants>$(DefineConstants);DARMALTOON_RECOVERY_REHEARSAL</DefineConstants>
     <Description>Darmaltoon disposable Windows licensing rehearsal (not for distribution)</Description>

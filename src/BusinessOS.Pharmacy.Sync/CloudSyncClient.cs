@@ -8,7 +8,7 @@ using BusinessOS.Pharmacy.Application.Abstractions.Sync;
 
 namespace BusinessOS.Pharmacy.Sync;
 
-public sealed class CloudSyncClient : ICloudSyncTransport, IDisposable
+public sealed class CloudSyncClient : ICloudSyncTransport, IBranchCloudSyncTransport, IDisposable
 {
     private static readonly JsonSerializerOptions JsonOptions =
         new(JsonSerializerDefaults.Web);
@@ -90,10 +90,16 @@ public sealed class CloudSyncClient : ICloudSyncTransport, IDisposable
             envelope.ServerTime);
     }
 
-    public async Task<IReadOnlyList<CloudSyncPushAcknowledgement>> PushAsync(
-        string accessToken,
-        IReadOnlyList<CloudSyncOutboxItem> events,
-        CancellationToken cancellationToken = default)
+    public Task<IReadOnlyList<CloudSyncPushAcknowledgement>> PushAsync(
+        string accessToken, IReadOnlyList<CloudSyncOutboxItem> events, CancellationToken cancellationToken = default) =>
+        PushCoreAsync(accessToken, events, null, cancellationToken);
+
+    public Task<IReadOnlyList<CloudSyncPushAcknowledgement>> PushBranchAsync(
+        string accessToken, string revision, IReadOnlyList<CloudSyncOutboxItem> events, CancellationToken cancellationToken = default) =>
+        PushCoreAsync(accessToken, events, BranchSyncScope.RequireRevision(revision), cancellationToken);
+
+    private async Task<IReadOnlyList<CloudSyncPushAcknowledgement>> PushCoreAsync(
+        string accessToken, IReadOnlyList<CloudSyncOutboxItem> events, string? revision, CancellationToken cancellationToken)
     {
         if (events.Count == 0)
             return [];
@@ -111,7 +117,7 @@ public sealed class CloudSyncClient : ICloudSyncTransport, IDisposable
         using var request = CreateRequest(
             HttpMethod.Post,
             _options.PushPath,
-            accessToken);
+            accessToken, revision);
         request.Content = JsonContent.Create(
             new PushRequest(payloadEvents),
             options: JsonOptions);
@@ -132,16 +138,20 @@ public sealed class CloudSyncClient : ICloudSyncTransport, IDisposable
                 x.Message,
                 x.Retryable,
                 x.ServerId,
-                x.ServerUpdatedAt))
+                x.ServerUpdatedAt) { RequiresReconciliation = x.RequiresReconciliation })
             .ToList();
     }
 
-    public async Task<CloudSyncPullPage> PullAsync(
-        string accessToken,
-        string stream,
-        string? cursor,
-        int limit,
-        CancellationToken cancellationToken = default)
+    public Task<CloudSyncPullPage> PullAsync(
+        string accessToken, string stream, string? cursor, int limit, CancellationToken cancellationToken = default) =>
+        PullCoreAsync(accessToken, stream, cursor, limit, null, cancellationToken);
+
+    public Task<CloudSyncPullPage> PullBranchAsync(
+        string accessToken, string revision, string stream, string? cursor, int limit, CancellationToken cancellationToken = default) =>
+        PullCoreAsync(accessToken, stream, cursor, limit, BranchSyncScope.RequireRevision(revision), cancellationToken);
+
+    private async Task<CloudSyncPullPage> PullCoreAsync(
+        string accessToken, string stream, string? cursor, int limit, string? revision, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(stream);
         limit = Math.Clamp(limit, 1, 250);
@@ -153,7 +163,7 @@ public sealed class CloudSyncClient : ICloudSyncTransport, IDisposable
         using var request = CreateRequest(
             HttpMethod.Get,
             path,
-            accessToken);
+            accessToken, revision);
 
         using var response = await SendAsync(request, cancellationToken);
         var envelope = await response.Content.ReadFromJsonAsync<PullEnvelope>(
@@ -170,6 +180,9 @@ public sealed class CloudSyncClient : ICloudSyncTransport, IDisposable
             throw new CloudSyncTransportException(
                 "The Darmaltoon cloud sync server returned the wrong synchronization stream.",
                 retryable: false);
+
+        if (revision is not null && (envelope.Data.Protocol != "branch_sync_v1" || envelope.Data.ScopeRevision != revision))
+            throw new CloudSyncAuthorizationException("The server did not confirm the requested branch scope.");
 
         var records = new List<CloudSyncRemoteRecord>(
             envelope.Data.Data.Count);
@@ -216,7 +229,8 @@ public sealed class CloudSyncClient : ICloudSyncTransport, IDisposable
     private HttpRequestMessage CreateRequest(
         HttpMethod method,
         string path,
-        string accessToken)
+        string accessToken,
+        string? revision = null)
     {
         if (string.IsNullOrWhiteSpace(accessToken))
             throw new CloudSyncAuthorizationException(
@@ -227,6 +241,8 @@ public sealed class CloudSyncClient : ICloudSyncTransport, IDisposable
             new MediaTypeWithQualityHeaderValue("application/json"));
         request.Headers.Authorization =
             new AuthenticationHeaderValue("Bearer", accessToken);
+        if (revision is not null)
+            request.Headers.Add("X-Darmaltoon-Branch-Scope", revision);
         return request;
     }
 
@@ -370,7 +386,9 @@ public sealed class CloudSyncClient : ICloudSyncTransport, IDisposable
         [property: JsonPropertyName("server_id")]
         string? ServerId,
         [property: JsonPropertyName("server_updated_at")]
-        DateTimeOffset? ServerUpdatedAt);
+        DateTimeOffset? ServerUpdatedAt,
+        [property: JsonPropertyName("requires_reconciliation")]
+        bool RequiresReconciliation);
 
     private sealed record PullEnvelope(
         [property: JsonPropertyName("data")]
@@ -386,5 +404,9 @@ public sealed class CloudSyncClient : ICloudSyncTransport, IDisposable
         [property: JsonPropertyName("next_cursor")]
         string? NextCursor,
         [property: JsonPropertyName("has_more")]
-        bool HasMore);
+        bool HasMore,
+        [property: JsonPropertyName("scope_revision")]
+        string? ScopeRevision,
+        [property: JsonPropertyName("protocol")]
+        string? Protocol);
 }

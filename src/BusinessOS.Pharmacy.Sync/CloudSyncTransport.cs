@@ -34,7 +34,10 @@ public sealed record CloudSyncPushAcknowledgement(
     string? Message,
     bool Retryable,
     string? ServerId,
-    DateTimeOffset? ServerUpdatedAt);
+    DateTimeOffset? ServerUpdatedAt)
+{
+    public bool RequiresReconciliation { get; init; }
+}
 
 public sealed record CloudSyncPullPage(
     string Stream,
