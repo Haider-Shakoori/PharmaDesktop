@@ -63,6 +63,7 @@ public sealed class WindowsOfflineBranchGrantStore : IOnlineBranchGrantSink
             verified.TenantId != prior.State.TenantId || verified.DeviceId != prior.State.DeviceId ||
             verified.ActivationId != prior.State.ActivationId ||
             verified.IssuedAt.ToUnixTimeSeconds() < prior.State.IssuedEpoch ||
+            (prior.State.Denied && verified.IssuedAt.ToUnixTimeSeconds() <= prior.State.HighWaterEpoch) ||
             (verified.UserId != prior.State.UserId && verified.IssuedAt.ToUnixTimeSeconds() <= prior.State.IssuedEpoch) ||
             (verified.IssuedAt.ToUnixTimeSeconds() == prior.State.IssuedEpoch &&
              !string.Equals(prior.State.SignedGrant, signedGrant, StringComparison.Ordinal))))
