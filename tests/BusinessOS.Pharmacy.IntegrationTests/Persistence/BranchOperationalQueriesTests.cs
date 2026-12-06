@@ -1,8 +1,15 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 using BusinessOS.Pharmacy.Application.Abstractions.Branches;
+using BusinessOS.Pharmacy.Application.Abstractions.Time;
+using BusinessOS.Pharmacy.Infrastructure.Storage;
+using BusinessOS.Pharmacy.Licensing;
 using BusinessOS.Pharmacy.Persistence;
 using BusinessOS.Pharmacy.Persistence.Branches;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using NSec.Cryptography;
 using Xunit;
 
 namespace BusinessOS.Pharmacy.IntegrationTests.Persistence;
@@ -56,6 +63,78 @@ public sealed class BranchOperationalQueriesTests
         Assert.Equal(2, fixture.Authority.Calls);
     }
 
+    [Fact]
+    public async Task Windows_signed_grant_controls_real_scoped_reads_during_branch_switch_and_expiration()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        await using var fixture = await Fixture.CreateAsync();
+        using var server = Key.Create(SignatureAlgorithm.Ed25519);
+        var clock = new FixedClock(DateTimeOffset.FromUnixTimeSeconds(1796568000));
+        var epoch = clock.UtcNow.ToUnixTimeSeconds();
+        var lease = Sign(server, new
+        {
+            v = 1, purpose = "offline_lease", tenant_id = "tenant-a", activation_id = "activation-a",
+            device_id = "device-a", platform = "windows", license_id = "license-a", license_version = 1,
+            subscription_id = "sub-a", issued_at = epoch - 60, expires_at = epoch + 600,
+        });
+        var access = Sign(server, new
+        {
+            v = 1, purpose = "desktop_access", tenant_id = "tenant-a", activation_id = "activation-a",
+            device_id = "device-a", user_id = 12, session_version = 1, permissions = new[] { "reports.view" },
+            issued_at = epoch - 60, expires_at = epoch + 600,
+        });
+        var token = Sign(server, new
+        {
+            v = 1, purpose = "desktop_branch_offline", schema_version = 1, tenant_id = "tenant-a", user_id = "12",
+            activation_id = "activation-a", device_id = "device-a", platform = "windows", license_id = "license-a",
+            license_version = 1, subscription_id = "sub-a", session_version = 1, mode = "assigned", revision = new string('a', 64),
+            branch_ids = new[] { "branch-a", "branch-b" }, location_ids = new[] { "loc-a", "loc-b" },
+            locations = new[] { new { id = "loc-a", branch_id = "branch-a" }, new { id = "loc-b", branch_id = "branch-b" } },
+            permissions = new[] { "reports.view" }, issued_at = epoch - 1, expires_at = epoch + 120,
+            session_sha256 = Digest(access), activation_lease_sha256 = Digest(lease),
+        });
+        var paths = new ApplicationPaths(Path.Combine(Path.GetTempPath(), "DarmaltoonBranchFixture-" + Guid.NewGuid().ToString("N")));
+        try
+        {
+            var verifier = new DesktopOfflineBranchGrantVerifier(Convert.ToBase64String(server.PublicKey.Export(KeyBlobFormat.RawPublicKey)));
+            var grants = new WindowsOfflineBranchGrantStore(paths, verifier, clock);
+            grants.SaveOnlineGrant(token, lease, access);
+            var workspace = new WindowsBranchReadWorkspace(grants);
+            workspace.Start(lease, access, fixture.Authority.Scope.DatabaseInstanceId);
+            var reader = fixture.Connect(workspace);
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => reader.ListSalesAsync());
+            workspace.SelectBranch("branch-a");
+            Assert.Equal("sale-a", Assert.Single(await reader.ListSalesAsync()).Id);
+            Assert.Null(await reader.GetSaleAsync("sale-b"));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => reader.ListStockAsync());
+            Assert.Throws<UnauthorizedAccessException>(() => workspace.SelectBranch("other-branch"));
+            workspace.SelectBranch("branch-b");
+            Assert.Equal("sale-b", Assert.Single(await reader.ListSalesAsync()).Id);
+            Assert.Null(await reader.GetSaleAsync("sale-a"));
+            clock.UtcNow = DateTimeOffset.FromUnixTimeSeconds(epoch + 120);
+            await Assert.ThrowsAsync<CryptographicException>(() => reader.ListSalesAsync());
+        }
+        finally
+        {
+            if (Directory.Exists(paths.RootDirectory))
+                Directory.Delete(paths.RootDirectory, recursive: true);
+        }
+    }
+
+    private sealed class FixedClock(DateTimeOffset now) : IClock
+    {
+        public DateTimeOffset UtcNow { get; set; } = now;
+    }
+
+    private static string Sign(Key server, object value)
+    {
+        var body = JsonSerializer.SerializeToUtf8Bytes(value);
+        return "v1." + Encode(body) + "." + Encode(SignatureAlgorithm.Ed25519.Sign(server, body));
+    }
+
+    private static string Encode(byte[] value) => Convert.ToBase64String(value).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+    private static string Digest(string value) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
+
     private sealed class Authority(BranchReadScope scope) : IBranchReadAuthority
     {
         public BranchReadScope Scope { get; set; } = scope;
@@ -74,6 +153,9 @@ public sealed class BranchOperationalQueriesTests
     {
         public Authority Authority { get; } = authority;
         public BranchOperationalQueries Queries { get; } = queries;
+
+        public BranchOperationalQueries Connect(IBranchReadAuthority scope) => new(
+            new Factory(new DbContextOptionsBuilder<PharmacyDbContext>().UseSqlite(connection).Options), scope);
 
         public static async Task<Fixture> CreateAsync()
         {
