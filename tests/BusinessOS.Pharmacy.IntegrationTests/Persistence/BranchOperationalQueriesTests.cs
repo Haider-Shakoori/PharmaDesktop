@@ -63,14 +63,17 @@ public sealed class BranchOperationalQueriesTests
         Assert.Equal(2, fixture.Authority.Calls);
     }
 
-    [Fact]
-    public async Task Windows_signed_grant_controls_real_scoped_reads_during_branch_switch_and_expiration()
+    [WindowsTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Windows_signed_grant_controls_real_scoped_reads_during_branch_switch_and_expiration(bool canReadExpenses)
     {
         if (!OperatingSystem.IsWindows()) return;
         await using var fixture = await Fixture.CreateAsync();
         using var server = Key.Create(SignatureAlgorithm.Ed25519);
         var clock = new FixedClock(DateTimeOffset.FromUnixTimeSeconds(1796568000));
         var epoch = clock.UtcNow.ToUnixTimeSeconds();
+        var permissions = new[] { "reports.view", canReadExpenses ? "accounting.manage" : "expenses.manage" };
         var lease = Sign(server, new
         {
             v = 1, purpose = "offline_lease", tenant_id = "tenant-a", activation_id = "activation-a",
@@ -80,7 +83,7 @@ public sealed class BranchOperationalQueriesTests
         var access = Sign(server, new
         {
             v = 1, purpose = "desktop_access", tenant_id = "tenant-a", activation_id = "activation-a",
-            device_id = "device-a", user_id = 12, session_version = 1, permissions = new[] { "reports.view" },
+            device_id = "device-a", user_id = 12, session_version = 1, permissions,
             issued_at = epoch - 60, expires_at = epoch + 600,
         });
         var token = Sign(server, new
@@ -90,7 +93,7 @@ public sealed class BranchOperationalQueriesTests
             license_version = 1, subscription_id = "sub-a", session_version = 1, mode = "assigned", revision = new string('a', 64),
             branch_ids = new[] { "branch-a", "branch-b" }, location_ids = new[] { "loc-a", "loc-b" },
             locations = new[] { new { id = "loc-a", branch_id = "branch-a" }, new { id = "loc-b", branch_id = "branch-b" } },
-            permissions = new[] { "reports.view" }, issued_at = epoch - 1, expires_at = epoch + 120,
+            permissions, issued_at = epoch - 1, expires_at = epoch + 120,
             session_sha256 = Digest(access), activation_lease_sha256 = Digest(lease),
         });
         var paths = new ApplicationPaths(Path.Combine(Path.GetTempPath(), "DarmaltoonBranchFixture-" + Guid.NewGuid().ToString("N")));
@@ -106,11 +109,17 @@ public sealed class BranchOperationalQueriesTests
             workspace.SelectBranch("branch-a");
             Assert.Equal("sale-a", Assert.Single(await reader.ListSalesAsync()).Id);
             Assert.Null(await reader.GetSaleAsync("sale-b"));
+            if (canReadExpenses)
+                Assert.Equal("expense-a", Assert.Single(await reader.ListExpensesAsync()).Id);
+            else
+                await Assert.ThrowsAsync<UnauthorizedAccessException>(() => reader.ListExpensesAsync());
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() => reader.ListStockAsync());
             Assert.Throws<UnauthorizedAccessException>(() => workspace.SelectBranch("other-branch"));
             workspace.SelectBranch("branch-b");
             Assert.Equal("sale-b", Assert.Single(await reader.ListSalesAsync()).Id);
             Assert.Null(await reader.GetSaleAsync("sale-a"));
+            if (canReadExpenses)
+                Assert.Equal("expense-b", Assert.Single(await reader.ListExpensesAsync()).Id);
             clock.UtcNow = DateTimeOffset.FromUnixTimeSeconds(epoch + 120);
             await Assert.ThrowsAsync<CryptographicException>(() => reader.ListSalesAsync());
         }
@@ -118,6 +127,14 @@ public sealed class BranchOperationalQueriesTests
         {
             if (Directory.Exists(paths.RootDirectory))
                 Directory.Delete(paths.RootDirectory, recursive: true);
+        }
+    }
+
+    private sealed class WindowsTheoryAttribute : TheoryAttribute
+    {
+        public WindowsTheoryAttribute()
+        {
+            if (!OperatingSystem.IsWindows()) Skip = "Exercises the protected Windows workspace.";
         }
     }
 

@@ -86,7 +86,7 @@ public sealed class WindowsBranchReadWorkspace(WindowsOfflineBranchGrantStore gr
         BranchReadResource.Inventory => "inventory.status",
         BranchReadResource.Sales => "reports.view",
         BranchReadResource.GoodsReceipts => "purchases.manage",
-        BranchReadResource.Expenses => "expenses.manage",
+        BranchReadResource.Expenses => "accounting.manage",
         BranchReadResource.PostedLedger => "accounting.manage",
         _ => throw Denied(),
     };
