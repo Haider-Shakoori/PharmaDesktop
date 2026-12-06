@@ -1,0 +1,5 @@
+# Default-off connected opening-stock write fence
+
+An explicitly constructed branch-enabled InventoryService applies the same authenticated assignment, database, user and permission to opening-stock admission and the actual SQLite commit. Revocation or branch switch discards the uncommitted batch and movement. A supplied authority must serialize verified scope changes with the synchronous commit callback. It is not registered by any application host and is not a production switch. Normal and standalone constructors and behavior remain unchanged.
+
+Adjustment, batch status changes, defaults provisioning and legacy reads are explicitly denied on a branch-enabled instance. They are not silently routed to the legacy service. In particular, the existing adjustment outbox is not safe to reuse until the branch-aware sync caller and checkpoint protocol are wired. Opening stock is local-only on the existing path; this does not add its synchronization. Use the separately scoped read surface for connected branch reads. No POS, accounting, or production settings are touched.

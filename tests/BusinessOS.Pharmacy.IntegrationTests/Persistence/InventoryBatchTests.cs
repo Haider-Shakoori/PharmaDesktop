@@ -1,3 +1,6 @@
+using BusinessOS.Pharmacy.Application.Abstractions.Branches;
+using BusinessOS.Pharmacy.Application.Abstractions.Time;
+using Microsoft.EntityFrameworkCore;
 using BusinessOS.Pharmacy.Application.Abstractions.Authentication;
 using BusinessOS.Pharmacy.Application.Abstractions.Inventory;
 using BusinessOS.Pharmacy.Application.Abstractions.Medicines;
@@ -14,6 +17,70 @@ namespace BusinessOS.Pharmacy.IntegrationTests.Persistence;
 
 public sealed class InventoryBatchTests
 {
+    [Fact]
+    public async Task Connected_Branch_opening_stock_checks_location_and_rolls_back_scope_change_at_commit()
+    {
+        var root = CreateTemporaryRoot();
+        try
+        {
+            await using var provider = BuildProvider(root);
+            var identity = await provider.GetRequiredService<ILocalDatabaseInitializer>()
+                .InitializeAsync("tenant-inventory");
+            var legacy = provider.GetRequiredService<IInventoryService>();
+            await legacy.EnsureDefaultsAsync();
+            var locations = await legacy.GetReferenceDataAsync();
+            var location = Assert.Single(locations.Locations);
+            var branch = Assert.Single(locations.Branches);
+            var medicine = await CreateMedicineAsync(provider.GetRequiredService<IMedicineCatalogService>(), "BR-OPEN", "Branch stock");
+            var scope = new BranchInventoryWriteScope("user-inventory", new BranchReadScope(
+                identity.TenantId, branch.Id, identity.DatabaseInstanceId, Guid.NewGuid(),
+                new HashSet<string>(StringComparer.Ordinal) { location.Id }));
+            var gate = new BranchGate(scope);
+            var inventory = new InventoryService(provider.GetRequiredService<IDbContextFactory<PharmacyDbContext>>(),
+                provider.GetRequiredService<IPermissionAuthorizer>(), provider.GetRequiredService<IUserSessionService>(),
+                provider.GetRequiredService<ILocalSequenceService>(), provider.GetRequiredService<IClock>(),
+                provider.GetRequiredService<StockLedger>(), branchWrites: gate);
+            var expiry = new DateOnly(2027, 1, 1);
+
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => inventory.EnsureDefaultsAsync());
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => inventory.GetReferenceDataAsync());
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+                OpenAsync(inventory, medicine, "foreign-location", "SCOPED-LOT", expiry, 5m));
+
+            gate.SwitchAtCommit = true;
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+                OpenAsync(inventory, medicine, location.Id, "SCOPED-LOT", expiry, 5m));
+            gate.SwitchAtCommit = false;
+
+            var batch = await OpenAsync(inventory, medicine, location.Id, "SCOPED-LOT", expiry, 2m);
+            var detail = await legacy.GetBatchAsync(batch);
+            Assert.Equal(2m, detail!.Batch.AvailableQuantity);
+            Assert.Single(detail.Movements);
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => inventory.GetBatchAsync(batch));
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            DeleteTemporaryRoot(root);
+        }
+    }
+
+    private sealed class BranchGate(BranchInventoryWriteScope scope) : IBranchInventoryWriteAuthority
+    {
+        private BranchInventoryWriteScope _scope = scope;
+        public bool SwitchAtCommit { get; set; }
+
+        public BranchInventoryWriteScope DemandOpeningStock() => _scope;
+
+        public void CommitOpeningStock(BranchInventoryWriteScope expected, Action commit, CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (SwitchAtCommit)
+                _scope = _scope with { Branch = _scope.Branch with { AccessStamp = Guid.NewGuid() } };
+            commit();
+        }
+    }
+
     [Fact]
     public async Task Inventory_defaults_and_opening_stock_create_audited_batch()
     {
