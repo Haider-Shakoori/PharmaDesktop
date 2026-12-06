@@ -13,7 +13,7 @@ namespace BusinessOS.Pharmacy.Licensing;
 /// legacy local reads or writes and stores neither bearer token nor password.
 /// </summary>
 [SupportedOSPlatform("windows")]
-public sealed class WindowsOfflineBranchGrantStore
+public sealed class WindowsOfflineBranchGrantStore : IOnlineBranchGrantSink
 {
     private readonly DetachedProtectedAggregateStore _store;
     private readonly DesktopOfflineBranchGrantVerifier _verifier;
@@ -27,10 +27,37 @@ public sealed class WindowsOfflineBranchGrantStore
         _clock = clock;
     }
 
-    public void SaveOnlineGrant(string signedGrant, string activationLease, string accessToken)
+    public void SaveOnlineGrant(string signedGrant, string activationLease, string accessToken) =>
+        Save(signedGrant, activationLease, accessToken, null);
+
+    public void SaveOnlineCatalogGrant(string signedGrant, string activationLease, string accessToken, DesktopBranchCatalog catalog) =>
+        Save(signedGrant, activationLease, accessToken, catalog);
+
+    public void DenyOnlineGrant(string tenantId, string activationId, string deviceId)
+    {
+        var prior = ReadStored();
+        if (prior is null || prior.State.Denied)
+            return;
+        if (prior.State.TenantId != tenantId || prior.State.ActivationId != activationId || prior.State.DeviceId != deviceId)
+            throw new CryptographicException("The grant denial does not match this protected installation.");
+        Persist(prior.State with
+        {
+            Denied = true,
+            HighWaterEpoch = Math.Max(prior.State.HighWaterEpoch, _clock.UtcNow.ToUnixTimeSeconds()),
+        }, prior.Digest);
+    }
+
+    private void Save(string signedGrant, string activationLease, string accessToken, DesktopBranchCatalog? catalog)
     {
         var observed = _clock.UtcNow;
         var verified = _verifier.Verify(signedGrant, activationLease, accessToken, observed);
+        if (catalog is not null && (catalog.TenantId != verified.TenantId ||
+            catalog.UserId != verified.UserId.ToString(System.Globalization.CultureInfo.InvariantCulture) ||
+            catalog.Revision != verified.Revision ||
+            !catalog.Branches.Select(x => x.Id).ToHashSet(StringComparer.Ordinal).SetEquals(verified.BranchIds) ||
+            catalog.Locations.Count != verified.LocationBranches.Count ||
+            catalog.Locations.Any(x => !verified.LocationBranches.TryGetValue(x.Id, out var branch) || branch != x.BranchId)))
+            throw new CryptographicException("The signed grant does not match the current branch catalog.");
         var prior = ReadStored();
         if (prior is not null && (observed.ToUnixTimeSeconds() < prior.State.HighWaterEpoch ||
             verified.TenantId != prior.State.TenantId || verified.DeviceId != prior.State.DeviceId ||
@@ -61,6 +88,9 @@ public sealed class WindowsOfflineBranchGrantStore
         // the clock back does not revive a previously expired grant.
         if (epoch > saved.State.HighWaterEpoch)
             Persist(saved.State with { HighWaterEpoch = epoch }, saved.Digest);
+
+        if (saved.State.Denied)
+            throw new CryptographicException("Online authority no longer permits this offline branch grant.");
 
         var result = _verifier.Verify(saved.State.SignedGrant, activationLease, accessToken, observed);
         if (result.TenantId != saved.State.TenantId || result.UserId != saved.State.UserId ||
@@ -100,7 +130,7 @@ public sealed class WindowsOfflineBranchGrantStore
 
     private sealed record Stored(string Digest, Persisted State);
     private sealed record Persisted(int Version, string SignedGrant, string TenantId, long UserId, string ActivationId,
-        string DeviceId, long IssuedEpoch, long HighWaterEpoch);
+        string DeviceId, long IssuedEpoch, long HighWaterEpoch, bool Denied = false);
 
     private sealed class GrantDpapi : IProtectedAggregateCodec
     {

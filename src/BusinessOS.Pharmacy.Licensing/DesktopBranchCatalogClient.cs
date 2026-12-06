@@ -19,6 +19,40 @@ public sealed class DesktopBranchCatalogClient(
     public Task<DesktopBranchCatalog> ReadAsync(CancellationToken cancellationToken = default) =>
         ReadAsync(Endpoint, null, null, (data, user) => Parse(data, user.TenantId, user.UserId), cancellationToken);
 
+    /// <summary>Explicit online acquisition. Ordinary catalog reads never send the activation lease.</summary>
+    public async Task<DesktopBranchCatalog> RefreshOfflineGrantAsync(
+        IActivationStore activations, IOnlineBranchGrantSink sink, CancellationToken cancellationToken = default)
+    {
+        var activation = await activations.LoadAsync(cancellationToken)
+            ?? throw new InvalidOperationException("A current Windows activation is required.");
+        return await ReadAsync(Endpoint, null, null, (data, user) => Parse(data, user.TenantId, user.UserId),
+            cancellationToken, grantActivation: activation, afterVerified: async (data, user, catalog, ct) =>
+            {
+                var current = await activations.LoadAsync(ct);
+                if (current is null || !string.Equals(activation.LeaseToken, current.LeaseToken, StringComparison.Ordinal) ||
+                    current.DeviceId != activation.DeviceId || current.Entitlement.TenantId != catalog.TenantId ||
+                    current.Entitlement.ActivationId != user.User.ActivationId)
+                    throw new CryptographicException("The activation changed during branch grant acquisition.");
+
+                var currentSession = await sessions.LoadAsync(ct);
+                if (currentSession is null || !string.Equals(user.AccessToken, currentSession.AccessToken, StringComparison.Ordinal))
+                    throw new CryptographicException("The pharmacy sign-in changed during branch grant acquisition.");
+
+                if (!data.TryGetProperty("offline_authorized", out var allowed) ||
+                    allowed.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                    throw new CryptographicException("The authority did not return an offline grant decision.");
+                if (!allowed.GetBoolean())
+                {
+                    sink.DenyOnlineGrant(catalog.TenantId, user.User.ActivationId, user.User.DeviceId);
+                    return;
+                }
+                var grant = data.GetProperty("offline_grant").GetString();
+                if (string.IsNullOrWhiteSpace(grant) || grant.Length > MaxBytes)
+                    throw new CryptographicException("The authorized offline branch grant is missing or invalid.");
+                sink.SaveOnlineCatalogGrant(grant, activation.LeaseToken, user.AccessToken, catalog);
+            });
+    }
+
     public Task<DesktopBranchFinancialRead> ReadFinancialAsync(DesktopBranchSelection selection, DateOnly from, DateOnly to,
         CancellationToken cancellationToken = default)
     {
@@ -144,7 +178,8 @@ public sealed class DesktopBranchCatalogClient(
     }
 
     private async Task<T> ReadAsync<T>(Uri endpoint, string? revision, DesktopBranchCatalog? expected,
-        Func<JsonElement, BusinessOS.Pharmacy.Domain.Authentication.UserSessionSnapshot, T> parse, CancellationToken cancellationToken, object? payload = null)
+        Func<JsonElement, BusinessOS.Pharmacy.Domain.Authentication.UserSessionSnapshot, T> parse, CancellationToken cancellationToken, object? payload = null,
+        ActivationState? grantActivation = null, Func<JsonElement, DesktopSessionState, T, CancellationToken, Task>? afterVerified = null)
     {
         var cached = await sessions.LoadAsync(cancellationToken)
             ?? throw new InvalidOperationException("An online pharmacy sign-in is required.");
@@ -167,6 +202,15 @@ public sealed class DesktopBranchCatalogClient(
             if (revision.Length != 64 || revision.Any(ch => ch is not (>= 'a' and <= 'f' or >= '0' and <= '9')))
                 throw new CryptographicException("The branch revision is invalid.");
             request.Headers.Add("X-Darmaltoon-Branch-Scope", revision);
+        }
+        if (grantActivation is not null)
+        {
+            if (endpoint != Endpoint || payload is not null || grantActivation.DeviceId != user.DeviceId ||
+                grantActivation.Entitlement.TenantId != user.TenantId || grantActivation.Entitlement.ActivationId != user.ActivationId ||
+                !grantActivation.Entitlement.IsOfflineLeaseValidAt(now) || string.IsNullOrWhiteSpace(grantActivation.LeaseToken) ||
+                grantActivation.LeaseToken.Length > 8192)
+                throw new CryptographicException("The activation does not belong to the signed-in Windows session.");
+            request.Headers.Add("X-Darmaltoon-Activation-Lease", grantActivation.LeaseToken);
         }
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", cached.AccessToken);
         request.Headers.Accept.ParseAdd("application/json");
@@ -197,7 +241,11 @@ public sealed class DesktopBranchCatalogClient(
             user.ExpiresAt <= DateTimeOffset.UtcNow)
             throw new CryptographicException("The pharmacy sign-in changed during branch discovery.");
 
-        return parse(document.RootElement.GetProperty("data"), user);
+        var data = document.RootElement.GetProperty("data");
+        var parsed = parse(data, user);
+        if (afterVerified is not null)
+            await afterVerified(data, current, parsed, cancellationToken);
+        return parsed;
     }
 
     private static DesktopBranchCatalog Parse(JsonElement data, string tenant, string user)
@@ -241,6 +289,12 @@ public sealed class DesktopBranchCatalogClient(
                 throw new CryptographicException("Duplicate branch catalog identifier.");
         return set;
     }
+}
+
+public interface IOnlineBranchGrantSink
+{
+    void SaveOnlineCatalogGrant(string signedGrant, string activationLease, string accessToken, DesktopBranchCatalog catalog);
+    void DenyOnlineGrant(string tenantId, string activationId, string deviceId);
 }
 
 public sealed record DesktopBranchFinancialRead(string BranchId, DateOnly From, DateOnly To, IReadOnlyDictionary<string, string> Totals);

@@ -4,6 +4,7 @@ using System.Text.Json;
 using BusinessOS.Pharmacy.Application.Abstractions.Branches;
 using BusinessOS.Pharmacy.Application.Abstractions.Time;
 using BusinessOS.Pharmacy.Domain.Authentication;
+using BusinessOS.Pharmacy.Domain.Licensing;
 using BusinessOS.Pharmacy.Licensing;
 using NSec.Cryptography;
 using Xunit;
@@ -192,6 +193,14 @@ public sealed class DesktopOfflineBranchGrantVerifierTests
         workspace.Close();
         Assert.Throws<UnauthorizedAccessException>(() => workspace.DemandCurrent(BranchReadResource.Inventory));
         Assert.Equal("original activation fixture", File.ReadAllText(paths.ActivationStatePath));
+
+        using var denialPaths = new ProtectedWindowsStateStoreTests.TestPaths();
+        clock.UtcNow = DateTimeOffset.FromUnixTimeSeconds(epoch);
+        var denial = new WindowsOfflineBranchGrantStore(denialPaths, verifier, clock);
+        denial.SaveOnlineGrant(grant, lease, access);
+        denial.DenyOnlineGrant("tenant-a", "activation-a", "device-a");
+        Assert.Throws<CryptographicException>(() => denial.ReadCurrent(lease, access));
+        Assert.Throws<CryptographicException>(() => denial.SaveOnlineGrant(grant, lease, access));
     }
 
     private sealed class TestClock(DateTimeOffset now) : IClock
@@ -277,6 +286,82 @@ public sealed class DesktopOfflineBranchGrantVerifierTests
                 RequestMessage = request,
                 Content = new StringContent(JsonSerializer.Serialize(await handle(request))),
             };
+    }
+
+    [Theory]
+    [InlineData("grant")]
+    [InlineData("denied")]
+    [InlineData("activation_changed")]
+    public async Task Offline_grant_acquisition_uses_exact_current_device_and_does_not_store_a_stale_reply(string scenario)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var user = new UserSessionSnapshot("12", "tenant-a", "activation-a", "device-a", "Fixture",
+            "fixture@example.test", new HashSet<string>(), new HashSet<string>(), now.AddMinutes(-1), now.AddMinutes(5));
+        var lease = new EntitlementSnapshot("tenant-a", "subscription-a", "license-a", 1, "activation-a", "device-a",
+            "standard", SubscriptionState.Active, now.AddMinutes(-1), now.AddMinutes(5), new HashSet<string>());
+        var activations = new MutableActivationStore(new ActivationState("fixture-lease", "device-a", now, now, lease));
+        var sink = new RecordingGrantSink();
+        using var http = new HttpClient(new CatalogHandler(request =>
+        {
+            Assert.Equal("fixture-access", request.Headers.Authorization?.Parameter);
+            Assert.Equal("fixture-lease", Assert.Single(request.Headers.GetValues("X-Darmaltoon-Activation-Lease")));
+            if (scenario == "activation_changed")
+                activations.State = activations.State with { LeaseToken = "replacement-lease" };
+            return new
+            {
+                data = new
+                {
+                    schema_version = 1, tenant_id = "tenant-a", user_id = "12",
+                    mode = "assigned", revision = new string('a', 64), enforcement = "preview_only",
+                    branch_ids = new[] { "branch-a" }, location_ids = new[] { "location-a" },
+                    branches = new[] { new { id = "branch-a", code = "A", name = "Main" } },
+                    locations = new[] { new { id = "location-a", branch_id = "branch-a" } },
+                    offline_authorized = scenario != "denied", offline_grant = scenario == "denied" ? null : "fixture-grant",
+                },
+            };
+        }));
+        var client = new DesktopBranchCatalogClient(http,
+            new FixedSessionStore(new DesktopSessionState("fixture-access", user, now, now, null)), new FixedVerifier(user));
+        if (scenario == "activation_changed")
+        {
+            await Assert.ThrowsAsync<CryptographicException>(() => client.RefreshOfflineGrantAsync(activations, sink));
+            Assert.Null(sink.StoredGrant);
+            Assert.False(sink.Denied);
+            return;
+        }
+
+        var catalog = await client.RefreshOfflineGrantAsync(activations, sink);
+        Assert.Equal("branch-a", Assert.Single(catalog.Branches).Id);
+        Assert.Equal(scenario == "grant" ? "fixture-grant" : null, sink.StoredGrant);
+        Assert.Equal(scenario == "denied", sink.Denied);
+    }
+
+    private sealed class MutableActivationStore(ActivationState state) : IActivationStore
+    {
+        public ActivationState State { get; set; } = state;
+        public Task<ActivationState?> LoadAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<ActivationState?>(State);
+        public Task SaveAsync(ActivationState value, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task ClearAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    }
+
+    private sealed class RecordingGrantSink : IOnlineBranchGrantSink
+    {
+        public string? StoredGrant { get; private set; }
+        public bool Denied { get; private set; }
+        public void SaveOnlineCatalogGrant(string signedGrant, string activationLease, string accessToken, DesktopBranchCatalog catalog)
+        {
+            Assert.Equal("fixture-lease", activationLease);
+            Assert.Equal("fixture-access", accessToken);
+            Assert.Equal("12", catalog.UserId);
+            StoredGrant = signedGrant;
+        }
+
+        public void DenyOnlineGrant(string tenantId, string activationId, string deviceId)
+        {
+            Assert.Equal(("tenant-a", "activation-a", "device-a"), (tenantId, activationId, deviceId));
+            Denied = true;
+        }
     }
 
     private static string Sign(Key server, object claims)
