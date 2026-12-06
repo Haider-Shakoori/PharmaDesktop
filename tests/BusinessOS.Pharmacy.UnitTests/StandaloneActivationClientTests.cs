@@ -2,7 +2,6 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using BusinessOS.Pharmacy.Infrastructure.Storage;
 using BusinessOS.Pharmacy.Licensing;
 using NSec.Cryptography;
 using Xunit;
@@ -271,7 +270,7 @@ public sealed class StandaloneActivationClientTests
         using var otherKey = new FixtureDevice();
         using var http = StandaloneActivationClient.CreateLicensingHttpClient();
         var client = new StandaloneActivationClient(http, Convert.ToBase64String(server.PublicKey.Export(KeyBlobFormat.RawPublicKey)));
-        var paths = new ApplicationPaths(Path.Combine(Path.GetTempPath(), "darmaltoon-connected-test-" + Guid.NewGuid().ToString("N")));
+        using var paths = new Licensing.ProtectedWindowsStateStoreTests.TestPaths();
         var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         var fingerprint = Hash("ecdsa-p256-sha256\0" + device.PublicKeyPem.Trim() + "\n");
 

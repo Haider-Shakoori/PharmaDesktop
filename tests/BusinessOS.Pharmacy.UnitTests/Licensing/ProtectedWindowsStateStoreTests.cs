@@ -88,7 +88,7 @@ public sealed class ProtectedWindowsStateStoreTests
         Assert.True(loaded.User.Permissions.Contains("users.manage"));
     }
 
-    private sealed class TestPaths : IApplicationPaths, IDisposable
+    internal sealed class TestPaths : IApplicationPaths, IDisposable
     {
         public TestPaths()
         {
