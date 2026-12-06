@@ -49,7 +49,8 @@ public partial class App : System.Windows.Application
         {
             var hasLegacyPharmacyState =
                 File.Exists(paths.ActivationStatePath) ||
-                File.Exists(paths.DatabasePath);
+                File.Exists(paths.DatabasePath) ||
+                StandaloneSetupStartup.HasV2State(paths);
 
             if (hasLegacyPharmacyState)
             {
