@@ -7,6 +7,14 @@ public static class Program
         if (args.Length == 2 &&
             string.Equals(args[0], "--apply", StringComparison.OrdinalIgnoreCase))
         {
+            // A plan written by the desktop process is not trusted input to an
+            // elevated Windows updater. Refuse it before opening any path.
+            if (OperatingSystem.IsWindows())
+            {
+                Console.Error.WriteLine("Install Windows updates using the approved, signed Darmaltoon installer.");
+                return 65;
+            }
+
             try
             {
                 var result = await UpdateApplier.ApplyAsync(args[1]);

@@ -179,24 +179,15 @@ public sealed class UpdateService
 
     public Process LaunchApplyAgent(string planPath)
     {
+        if (OperatingSystem.IsWindows())
+            throw new InvalidOperationException("Install Windows updates using the approved, signed Darmaltoon installer.");
+
         var runner = PrepareRunner();
-        ProcessStartInfo start;
-        if (OperatingSystem.IsWindows() &&
-            runner.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+        var start = new ProcessStartInfo("dotnet")
         {
-            start = new ProcessStartInfo(runner, $"--apply \"{planPath}\"")
-            {
-                UseShellExecute = true,
-                Verb = "runas",
-            };
-        }
-        else
-        {
-            start = new ProcessStartInfo("dotnet", $"\"{runner}\" --apply \"{planPath}\"")
-            {
-                UseShellExecute = false,
-            };
-        }
+            UseShellExecute = false,
+            ArgumentList = { runner, "--apply", planPath },
+        };
 
         return Process.Start(start)
             ?? throw new InvalidOperationException("Could not start the Darmaltoon update agent.");

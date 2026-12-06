@@ -296,9 +296,9 @@ public sealed partial class UpdateViewModel : ObservableObject
         {
             _prepared = await _updater.DownloadAndStageAsync(_check.Manifest);
             StatusMessage = T(
-                $"Darmaltoon {_prepared.Manifest.Version} downloaded and verified. Ready to install.",
-                $"نسخه {_prepared.Manifest.Version} دانلود و تأیید شد. آماده نصب است.",
-                $"نسخه {_prepared.Manifest.Version} ډاونلوډ او تایید شوه. نصب ته چمتو ده.");
+                $"Darmaltoon {_prepared.Manifest.Version} package verified. Use the approved signed Windows installer to update.",
+                $"بستهٔ نسخه {_prepared.Manifest.Version} تأیید شد. برای به‌روزرسانی، از نصب‌کنندهٔ امضاشده و تأییدشدهٔ ویندوز استفاده کنید.",
+                $"د {_prepared.Manifest.Version} نسخې بسته تایید شوه. د تازه کولو لپاره د وینډوز تایید شوی او لاسلیک شوی نصبوونکی وکاروئ.");
             NotifyCommands();
         });
     }
@@ -307,6 +307,14 @@ public sealed partial class UpdateViewModel : ObservableObject
     {
         if (_prepared is null)
             return;
+        if (OperatingSystem.IsWindows())
+        {
+            StatusMessage = T(
+                "Use the approved signed Darmaltoon Windows installer. In-app installation is unavailable.",
+                "از نصب‌کنندهٔ امضاشده و تأییدشدهٔ دارملتون برای ویندوز استفاده کنید. نصب از داخل برنامه در دسترس نیست.",
+                "د درملتون تایید شوی او لاسلیک شوی وینډوز نصبوونکی وکاروئ. له اپلېکېشن څخه نصب اوس نشي کېدای.");
+            return;
+        }
 
         await BusyAsync(async () =>
         {

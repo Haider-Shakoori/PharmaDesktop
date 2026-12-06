@@ -11,6 +11,19 @@ namespace BusinessOS.Pharmacy.UnitTests.Updater;
 public sealed class UpdateSystemTests
 {
     [Fact]
+    public async Task Windows_updater_entry_point_refuses_the_legacy_apply_plan_before_opening_it()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        var missingPlan = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"), "apply-plan.json");
+        var result = await BusinessOS.Pharmacy.Updater.Program.Main(["--apply", missingPlan]);
+
+        Assert.Equal(65, result);
+        Assert.False(File.Exists(missingPlan));
+    }
+
+    [Fact]
     public void Signed_manifest_accepts_valid_signature_and_rejects_tampering()
     {
         using var rsa = RSA.Create(2048);
