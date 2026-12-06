@@ -1,6 +1,7 @@
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using BusinessOS.Pharmacy.Application.Abstractions.Storage;
+using BusinessOS.Pharmacy.Application.Abstractions.Persistence;
 using BusinessOS.Pharmacy.Application.Abstractions.Time;
 
 namespace BusinessOS.Pharmacy.Licensing;
@@ -60,11 +61,86 @@ public sealed class StandaloneActivationCoordinator(
             var saved = store.Load(key) ?? throw new InvalidOperationException("No standalone activation exists.");
             var now = clock.UtcNow.ToUnixTimeSeconds();
             // A local clock moving backwards cannot extend a cached lease.
-            if (now < saved.LastTrustedTime || now >= saved.Entitlement.ExpiresAt)
+            if (saved.Entitlement.DatabaseId is null || saved.Entitlement.SetupConfirmation is null ||
+                now < saved.LastTrustedTime || now >= saved.Entitlement.ExpiresAt)
                 return null;
             if (now > saved.LastTrustedTime)
                 saved = store.Save(saved.Entitlement, key, now, saved);
             return saved.Entitlement;
+        }
+        finally { _gate.Release(); }
+    }
+
+    public async Task<StandaloneEntitlement> ConfirmSetupAsync(Guid databaseId, string grantId, CancellationToken cancellationToken = default)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            using var key = await OpenExistingAsync(cancellationToken);
+            var previous = store.Load(key) ?? throw new InvalidOperationException("No standalone activation exists.");
+            if (previous.Entitlement.SetupGrantId != grantId ||
+                previous.Entitlement.DatabaseId is { } priorDatabase && priorDatabase != databaseId)
+                throw new CryptographicException("The local database does not match the authorized setup.");
+            var now = clock.UtcNow.ToUnixTimeSeconds();
+            if (now < previous.LastTrustedTime || now >= previous.Entitlement.ExpiresAt)
+                throw new CryptographicException("Verify the license online before confirming setup.");
+            var confirmed = await client.ConfirmSetupAsync(previous.Entitlement, key, databaseId, grantId, cancellationToken);
+            return store.Save(confirmed, key, Math.Max(now, confirmed.IssuedAt), previous).Entitlement;
+        }
+        finally { _gate.Release(); }
+    }
+
+    public async Task<StandaloneEntitlement> ProvisionAdministratorAsync(
+        IStandaloneAdminBootstrapStore administrators, string username, string password, CancellationToken cancellationToken = default)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            using var key = await OpenExistingAsync(cancellationToken);
+            var previous = store.Load(key) ?? throw new InvalidOperationException("No standalone activation exists.");
+            // Obtain a fresh short-lived setup grant without asking for the license key again.
+            var refreshed = await client.RefreshAsync(previous.Entitlement, key, cancellationToken);
+            var now = Math.Max(previous.LastTrustedTime, Math.Max(clock.UtcNow.ToUnixTimeSeconds(), refreshed.IssuedAt));
+            var current = store.Save(refreshed, key, now, previous);
+            if (current.Entitlement.SetupGrant is null || current.Entitlement.SetupGrantId is null ||
+                current.Entitlement.DatabaseId is not null)
+                throw new CryptographicException("Initial administrator enrollment is no longer available.");
+            client.VerifySetup(current.Entitlement.SetupGrant, current.Entitlement, key, current.Entitlement.SetupGrantId, false, now);
+            var bootstrap = new WindowsStandaloneV2AdminCredentials(administrators);
+            await bootstrap.ProvisionAsync(current.Entitlement, username, password, cancellationToken);
+            var committed = await bootstrap.ReadIdentityAsync(current.Entitlement, cancellationToken)
+                ?? throw new CryptographicException("The administrator database did not commit.");
+            // The database identity and credentials must be durable before
+            // asking the authority to confirm. An interrupted confirmation
+            // must resume against this exact database, not create a new one.
+            var confirmed = await client.ConfirmSetupAsync(current.Entitlement, key, committed, current.Entitlement.SetupGrantId, cancellationToken);
+            return store.Save(confirmed, key, Math.Max(now, clock.UtcNow.ToUnixTimeSeconds()), current).Entitlement;
+        }
+        finally { _gate.Release(); }
+    }
+
+    public async Task<StandaloneEntitlement> ResumeAdministratorConfirmationAsync(
+        IStandaloneAdminBootstrapStore administrators, CancellationToken cancellationToken = default)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            using var key = await OpenExistingAsync(cancellationToken);
+            var previous = store.Load(key) ?? throw new InvalidOperationException("No standalone activation exists.");
+            var refreshed = await client.RefreshAsync(previous.Entitlement, key, cancellationToken);
+            var now = Math.Max(previous.LastTrustedTime, Math.Max(clock.UtcNow.ToUnixTimeSeconds(), refreshed.IssuedAt));
+            var current = store.Save(refreshed, key, now, previous);
+            var bootstrap = new WindowsStandaloneV2AdminCredentials(administrators);
+            var committed = await bootstrap.ReadIdentityAsync(current.Entitlement, cancellationToken)
+                ?? throw new CryptographicException("The existing database has no matching local administrator enrollment.");
+            if (current.Entitlement.DatabaseId is { } confirmed)
+            {
+                if (confirmed != committed) throw new CryptographicException("The confirmed database identity changed.");
+                return current.Entitlement;
+            }
+            var result = await client.ConfirmSetupAsync(current.Entitlement, key, committed,
+                current.Entitlement.SetupGrantId!, cancellationToken);
+            return store.Save(result, key, Math.Max(now, clock.UtcNow.ToUnixTimeSeconds()), current).Entitlement;
         }
         finally { _gate.Release(); }
     }
