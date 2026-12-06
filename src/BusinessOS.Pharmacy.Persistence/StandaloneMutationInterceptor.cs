@@ -2,6 +2,7 @@ using System.Data.Common;
 using BusinessOS.Pharmacy.Application.Abstractions.Licensing;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore;
+using BusinessOS.Pharmacy.Persistence.Entities;
 
 namespace BusinessOS.Pharmacy.Persistence;
 
@@ -44,12 +45,32 @@ internal sealed class StandaloneMutationInterceptor(Func<IStandaloneWriteGuard> 
 
 internal sealed class StandaloneSaveFence(Func<IStandaloneWriteGuard> resolve) : SaveChangesInterceptor
 {
+    private static int Additions<T>(DbContext context, Func<T, bool> current)
+        where T : class
+    {
+        return context.ChangeTracker.Entries<T>().Count(e =>
+            (e.State == EntityState.Added && current(e.Entity)) ||
+            (e.State == EntityState.Modified && current(e.Entity) && !(bool)e.OriginalValues["IsActive"]!));
+    }
+
     private void Prepare(DbContext? context)
     {
         if (context is null || !context.ChangeTracker.HasChanges()) return;
-        resolve().DemandWrite();
-        // Single-statement writes also require a fenced commit.
+        var guard = resolve();
+        guard.DemandWrite();
         context.Database.AutoTransactionBehavior = AutoTransactionBehavior.Always;
+
+        // Active-state increases must occur within the immediate SQLite
+        // transaction, not a deferred count followed by an unrelated save.
+        var branches = Additions<BranchEntity>(context, x => x.IsActive);
+        var terminals = Additions<RegisteredTerminalEntity>(context, x => x.IsActive);
+        if (branches == 0 && terminals == 0) return;
+        if (context.Database.CurrentTransaction is null)
+            throw new InvalidOperationException("Licensed capacity increases require a serialized database transaction.");
+        if (branches > 0 && (long)context.Set<BranchEntity>().AsNoTracking().Count(x => x.IsActive) + branches > guard.BranchLimit)
+            throw new InvalidOperationException("The signed branch allocation is exhausted.");
+        if (terminals > 0 && (long)context.Set<RegisteredTerminalEntity>().AsNoTracking().Count(x => x.IsActive) + terminals > guard.LanTerminalLimit)
+            throw new InvalidOperationException("The signed LAN terminal allocation is exhausted.");
     }
 
     public override InterceptionResult<int> SavingChanges(DbContextEventData data, InterceptionResult<int> result)

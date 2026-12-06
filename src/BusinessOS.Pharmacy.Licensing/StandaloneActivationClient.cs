@@ -105,6 +105,7 @@ public sealed class StandaloneActivationClient
             (current is not null && (verified.ActivationId != current.ActivationId || verified.TenantId != current.TenantId ||
              verified.SubscriptionId != current.SubscriptionId || verified.LicenseId != current.LicenseId ||
              verified.LicenseVersion != current.LicenseVersion || verified.Revision != current.Revision ||
+             verified.AllocationId != current.AllocationId ||
              verified.IssuedAt < current.IssuedAt)))
             throw new CryptographicException("The returned entitlement does not match this installation.");
         return AttachSetup(data, verified, key);
@@ -139,13 +140,24 @@ public sealed class StandaloneActivationClient
             published <= 0 || issued < published || expires <= issued || expires > end ||
             allowance is < 1 or > 604800 || expires - issued > Math.Min(cap, allowance))
             throw new CryptographicException("The standalone entitlement policy is invalid.");
+        var allocation = root.GetProperty("offline_allocation");
+        var allocationId = Text(allocation, "id");
+        if (allocationId.Length != 26 || allocationId.Any(c => !"0123456789ABCDEFGHJKMNPQRSTVWXYZ".Contains(c)))
+            throw new CryptographicException("The offline allocation identifier is invalid.");
+        foreach (var field in new[] { "max_active_users", "max_branches", "max_lan_terminals" })
+        {
+            var amount = allocation.GetProperty(field).GetInt32();
+            if (amount < (field == "max_active_users" ? 1 : 0) || amount > policy.GetProperty(field).GetInt32())
+                throw new CryptographicException("The offline allocation exceeds the signed contract.");
+        }
         return new StandaloneEntitlement(token, Text(root, "tenant_id"), Text(root, "subscription_id"),
             Text(root, "license_id"), version, Text(root, "activation_id"), deviceId, revision, issued, expires, end)
         {
             Status = status,
-            MaxActiveUsers = policy.GetProperty("max_active_users").GetInt32(),
-            MaxBranches = policy.GetProperty("max_branches").GetInt32(),
-            MaxLanTerminals = policy.GetProperty("max_lan_terminals").GetInt32(),
+            AllocationId = allocationId,
+            MaxActiveUsers = allocation.GetProperty("max_active_users").GetInt32(),
+            MaxBranches = allocation.GetProperty("max_branches").GetInt32(),
+            MaxLanTerminals = allocation.GetProperty("max_lan_terminals").GetInt32(),
             Features = policy.GetProperty("features").EnumerateArray()
                 .Select(x => x.GetString() ?? throw new CryptographicException("Invalid signed feature."))
                 .ToHashSet(StringComparer.Ordinal),
@@ -277,6 +289,7 @@ public sealed record StandaloneEntitlement(string Token, string TenantId, string
     string LicenseId, int LicenseVersion, string ActivationId, string DeviceId, int Revision,
     long IssuedAt, long ExpiresAt, long SubscriptionExpiresAt)
 {
+    public string AllocationId { get; init; } = "";
     public string Status { get; init; } = "active";
     public int MaxActiveUsers { get; init; }
     public int MaxBranches { get; init; }

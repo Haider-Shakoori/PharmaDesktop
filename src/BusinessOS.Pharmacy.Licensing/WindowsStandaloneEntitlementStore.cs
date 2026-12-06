@@ -67,7 +67,8 @@ public sealed class WindowsStandaloneEntitlementStore
              entitlement.SubscriptionId != previous.Entitlement.SubscriptionId ||
              entitlement.LicenseId != previous.Entitlement.LicenseId ||
              entitlement.LicenseVersion != previous.Entitlement.LicenseVersion ||
-             entitlement.Revision != previous.Entitlement.Revision)))
+             entitlement.Revision != previous.Entitlement.Revision ||
+             entitlement.AllocationId != previous.Entitlement.AllocationId)))
             throw new CryptographicException("Invalid standalone entitlement transition.");
         return Persist(entitlement, trustedTime, previous, previous?.Denied == true && !onlineVerified);
     }

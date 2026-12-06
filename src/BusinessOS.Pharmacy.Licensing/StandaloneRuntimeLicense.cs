@@ -30,6 +30,8 @@ public sealed class StandaloneRuntimeLicense(
 
     public StandaloneEntitlement? Identity { get { lock (_gate) return _identity; } }
     public bool CanWrite { get { lock (_gate) return IsCurrentLocked(); } }
+    public int BranchLimit { get { lock (_gate) { DemandWrite(); return _identity!.MaxBranches; } } }
+    public int LanTerminalLimit { get { lock (_gate) { DemandWrite(); return _identity!.MaxLanTerminals; } } }
 
     public async Task<EntitlementSnapshot?> StartAsync(CancellationToken ct = default)
     {

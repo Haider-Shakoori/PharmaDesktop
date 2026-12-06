@@ -36,7 +36,7 @@ public sealed class StandaloneActivationClientTests
         {
             schema_version = 1, entitlement_version = 1, edition = "desktop_only",
             web = false, desktop = true, mobile = false, desktop_cloud_sync = false,
-            max_active_users = 2, max_branches = 1, max_windows_devices = 1, max_lan_terminals = 0,
+            max_active_users = 5, max_branches = 2, max_windows_devices = 2, max_lan_terminals = 2,
             max_android_devices = 0, max_ios_devices = 0, offline_verification_seconds = 3600,
             features = Array.Empty<string>(),
         };
@@ -47,6 +47,7 @@ public sealed class StandaloneActivationClientTests
             device_id = device.DeviceId, device_key_fingerprint = fingerprint, platform = "windows",
             subscription_status = "active", entitlement_version = 1, published_at = now - 60,
             issued_at = now, subscription_expires_at = now + 7200, expires_at = now + 3600, policy,
+            offline_allocation = new { id = "01J00000000000000000000002", max_active_users = 2, max_branches = 1, max_lan_terminals = 0 },
         });
         const string grantId = "01J00000000000000000000001";
         var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(token)));
@@ -97,6 +98,10 @@ public sealed class StandaloneActivationClientTests
         var client = new StandaloneActivationClient(http, Convert.ToBase64String(server.PublicKey.Export(KeyBlobFormat.RawPublicKey)));
         var activated = await client.ActivateAsync("fixture-license", device);
         Assert.Equal("activation-a", activated.ActivationId);
+        Assert.Equal("01J00000000000000000000002", activated.AllocationId);
+        Assert.Equal(2, activated.MaxActiveUsers);
+        Assert.Equal(1, activated.MaxBranches);
+        Assert.Equal(0, activated.MaxLanTerminals);
         Assert.Equal(2, calls);
         Assert.Equal(grantId, activated.SetupGrantId);
         Assert.Null(activated.DatabaseId);

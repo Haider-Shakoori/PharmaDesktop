@@ -163,7 +163,10 @@ public sealed class LocalTerminalService : ILocalTerminalService
         var pairingCode = NormalizePairingCode(request.PairingCode);
 
         await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
-        await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken);
+        await using var transaction = await InventoryWriteTransaction.BeginAsync(context, cancellationToken);
+        if (context.StandaloneWriteGuard is { } guard &&
+            await context.Set<RegisteredTerminalEntity>().CountAsync(x => x.IsActive, cancellationToken) >= guard.LanTerminalLimit)
+            throw new InvalidOperationException("The licensed LAN terminal allowance has been reached.");
 
         var now = _clock.UtcNow;
         var candidates = (await context.Set<TerminalPairingCodeEntity>()
@@ -218,7 +221,7 @@ public sealed class LocalTerminalService : ILocalTerminalService
                 cancellationToken);
 
             await context.SaveChangesAsync(cancellationToken);
-            await transaction.CommitAsync(cancellationToken);
+            await InventoryWriteTransaction.CommitAsync(context, transaction, cancellationToken);
 
             throw new InvalidOperationException(
                 "The pairing code is invalid, expired, already used or locked.");
@@ -291,7 +294,7 @@ public sealed class LocalTerminalService : ILocalTerminalService
             cancellationToken);
 
         await context.SaveChangesAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        await InventoryWriteTransaction.CommitAsync(context, transaction, cancellationToken);
 
         CryptographicOperations.ZeroMemory(terminalSecretBytes);
         CryptographicOperations.ZeroMemory(secretHashBytes);
