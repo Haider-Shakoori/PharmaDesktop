@@ -65,25 +65,29 @@ internal static class ConnectedLicensingPreview
         language.SelectionChanged += (_, _) => { status.Text = string.Empty; Translate(); };
         Translate();
 
-        string? signingKey;
+        (StandaloneActivationClient Client, System.Net.Http.HttpClient Transport) test;
         try
         {
-            signingKey = new ConfigurationBuilder().SetBasePath(AppContext.BaseDirectory)
-                .AddJsonFile("appsettings.json", optional: false, reloadOnChange: false).Build()
-                [LicenseApiOptions.SectionName + ":SigningPublicKey"];
-            if (string.IsNullOrWhiteSpace(signingKey) || Convert.FromBase64String(signingKey).Length != 32)
+            var config = new ConfigurationBuilder().SetBasePath(AppContext.BaseDirectory)
+                .AddJsonFile("connected-preview.json", optional: false, reloadOnChange: false).Build();
+            if (!int.TryParse(config["Port"], System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out var port))
                 throw new FormatException();
+            test = StandaloneActivationClient.CreateLoopbackPreview(port,
+                config["CertificateSha256"] ?? "", config["SigningPublicKey"] ?? "");
         }
-        catch (Exception error) when (error is FormatException or IOException or InvalidOperationException)
+        catch (Exception error) when (error is FormatException or IOException or InvalidOperationException or ArgumentException)
         {
-            status.Text = T("The preview has no valid licensing verification key.",
-                "کلید معتبر بررسی جواز در پیش‌نمایش موجود نیست.",
-                "ازمایښتي بڼه د جواز د کتنې سمه کیلي نه لري.");
+            status.Text = T("The preview requires a pinned local test server. No production connection was attempted.",
+                "پیش‌نمایش به سرور آزمایشی محلی با گواهی معتبر نیاز دارد. اتصالی به سرور اصلی انجام نشد.",
+                "ازمایښتي بڼه د تایید شوي ځايي سرور اړتیا لري. له اصلي سرور سره اړیکه نه ده شوې.");
             activate.IsEnabled = signIn.IsEnabled = false;
             window.ShowDialog();
             return;
         }
 
+        using var http = test.Transport;
+        var client = test.Client;
         // The normal desktop host, database, operational API and background
         // workers are never composed in this process.
         var root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
@@ -97,8 +101,6 @@ internal static class ConnectedLicensingPreview
         // concurrent first launch cannot create a competing device identity.
         using var previewLock = new FileStream(Path.Combine(paths.LicensingDirectory, "connected-preview.lock"),
             FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-        using var http = StandaloneActivationClient.CreateLicensingHttpClient();
-        var client = new StandaloneActivationClient(http, signingKey);
         var store = new WindowsConnectedActivationStore(paths, client);
         var busy = false;
         void SetBusy(bool value)

@@ -1,4 +1,5 @@
 using System.Net.Http.Json;
+using System.Net.Security;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -9,22 +10,62 @@ namespace BusinessOS.Pharmacy.Licensing;
 /// <summary>Separate v2 transport; never falls back to a legacy activation.</summary>
 public sealed partial class StandaloneActivationClient
 {
-    private const string Base = "https://darmaltoon.com/api/v2/desktop/activation";
+    private const string ProductionDesktopOrigin = "https://darmaltoon.com";
+    private const string ActivationPath = "/api/v2/desktop/activation";
     private const int MaxResponseBytes = 32768;
     private readonly HttpClient _http;
     private readonly string _signingPublicKey;
+    private readonly string _desktopOrigin;
 
     // Production composition must use the non-redirecting factory below.
     public StandaloneActivationClient(HttpClient http, string signingPublicKey)
+        : this(http, signingPublicKey, ProductionDesktopOrigin)
+    {
+    }
+
+    private StandaloneActivationClient(HttpClient http, string signingPublicKey, string desktopOrigin)
     {
         _http = http;
         _signingPublicKey = signingPublicKey;
+        _desktopOrigin = desktopOrigin;
     }
 
     public static HttpClient CreateLicensingHttpClient() => new(new HttpClientHandler { AllowAutoRedirect = false })
     {
         Timeout = TimeSpan.FromSeconds(15),
     };
+
+    /// <summary>Disposable preview transport: local IPv4 HTTPS only, with an explicit fixture certificate pin.</summary>
+    public static (StandaloneActivationClient Client, HttpClient Transport) CreateLoopbackPreview(
+        int port, string certificateSha256, string signingPublicKey)
+    {
+        if (port is < 1024 or > 65535)
+            throw new ArgumentOutOfRangeException(nameof(port));
+        ArgumentException.ThrowIfNullOrWhiteSpace(certificateSha256);
+        ArgumentException.ThrowIfNullOrWhiteSpace(signingPublicKey);
+        if (certificateSha256.Length != 64 || Convert.FromBase64String(signingPublicKey).Length != 32)
+            throw new FormatException("A SHA-256 certificate pin and test signing key are required.");
+        var pin = Convert.FromHexString(certificateSha256);
+
+        var handler = new HttpClientHandler
+        {
+            AllowAutoRedirect = false,
+            UseProxy = false,
+            UseCookies = false,
+            ServerCertificateCustomValidationCallback = (request, certificate, _, errors) =>
+            {
+                var now = DateTime.UtcNow;
+                return request.RequestUri is { Scheme: "https", Host: "127.0.0.1" } endpoint &&
+                    endpoint.Port == port && certificate is not null &&
+                    (errors & ~SslPolicyErrors.RemoteCertificateChainErrors) == SslPolicyErrors.None &&
+                    now >= certificate.NotBefore.ToUniversalTime() && now <= certificate.NotAfter.ToUniversalTime() &&
+                    CryptographicOperations.FixedTimeEquals(pin, SHA256.HashData(certificate.RawData));
+            },
+        };
+        var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(15) };
+        var origin = FormattableString.Invariant($"https://127.0.0.1:{port}");
+        return (new StandaloneActivationClient(http, signingPublicKey, origin), http);
+    }
 
     public async Task<StandaloneEntitlement> ActivateAsync(
         string licenseKey, IStandaloneDeviceKey key, CancellationToken cancellationToken = default)
@@ -251,7 +292,7 @@ public sealed partial class StandaloneActivationClient
     }
 
     private Task<JsonDocument> PostAsync(string suffix, object request, CancellationToken cancellationToken) =>
-        PostAtAsync(Base + suffix, request, cancellationToken);
+        PostAtAsync(_desktopOrigin + ActivationPath + suffix, request, cancellationToken);
 
     private async Task<JsonDocument> PostAtAsync(string endpoint, object request, CancellationToken cancellationToken)
     {

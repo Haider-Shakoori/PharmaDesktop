@@ -5,7 +5,7 @@ namespace BusinessOS.Pharmacy.Licensing;
 
 public sealed partial class StandaloneActivationClient
 {
-    private const string ConnectedSessionBase = "https://darmaltoon.com/api/v2/desktop/session";
+    private const string ConnectedSessionPath = "/api/v2/desktop/session";
 
     // This is not a standalone activation or a legacy desktop session. The
     // caller must supply an already enrolled key and retain the exact signed
@@ -58,7 +58,7 @@ public sealed partial class StandaloneActivationClient
         ArgumentException.ThrowIfNullOrEmpty(password);
         email = email.Trim();
         var lease = ReadConnectedLease(entitlementToken, key);
-        using var challenge = await PostAtAsync(ConnectedSessionBase + "/challenge", new
+        using var challenge = await PostAtAsync(_desktopOrigin + ConnectedSessionPath + "/challenge", new
         {
             entitlement_token = entitlementToken, device_id = key.DeviceId, email,
         }, cancellationToken);
@@ -85,7 +85,7 @@ public sealed partial class StandaloneActivationClient
             !string.Equals(proof.GetRawText(), payload, StringComparison.Ordinal))
             throw new CryptographicException("The connected sign-in challenge is invalid.");
 
-        using var response = await PostAtAsync(ConnectedSessionBase + "/login", new
+        using var response = await PostAtAsync(_desktopOrigin + ConnectedSessionPath + "/login", new
         {
             entitlement_token = entitlementToken, device_id = key.DeviceId, email, password,
             challenge_token = challengeToken, signature = Convert.ToBase64String(key.Sign(payload)),

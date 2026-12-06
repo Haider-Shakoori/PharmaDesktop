@@ -323,6 +323,32 @@ public sealed class StandaloneActivationClientTests
         }
     }
 
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(443)]
+    [InlineData(65536)]
+    public void Connected_preview_refuses_ports_outside_test_range(int port)
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            StandaloneActivationClient.CreateLoopbackPreview(port, new string('A', 64), Convert.ToBase64String(new byte[32])));
+    }
+
+    [Theory]
+    [InlineData("not-a-certificate-pin")]
+    [InlineData("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAZ")]
+    public void Connected_preview_requires_an_exact_hex_certificate_pin(string pin)
+    {
+        Assert.Throws<FormatException>(() =>
+            StandaloneActivationClient.CreateLoopbackPreview(18443, pin, Convert.ToBase64String(new byte[32])));
+    }
+
+    [Fact]
+    public void Connected_preview_requires_a_test_signing_key()
+    {
+        Assert.Throws<FormatException>(() =>
+            StandaloneActivationClient.CreateLoopbackPreview(18443, new string('A', 64), Convert.ToBase64String(new byte[31])));
+    }
+
     private static string Hash(string value) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
 
     private static string Sign(Key server, object claims)
