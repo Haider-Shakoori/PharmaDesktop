@@ -14,7 +14,61 @@ public sealed class DesktopBranchCatalogClient(
     private static readonly Uri Endpoint = new("https://darmaltoon.com/api/v1/desktop/access/branch-scope");
     private const int MaxBytes = 256 * 1024;
 
-    public async Task<DesktopBranchCatalog> ReadAsync(CancellationToken cancellationToken = default)
+    public Task<DesktopBranchCatalog> ReadAsync(CancellationToken cancellationToken = default) =>
+        ReadAsync(Endpoint, null, null, (data, user) => Parse(data, user.TenantId, user.UserId), cancellationToken);
+
+    public Task<DesktopBranchFinancialRead> ReadFinancialAsync(DesktopBranchSelection selection, DateOnly from, DateOnly to,
+        CancellationToken cancellationToken = default)
+    {
+        if (to < from || to.DayNumber - from.DayNumber > 366)
+            throw new ArgumentException("Choose a financial report period of up to 366 days.");
+        var branch = DemandSelection(selection);
+        var stamp = selection.SelectionVersion;
+        var target = BranchEndpoint(branch, "financial-report",
+            FormattableString.Invariant($"?from={from:yyyy-MM-dd}&to={to:yyyy-MM-dd}"));
+        return ReadAsync(target, selection.Catalog.Revision, selection.Catalog, (data, _) =>
+        {
+            ConfirmReadScope(data, selection, branch, stamp);
+            var totals = data.GetProperty("total").EnumerateObject().ToDictionary(property => property.Name,
+                property => property.Value.ValueKind == JsonValueKind.String ? property.Value.GetString()! : property.Value.GetRawText(), StringComparer.Ordinal);
+            return new DesktopBranchFinancialRead(branch, from, to,
+                new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(totals));
+        }, cancellationToken);
+    }
+
+    public Task<IReadOnlyList<DesktopBranchTransferRead>> ReadTransfersAsync(
+        DesktopBranchSelection selection, CancellationToken cancellationToken = default)
+    {
+        var branch = DemandSelection(selection);
+        var stamp = selection.SelectionVersion;
+        return ReadAsync<IReadOnlyList<DesktopBranchTransferRead>>(BranchEndpoint(branch, "transfers", ""),
+            selection.Catalog.Revision, selection.Catalog, (data, _) =>
+            {
+                ConfirmReadScope(data, selection, branch, stamp);
+                var rows = data.GetProperty("rows").EnumerateArray().Select(row => new DesktopBranchTransferRead(
+                    Id(row.GetProperty("id")), Text(row, "side", 12), Text(row, "status", 32))).ToArray();
+                if (rows.Length > 100 || rows.Any(row => row.Side is not ("inbound" or "outbound")))
+                    throw new CryptographicException("Invalid transfer read model.");
+                return Array.AsReadOnly(rows);
+            }, cancellationToken);
+    }
+
+    private static string DemandSelection(DesktopBranchSelection selection) =>
+        selection.Selected is { } branch && selection.Catalog.Branches.Contains(branch)
+            ? branch.Id : throw new InvalidOperationException("Select a currently assigned branch.");
+
+    private static Uri BranchEndpoint(string branch, string path, string query) =>
+        new(Endpoint, "/api/v1/desktop/branches/" + Uri.EscapeDataString(branch) + "/" + path + query);
+
+    private static void ConfirmReadScope(JsonElement data, DesktopBranchSelection selection, string branch, long stamp)
+    {
+        if (selection.SelectionVersion != stamp || selection.Selected?.Id != branch || Text(data, "branch_id", 128) != branch ||
+            Text(data, "scope_revision", 64) != selection.Catalog.Revision)
+            throw new CryptographicException("Branch choice or access changed during the read.");
+    }
+
+    private async Task<T> ReadAsync<T>(Uri endpoint, string? revision, DesktopBranchCatalog? expected,
+        Func<JsonElement, BusinessOS.Pharmacy.Domain.Authentication.UserSessionSnapshot, T> parse, CancellationToken cancellationToken)
     {
         var cached = await sessions.LoadAsync(cancellationToken)
             ?? throw new InvalidOperationException("An online pharmacy sign-in is required.");
@@ -28,11 +82,19 @@ public sealed class DesktopBranchCatalogClient(
             user.ActivationId != cached.User.ActivationId || user.DeviceId != cached.User.DeviceId)
             throw new CryptographicException("The stored pharmacy sign-in is expired or mismatched.");
 
-        using var request = new HttpRequestMessage(HttpMethod.Get, Endpoint);
+        if (expected is not null && (expected.TenantId != user.TenantId || expected.UserId != user.UserId))
+            throw new CryptographicException("The branch selection no longer matches the signed-in user.");
+        using var request = new HttpRequestMessage(HttpMethod.Get, endpoint);
+        if (revision is not null)
+        {
+            if (revision.Length != 64 || revision.Any(ch => ch is not (>= 'a' and <= 'f' or >= '0' and <= '9')))
+                throw new CryptographicException("The branch revision is invalid.");
+            request.Headers.Add("X-Darmaltoon-Branch-Scope", revision);
+        }
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", cached.AccessToken);
         request.Headers.Accept.ParseAdd("application/json");
         using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-        if (response.RequestMessage?.RequestUri != Endpoint)
+        if (response.RequestMessage?.RequestUri != endpoint)
             throw new CryptographicException("Unexpected branch scope endpoint.");
         if (!response.IsSuccessStatusCode)
             throw new InvalidOperationException("The authenticated branch catalog is not available.");
@@ -51,14 +113,14 @@ public sealed class DesktopBranchCatalogClient(
         }
 
         using var document = JsonDocument.Parse(buffer.ToArray(), new JsonDocumentOptions { MaxDepth = 16 });
-        var catalog = Parse(document.RootElement.GetProperty("data"), user.TenantId, user.UserId);
+
         // Do not retain a response obtained for a session replaced mid-flight.
         var current = await sessions.LoadAsync(cancellationToken);
         if (current is null || !string.Equals(cached.AccessToken, current.AccessToken, StringComparison.Ordinal) ||
             user.ExpiresAt <= DateTimeOffset.UtcNow)
             throw new CryptographicException("The pharmacy sign-in changed during branch discovery.");
 
-        return catalog;
+        return parse(document.RootElement.GetProperty("data"), user);
     }
 
     private static DesktopBranchCatalog Parse(JsonElement data, string tenant, string user)
@@ -104,6 +166,9 @@ public sealed class DesktopBranchCatalogClient(
     }
 }
 
+public sealed record DesktopBranchFinancialRead(string BranchId, DateOnly From, DateOnly To, IReadOnlyDictionary<string, string> Totals);
+public sealed record DesktopBranchTransferRead(string Id, string Side, string Status);
+
 public sealed record DesktopBranchChoice(string Id, string Code, string Name);
 public sealed record DesktopBranchLocation(string Id, string BranchId);
 public sealed record DesktopBranchCatalog(string TenantId, string UserId, string Revision,
@@ -120,10 +185,16 @@ public sealed class DesktopBranchSelection
 
     public DesktopBranchCatalog Catalog { get; }
     public DesktopBranchChoice? Selected { get; private set; }
+    public long SelectionVersion { get; private set; }
 
     public void Select(string branchId)
     {
-        Selected = Catalog.Branches.SingleOrDefault(branch => branch.Id == branchId)
+        var choice = Catalog.Branches.SingleOrDefault(branch => branch.Id == branchId)
             ?? throw new InvalidOperationException("The branch is not assigned to the signed-in user.");
+        if (Selected != choice)
+        {
+            SelectionVersion++;
+            Selected = choice;
+        }
     }
 }

@@ -186,6 +186,41 @@ public sealed class DesktopOfflineBranchGrantVerifierTests
         public DateTimeOffset UtcNow { get; set; } = now;
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Financial_read_uses_selected_branch_and_discards_in_flight_selection_change(bool switchBranch)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var signed = new UserSessionSnapshot("12", "tenant-a", "activation-a", "device-a", "Fixture",
+            "fixture@example.test", new HashSet<string>(), new HashSet<string>(), now.AddMinutes(-1), now.AddMinutes(10));
+        var revision = new string('a', 64);
+        var selection = new DesktopBranchSelection(new DesktopBranchCatalog("tenant-a", "12", revision,
+            new[] { new DesktopBranchChoice("branch-a", "A", "Main"), new DesktopBranchChoice("branch-b", "B", "Second") },
+            Array.Empty<DesktopBranchLocation>()));
+        selection.Select("branch-a");
+        using var http = new HttpClient(new CatalogHandler(request =>
+        {
+            Assert.Equal("https://darmaltoon.com/api/v1/desktop/branches/branch-a/financial-report?from=2026-12-01&to=2026-12-02",
+                request.RequestUri!.AbsoluteUri);
+            Assert.Equal(revision, Assert.Single(request.Headers.GetValues("X-Darmaltoon-Branch-Scope")));
+            if (switchBranch)
+            {
+                selection.Select("branch-b");
+                selection.Select("branch-a");
+            }
+            return new { data = new { branch_id = "branch-a", scope_revision = revision, total = new { revenue = "12.00" } } };
+        }));
+        var reader = new DesktopBranchCatalogClient(http,
+            new FixedSessionStore(new DesktopSessionState("fixture-access", signed, now, now, null)), new FixedVerifier(signed));
+        var from = new DateOnly(2026, 12, 1);
+        var to = new DateOnly(2026, 12, 2);
+        if (switchBranch)
+            await Assert.ThrowsAsync<CryptographicException>(() => reader.ReadFinancialAsync(selection, from, to));
+        else
+            Assert.Equal("12.00", (await reader.ReadFinancialAsync(selection, from, to)).Totals["revenue"]);
+    }
+
     private static string Sign(Key server, object claims)
     {
         var bytes = JsonSerializer.SerializeToUtf8Bytes(claims);

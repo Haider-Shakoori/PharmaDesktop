@@ -19,3 +19,8 @@ operation by itself. A protected grant store with persistent trusted-time checks
 integration into the operational session, branch-aware transactional sync storage,
 dimensionless/raw finance and purchasing writes, stock transfers, and LAN
 authorization must be verified before enabling restrictions.
+
+The authenticated desktop client also understands opt-in branch financial totals
+and a transfer status list. It includes the exact selected branch and scope
+revision, discarding replies after a branch change. These are read-only
+contracts, not a transfer writer or an operational dashboard.
