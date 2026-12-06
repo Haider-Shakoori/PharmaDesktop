@@ -1,0 +1,191 @@
+using System.Net.Http.Json;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using NSec.Cryptography;
+
+namespace BusinessOS.Pharmacy.Licensing;
+
+/// <summary>Separate v2 transport; never falls back to a legacy activation.</summary>
+public sealed class StandaloneActivationClient
+{
+    private const string Base = "https://darmaltoon.com/api/v2/desktop/activation";
+    private const int MaxResponseBytes = 32768;
+    private readonly HttpClient _http;
+    private readonly string _signingPublicKey;
+
+    public StandaloneActivationClient(HttpClient http, string signingPublicKey)
+    {
+        _http = http;
+        _signingPublicKey = signingPublicKey;
+    }
+
+    public async Task<StandaloneEntitlement> ActivateAsync(
+        string licenseKey, IStandaloneDeviceKey key, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(licenseKey);
+        var request = new
+        {
+            license_key = licenseKey.Trim(),
+            device_id = key.DeviceId,
+            key_algorithm = "ecdsa-p256-sha256",
+            public_key = key.PublicKeyPem,
+        };
+        using var challenge = await PostAsync("/challenge", request, cancellationToken);
+        var (challengeToken, signature) = ReadProof(challenge.RootElement.GetProperty("data"), key, "register_device_key", null);
+        using var response = await PostAsync("/complete", new
+        {
+            request.license_key, request.device_id, request.key_algorithm, request.public_key,
+            challenge_token = challengeToken, signature,
+        }, cancellationToken);
+        return ReadEntitlement(response.RootElement.GetProperty("data"), key, null);
+    }
+
+    public async Task<StandaloneEntitlement> RefreshAsync(
+        StandaloneEntitlement current, IStandaloneDeviceKey key, CancellationToken cancellationToken = default)
+    {
+        var verified = VerifyEntitlement(current.Token, key.DeviceId);
+        if (verified.ActivationId != current.ActivationId)
+            throw new CryptographicException("The cached entitlement identity changed.");
+        using var challenge = await PostAsync("/refresh/challenge", new
+        {
+            entitlement_token = current.Token, device_id = key.DeviceId,
+        }, cancellationToken);
+        var (challengeToken, signature) = ReadProof(challenge.RootElement.GetProperty("data"), key, "refresh_entitlement", verified);
+        using var response = await PostAsync("/refresh/complete", new
+        {
+            entitlement_token = current.Token, device_id = key.DeviceId, challenge_token = challengeToken, signature,
+        }, cancellationToken);
+        return ReadEntitlement(response.RootElement.GetProperty("data"), key, verified);
+    }
+
+    private (string Token, string Signature) ReadProof(JsonElement response, IStandaloneDeviceKey key, string intent, StandaloneEntitlement? current)
+    {
+        var token = Text(response, "challenge_token");
+        using var signed = VerifyEnvelope(token);
+        var root = signed.RootElement;
+        var expectedPurpose = intent == "register_device_key" ? "standalone_device_activation_challenge" : "standalone_device_refresh_challenge";
+        var challenge = root.GetProperty("challenge");
+        var payload = Text(response, "signing_payload");
+        var issued = root.GetProperty("issued_at").GetInt64();
+        var expires = root.GetProperty("expires_at").GetInt64();
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var fingerprint = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+            "ecdsa-p256-sha256\0" + key.PublicKeyPem.Trim() + "\n"))).ToLowerInvariant();
+        // PHP OpenSSL canonicalizes SPKI PEM with a trailing newline.
+        if (Text(root, "purpose") != expectedPurpose || root.GetProperty("v").GetInt32() != 1 ||
+            Text(challenge, "domain") != "darmaltoon.device-proof" || challenge.GetProperty("v").GetInt32() != 1 ||
+            Text(challenge, "intent") != intent || Text(challenge, "platform") != "windows" ||
+            Text(challenge, "device_id") != key.DeviceId ||
+            Text(challenge, "key_algorithm") != "ecdsa-p256-sha256" || Text(challenge, "key_fingerprint") != fingerprint ||
+            challenge.GetProperty("issued_at").GetInt64() != issued || challenge.GetProperty("expires_at").GetInt64() != expires ||
+            issued > now + 300 || expires <= now || expires - issued is < 1 or > 180 ||
+            response.GetProperty("expires_at").GetInt64() != expires ||
+            !string.Equals(challenge.GetRawText(), payload, StringComparison.Ordinal))
+            throw new CryptographicException("The device proof challenge is invalid.");
+        if (current is not null &&
+            (Text(challenge, "activation_id") != current.ActivationId || Text(challenge, "tenant_id") != current.TenantId ||
+             Text(root, "license_id") != current.LicenseId || root.GetProperty("license_version").GetInt32() != current.LicenseVersion ||
+             root.GetProperty("entitlement_version").GetInt32() != current.Revision))
+            throw new CryptographicException("The device proof scope changed.");
+        return (token, Convert.ToBase64String(key.Sign(payload)));
+    }
+
+    private StandaloneEntitlement ReadEntitlement(JsonElement data, IStandaloneDeviceKey key, StandaloneEntitlement? current)
+    {
+        var verified = VerifyEntitlement(Text(data, "entitlement_token"), key.DeviceId);
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        if (verified.ActivationId != Text(data, "activation_id") || verified.ExpiresAt != data.GetProperty("expires_at").GetInt64() ||
+            verified.IssuedAt > now + 300 || verified.ExpiresAt <= now ||
+            (current is not null && (verified.ActivationId != current.ActivationId || verified.TenantId != current.TenantId ||
+             verified.SubscriptionId != current.SubscriptionId || verified.LicenseId != current.LicenseId ||
+             verified.LicenseVersion != current.LicenseVersion || verified.Revision != current.Revision ||
+             verified.IssuedAt < current.IssuedAt)))
+            throw new CryptographicException("The returned entitlement does not match this installation.");
+        return verified;
+    }
+
+    public StandaloneEntitlement VerifyEntitlement(string token, string deviceId)
+    {
+        using var signed = VerifyEnvelope(token);
+        var root = signed.RootElement;
+        var policy = root.GetProperty("policy");
+        var revision = root.GetProperty("entitlement_version").GetInt32();
+        var version = root.GetProperty("license_version").GetInt32();
+        var issued = root.GetProperty("issued_at").GetInt64();
+        var expires = root.GetProperty("expires_at").GetInt64();
+        var end = root.GetProperty("subscription_expires_at").GetInt64();
+        var published = root.GetProperty("published_at").GetInt64();
+        var status = Text(root, "subscription_status");
+        var cap = status == "trial" ? 86400 : status == "active" ? 604800 : 0;
+        var allowance = policy.GetProperty("offline_verification_seconds").GetInt32();
+        if (Text(root, "purpose") != "license_entitlements" || root.GetProperty("v").GetInt32() != 1 ||
+            Text(root, "platform") != "windows" || Text(root, "device_id") != deviceId ||
+            Text(policy, "edition") != "desktop_only" || policy.GetProperty("schema_version").GetInt32() != 1 ||
+            policy.GetProperty("entitlement_version").GetInt32() != revision || revision < 1 || version < 1 ||
+            !policy.GetProperty("desktop").GetBoolean() || policy.GetProperty("web").GetBoolean() ||
+            policy.GetProperty("mobile").GetBoolean() || policy.GetProperty("desktop_cloud_sync").GetBoolean() ||
+            policy.GetProperty("max_windows_devices").GetInt32() < 1 ||
+            policy.GetProperty("max_android_devices").GetInt32() != 0 || policy.GetProperty("max_ios_devices").GetInt32() != 0 ||
+            policy.GetProperty("max_active_users").GetInt32() < 1 || policy.GetProperty("max_branches").GetInt32() < 0 ||
+            policy.GetProperty("max_lan_terminals").GetInt32() < 0 || cap == 0 ||
+            published <= 0 || issued < published || expires <= issued || expires > end ||
+            allowance is < 1 or > 604800 || expires - issued > Math.Min(cap, allowance))
+            throw new CryptographicException("The standalone entitlement policy is invalid.");
+        return new StandaloneEntitlement(token, Text(root, "tenant_id"), Text(root, "subscription_id"),
+            Text(root, "license_id"), version, Text(root, "activation_id"), deviceId, revision, issued, expires, end);
+    }
+
+    private JsonDocument VerifyEnvelope(string token)
+    {
+        if (token.Length > 8192) throw new CryptographicException("Signed envelope is too large.");
+        var parts = token.Split('.');
+        if (parts.Length != 3 || parts[0] != "v1")
+            throw new CryptographicException("Invalid signed envelope.");
+        var body = Decode(parts[1]);
+        var signature = Decode(parts[2]);
+        var algorithm = SignatureAlgorithm.Ed25519;
+        var publicKey = PublicKey.Import(algorithm, Convert.FromBase64String(_signingPublicKey), KeyBlobFormat.RawPublicKey);
+        if (signature.Length != algorithm.SignatureSize || !algorithm.Verify(publicKey, body, signature))
+            throw new CryptographicException("Invalid server signature.");
+        return JsonDocument.Parse(body);
+    }
+
+    private async Task<JsonDocument> PostAsync(string suffix, object request, CancellationToken cancellationToken)
+    {
+        using var message = new HttpRequestMessage(HttpMethod.Post, Base + suffix) { Content = JsonContent.Create(request) };
+        message.Headers.Accept.ParseAdd("application/json");
+        using var response = await _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        if (response.RequestMessage?.RequestUri?.AbsoluteUri != Base + suffix)
+            throw new CryptographicException("Unexpected licensing endpoint.");
+        response.EnsureSuccessStatusCode();
+        if (response.Content.Headers.ContentLength > MaxResponseBytes)
+            throw new CryptographicException("Licensing response is too large.");
+        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+        using var buffer = new MemoryStream();
+        var bytes = new byte[4096];
+        int read;
+        while ((read = await stream.ReadAsync(bytes.AsMemory(), cancellationToken)) != 0)
+        {
+            if (buffer.Length + read > MaxResponseBytes)
+                throw new CryptographicException("Licensing response is too large.");
+            buffer.Write(bytes, 0, read);
+        }
+        return JsonDocument.Parse(buffer.ToArray());
+    }
+
+    private static string Text(JsonElement root, string name) =>
+        root.GetProperty(name).GetString() is { Length: > 0 } value ? value : throw new CryptographicException("Missing signed claim.");
+
+    private static byte[] Decode(string value)
+    {
+        var bytes = Convert.FromBase64String(value.Replace('-', '+').Replace('_', '/') + new string('=', (4 - value.Length % 4) % 4));
+        if (Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_') != value)
+            throw new CryptographicException("Invalid signed encoding.");
+        return bytes;
+    }
+}
+
+public sealed record StandaloneEntitlement(string Token, string TenantId, string SubscriptionId,
+    string LicenseId, int LicenseVersion, string ActivationId, string DeviceId, int Revision,
+    long IssuedAt, long ExpiresAt, long SubscriptionExpiresAt);
