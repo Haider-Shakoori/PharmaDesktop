@@ -48,12 +48,39 @@ public sealed class StandaloneActivationClientTests
             subscription_status = "active", entitlement_version = 1, published_at = now - 60,
             issued_at = now, subscription_expires_at = now + 7200, expires_at = now + 3600, policy,
         });
+        const string grantId = "01J00000000000000000000001";
+        var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(token)));
+        var grant = Sign(server, new
+        {
+            v = 1, purpose = "standalone_admin_bootstrap_v2", grant_id = grantId,
+            tenant_id = "tenant-a", subscription_id = "subscription-a", license_id = "license-a",
+            license_version = 1, entitlement_version = 1, activation_id = "activation-a", device_id = device.DeviceId,
+            device_key_fingerprint = fingerprint, entitlement_sha256 = hash, issued_at = now, expires_at = now + 600,
+        });
+        var databaseId = Guid.Parse("33333333-3333-4333-8333-333333333333");
+        var confirmation = Sign(server, new
+        {
+            v = 1, purpose = "standalone_setup_confirmation_v2", grant_id = grantId,
+            tenant_id = "tenant-a", subscription_id = "subscription-a", license_id = "license-a",
+            license_version = 1, entitlement_version = 1, activation_id = "activation-a", device_id = device.DeviceId,
+            device_key_fingerprint = fingerprint, entitlement_sha256 = hash, database_id = databaseId.ToString("D"),
+            confirmed_at = now, issued_at = now, expires_at = now + 3600,
+        });
         var calls = 0;
         using var http = new HttpClient(new Handler(async request =>
         {
             calls++;
             using var document = JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
             var root = document.RootElement;
+            if (calls == 3)
+            {
+                Assert.Equal("https://darmaltoon.com/api/v2/desktop/activation/setup/confirm", request.RequestUri!.AbsoluteUri);
+                Assert.Equal(grantId, root.GetProperty("grant_id").GetString());
+                Assert.Equal(databaseId.ToString("D"), root.GetProperty("database_id").GetString());
+                Assert.True(device.Verify("darmaltoon.standalone.setup.confirm.v1\n" + grantId + "\n" + databaseId.ToString("D") + "\n" + hash,
+                    Convert.FromBase64String(root.GetProperty("signature").GetString()!)));
+                return new { data = new { setup_grant_id = grantId, setup_grant = (string?)null, setup_confirmation = confirmation } };
+            }
             Assert.Equal("fixture-license", root.GetProperty("license_key").GetString());
             Assert.Equal(device.DeviceId, root.GetProperty("device_id").GetString());
             if (calls == 1)
@@ -64,12 +91,20 @@ public sealed class StandaloneActivationClientTests
             Assert.Equal("https://darmaltoon.com/api/v2/desktop/activation/complete", request.RequestUri!.AbsoluteUri);
             Assert.Equal(challengeToken, root.GetProperty("challenge_token").GetString());
             Assert.True(device.Verify(payload, Convert.FromBase64String(root.GetProperty("signature").GetString()!)));
-            return new { data = new { activation_id = "activation-a", entitlement_token = token, expires_at = now + 3600 } };
+            return new { data = new { activation_id = "activation-a", entitlement_token = token, expires_at = now + 3600,
+                setup_grant_id = grantId, setup_grant = grant, setup_confirmation = (string?)null } };
         }));
         var client = new StandaloneActivationClient(http, Convert.ToBase64String(server.PublicKey.Export(KeyBlobFormat.RawPublicKey)));
         var activated = await client.ActivateAsync("fixture-license", device);
         Assert.Equal("activation-a", activated.ActivationId);
         Assert.Equal(2, calls);
+        Assert.Equal(grantId, activated.SetupGrantId);
+        Assert.Null(activated.DatabaseId);
+        var confirmed = await client.ConfirmSetupAsync(activated, device, databaseId, grantId);
+        Assert.Equal(databaseId, confirmed.DatabaseId);
+        Assert.Equal(3, calls);
+        Assert.Null(confirmed.SetupGrant);
+        Assert.Throws<CryptographicException>(() => client.VerifySetup(grant, activated, device, grantId, true, now));
         using var other = new FixtureDevice();
         Assert.Throws<CryptographicException>(() => client.VerifyEntitlement(token, other));
     }
