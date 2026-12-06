@@ -1,4 +1,5 @@
 using BusinessOS.Pharmacy.Application.Abstractions.Authentication;
+using BusinessOS.Pharmacy.Application.Abstractions.Licensing;
 using BusinessOS.Pharmacy.Application.Abstractions.Customers;
 using BusinessOS.Pharmacy.Application.Abstractions.Inventory;
 using BusinessOS.Pharmacy.Application.Abstractions.Medicines;
@@ -17,6 +18,61 @@ namespace BusinessOS.Pharmacy.IntegrationTests.Persistence;
 
 public sealed class CloudSyncApplyTests
 {
+    [Fact]
+    public async Task Standalone_expiry_denial_blocks_real_customer_commit_and_settings_mutation_but_preserves_reads()
+    {
+        var root = CreateTemporaryRoot();
+        try
+        {
+            await using (var legacy = BuildProvider(root))
+            {
+                await legacy.GetRequiredService<ILocalDatabaseInitializer>().InitializeAsync("tenant-sync-apply");
+            }
+            var guard = new TestStandaloneGuard();
+            var services = new ServiceCollection();
+            services.AddBusinessOSInfrastructure(new ApplicationPaths(root));
+            services.AddSingleton<IPermissionAuthorizer>(new AllowAllPermissionAuthorizer());
+            services.AddSingleton<IUserSessionService>(new TestUserSessionService());
+            services.AddSingleton<IStandaloneWriteGuard>(guard);
+            services.AddBusinessOSPersistence(isolateCloud: true, enforceStandaloneWrites: true);
+            await using var provider = services.BuildServiceProvider(validateScopes: true);
+            var customers = provider.GetRequiredService<ICustomerService>();
+            var settings = provider.GetRequiredService<ILocalSettingsStore>();
+            var request = new SaveCustomerRequest("guarded customer", null, null, 0, true, null);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => customers.CreateAsync(request));
+            Assert.Empty(await customers.SearchAsync(new CustomerSearchFilter()));
+            guard.Allowed = true;
+            var id = await customers.CreateAsync(request);
+            Assert.True(guard.Commits > 0);
+            await settings.SetAsync("fixture-local-setting", "keep");
+            guard.RejectCommit = true;
+            await Assert.ThrowsAnyAsync<Exception>(() => customers.UpdateAsync(id, request with { Name = "must roll back" }));
+            Assert.Equal("guarded customer", (await customers.GetAsync(id))!.Name);
+            guard.RejectCommit = false;
+            guard.Allowed = false;
+            await Assert.ThrowsAsync<InvalidOperationException>(() => settings.RemoveAsync("fixture-local-setting"));
+            Assert.Equal("keep", await settings.GetAsync("fixture-local-setting"));
+        }
+        finally { SqliteConnection.ClearAllPools(); DeleteTemporaryRoot(root); }
+    }
+
+    private sealed class TestStandaloneGuard : IStandaloneWriteGuard
+    {
+        public bool Allowed { get; set; }
+        public bool RejectCommit { get; set; }
+        public int Commits { get; private set; }
+        public void DemandWrite() { if (!Allowed) throw new InvalidOperationException("Fixture denial"); }
+        public void DemandRestore(string tenantId, Guid databaseId) => DemandWrite();
+        public void Commit(Action commit, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            DemandWrite();
+            if (RejectCommit) throw new InvalidOperationException("Fixture expiry at commit");
+            commit();
+            Commits++;
+        }
+    }
+
     [Fact]
     public async Task Standalone_customer_writes_do_not_queue_or_modify_existing_cloud_records()
     {

@@ -1,6 +1,7 @@
 using System.Data.Common;
 using BusinessOS.Pharmacy.Application.Abstractions.Licensing;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore;
 
 namespace BusinessOS.Pharmacy.Persistence;
 
@@ -41,12 +42,30 @@ internal sealed class StandaloneMutationInterceptor(Func<IStandaloneWriteGuard> 
     { cancellationToken.ThrowIfCancellationRequested(); Require(command); return ValueTask.FromResult(result); }
 }
 
+internal sealed class StandaloneSaveFence(Func<IStandaloneWriteGuard> resolve) : SaveChangesInterceptor
+{
+    private void Prepare(DbContext? context)
+    {
+        if (context is null || !context.ChangeTracker.HasChanges()) return;
+        resolve().DemandWrite();
+        // Single-statement writes also require a fenced commit.
+        context.Database.AutoTransactionBehavior = AutoTransactionBehavior.Always;
+    }
+
+    public override InterceptionResult<int> SavingChanges(DbContextEventData data, InterceptionResult<int> result)
+    { Prepare(data.Context); return result; }
+
+    public override ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData data,
+        InterceptionResult<int> result, CancellationToken cancellationToken = default)
+    { cancellationToken.ThrowIfCancellationRequested(); Prepare(data.Context); return ValueTask.FromResult(result); }
+}
+
 internal sealed class StandaloneTransactionInterceptor(Func<IStandaloneWriteGuard> resolve) : DbTransactionInterceptor
 {
     public override InterceptionResult TransactionCommitting(DbTransaction transaction, TransactionEventData data, InterceptionResult result)
-    { resolve().DemandWrite(); return result; }
+    { if (!result.IsSuppressed) resolve().Commit(transaction.Commit); return InterceptionResult.Suppress(); }
 
     public override ValueTask<InterceptionResult> TransactionCommittingAsync(DbTransaction transaction, TransactionEventData data,
         InterceptionResult result, CancellationToken cancellationToken = default)
-    { cancellationToken.ThrowIfCancellationRequested(); resolve().DemandWrite(); return ValueTask.FromResult(result); }
+    { if (!result.IsSuppressed) resolve().Commit(transaction.Commit, cancellationToken); return ValueTask.FromResult(InterceptionResult.Suppress()); }
 }

@@ -83,9 +83,10 @@ public sealed class LocalSettingsStore : ILocalSettingsStore
         ValidateKey(key);
 
         await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
-        await context.Set<LocalSettingEntity>()
-            .Where(x => x.Key == key)
-            .ExecuteDeleteAsync(cancellationToken);
+        var setting = await context.Set<LocalSettingEntity>().SingleOrDefaultAsync(x => x.Key == key, cancellationToken);
+        if (setting is null) return;
+        context.Remove(setting);
+        await context.SaveChangesAsync(cancellationToken);
     }
 
     private static void ValidateKey(string key)

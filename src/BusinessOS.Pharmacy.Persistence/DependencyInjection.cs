@@ -30,6 +30,7 @@ public static class DependencyInjection
             if (!isolateCloud) throw new InvalidOperationException("Standalone writes require cloud isolation.");
             services.AddSingleton(sp => new StandaloneMutationInterceptor(() => sp.GetRequiredService<IStandaloneWriteGuard>()));
             services.AddSingleton(sp => new StandaloneTransactionInterceptor(() => sp.GetRequiredService<IStandaloneWriteGuard>()));
+            services.AddSingleton(sp => new StandaloneSaveFence(() => sp.GetRequiredService<IStandaloneWriteGuard>()));
         }
 
         services.AddPooledDbContextFactory<PharmacyDbContext>((serviceProvider, options) =>
@@ -51,7 +52,8 @@ public static class DependencyInjection
             options.AddInterceptors(serviceProvider.GetRequiredService<SqlitePragmaInterceptor>());
             if (isolateCloud) options.AddInterceptors(serviceProvider.GetRequiredService<StandaloneOutboxIsolationInterceptor>());
             if (enforceStandaloneWrites) options.AddInterceptors(serviceProvider.GetRequiredService<StandaloneMutationInterceptor>(),
-                serviceProvider.GetRequiredService<StandaloneTransactionInterceptor>());
+                serviceProvider.GetRequiredService<StandaloneTransactionInterceptor>(),
+                serviceProvider.GetRequiredService<StandaloneSaveFence>());
         }, poolSize: 16);
 
         services.AddSingleton<LocalDatabaseInitializer>();
