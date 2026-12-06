@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using BusinessOS.Pharmacy.Application.Abstractions.Branches;
 using BusinessOS.Pharmacy.Application.Abstractions.Persistence;
 using BusinessOS.Pharmacy.Infrastructure;
@@ -86,6 +88,13 @@ public sealed class BranchInventoryPendingAdjustmentsTests
 
             Assert.Equal(BranchInventoryPendingAckResult.Acknowledged, await queue.AcknowledgeAsync(refreshed, "verified"));
             Assert.Equal(BranchInventoryPendingAckResult.AlreadyAcknowledged, await queue.AcknowledgeAsync(refreshed, "verified"));
+            Assert.Equal(BranchInventoryPendingAckResult.AlreadyAcknowledged,
+                await queue.AcknowledgeAsync(refreshed, "verified-refreshed"));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+                queue.AcknowledgeAsync(refreshed, "verified-refreshed-modified"));
+            verifier.Response = valid with { AcceptanceId = "rebound-receipt" };
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+                queue.AcknowledgeAsync(refreshed, "verified-refreshed"));
             verifier.Response = valid with { ServerBatchId = "other-server-batch" };
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() => queue.AcknowledgeAsync(refreshed, "verified"));
             Assert.Empty(await queue.ReadAsync(location, 10));
@@ -94,6 +103,9 @@ public sealed class BranchInventoryPendingAdjustmentsTests
             using var cmd = check.Database.GetDbConnection().CreateCommand();
             cmd.CommandText = "SELECT COUNT(*) FROM branch_inventory_pending_adjustments";
             Assert.Equal(5L, Convert.ToInt64(await cmd.ExecuteScalarAsync()));
+            cmd.CommandText = "SELECT evidence_sha256 FROM branch_inventory_adjustment_acceptances";
+            Assert.Equal(Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes("verified"))),
+                Assert.IsType<string>(await cmd.ExecuteScalarAsync()));
         }
         finally
         {
@@ -128,7 +140,7 @@ public sealed class BranchInventoryPendingAdjustmentsTests
     {
         public BranchInventoryPendingAcceptance? Response { get; set; }
         public BranchInventoryPendingAcceptance VerifyAccepted(string evidence) =>
-            evidence == "verified" && Response is not null ? Response : throw new UnauthorizedAccessException();
+            (evidence is "verified" or "verified-refreshed") && Response is not null ? Response : throw new UnauthorizedAccessException();
     }
     private sealed class AllowAllPermissionAuthorizer : IPermissionAuthorizer
     {

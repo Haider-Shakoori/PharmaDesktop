@@ -132,16 +132,19 @@ public sealed class BranchInventoryPendingAdjustments(
             ON CONFLICT(idempotency_key) DO NOTHING;
             """))
         {
-            BindReceipt(insert, scope, captured, accepted, evidence);
+            BindReceipt(insert, scope, captured, accepted);
+            insert.Parameters.AddWithValue("$evidence", Digest(evidence));
             if (await insert.ExecuteNonQueryAsync(ct) == 0)
             {
+                // The verifier has authenticated the current proof. Expiry can be refreshed
+                // without changing the accepted operation; keep the first evidence hash.
                 using var replay = Command(tx, """
                     SELECT 1 FROM branch_inventory_adjustment_acceptances WHERE idempotency_key = $key
                        AND acceptance_id = $accepted AND tenant_id = $tenant AND database_instance_id = $database
                        AND branch_id = $branch AND stock_location_id = $location AND user_id = $user
-                       AND payload_sha256 = $digest AND server_batch_id = $batch AND evidence_sha256 = $evidence;
+                       AND payload_sha256 = $digest AND server_batch_id = $batch;
                     """);
-                BindReceipt(replay, scope, captured, accepted, evidence);
+                BindReceipt(replay, scope, captured, accepted);
                 if (await replay.ExecuteScalarAsync(ct) is null) throw Denied();
                 outcome = BranchInventoryPendingAckResult.AlreadyAcknowledged;
             }
@@ -216,7 +219,7 @@ public sealed class BranchInventoryPendingAdjustments(
     }
 
     private static void BindReceipt(SqliteCommand cmd, BranchInventoryWriteScope scope,
-        BranchInventoryPendingAdjustment captured, BranchInventoryPendingAcceptance accepted, string evidence)
+        BranchInventoryPendingAdjustment captured, BranchInventoryPendingAcceptance accepted)
     {
         BindScope(cmd, scope, captured.StockLocationId);
         cmd.Parameters.AddWithValue("$key", captured.IdempotencyKey);
@@ -224,7 +227,6 @@ public sealed class BranchInventoryPendingAdjustments(
         cmd.Parameters.AddWithValue("$database", captured.DatabaseInstanceId.ToString("D"));
         cmd.Parameters.AddWithValue("$digest", captured.PayloadSha256);
         cmd.Parameters.AddWithValue("$batch", accepted.ServerBatchId);
-        cmd.Parameters.AddWithValue("$evidence", Digest(evidence));
     }
 
     private static string Digest(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
