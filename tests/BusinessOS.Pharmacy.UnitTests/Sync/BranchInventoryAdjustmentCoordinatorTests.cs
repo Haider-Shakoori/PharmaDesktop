@@ -144,7 +144,7 @@ public sealed class BranchInventoryAdjustmentCoordinatorTests
             return Task.FromResult<BranchInventoryAdjustmentTransportResult?>(Response);
         }
 
-        public BranchInventoryAdjustmentResult CommitVerified(BranchInventoryAdjustmentOnlineContext context,
+        public Task<BranchInventoryAdjustmentResult> CommitVerifiedAsync(BranchInventoryAdjustmentOnlineContext context,
             BranchInventoryHistoricalAdjustment original, VerifiedBranchAdjustmentAcceptance accepted,
             string receipt, CancellationToken ct)
         {
@@ -152,7 +152,7 @@ public sealed class BranchInventoryAdjustmentCoordinatorTests
             Assert.Equal(Pending, original);
             Assert.Equal(AcceptanceId, accepted.Identity.AcceptanceId);
             Commits++;
-            return BranchInventoryAdjustmentResult.Acknowledged;
+            return Task.FromResult(BranchInventoryAdjustmentResult.Acknowledged);
         }
     }
 

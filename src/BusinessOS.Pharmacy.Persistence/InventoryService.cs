@@ -758,6 +758,7 @@ public sealed class InventoryService : IInventoryService
             number = adjustment.Number,
             branch_id = scope.Branch.BranchId,
             stock_location_id = adjustment.StockLocationId,
+            local_product_batch_id = batch.Id,
             medicine_code = medicine.MedicineCode,
             batch_number = batch.BatchNumber,
             quantity_delta = line.QuantityDelta.ToString("0.0000", CultureInfo.InvariantCulture),

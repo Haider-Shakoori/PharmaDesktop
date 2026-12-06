@@ -67,10 +67,9 @@ public interface IBranchInventoryAdjustmentBridge
     Task<BranchInventoryAdjustmentTransportResult?> BeginAuthenticatedSend(
         BranchInventoryAdjustmentOnlineContext context, BranchInventoryAdjustmentDispatch request, CancellationToken ct);
 
-    // Runs synchronously under the same authority fence. The adapter must atomically compare the
-    // original protected row/digest, active database and location, re-verify receipt at commit and
-    // record evidence without replacing or deleting the original. It returns Deferred on drift.
-    BranchInventoryAdjustmentResult CommitVerified(
+    // Begins under the authority fence, then rechecks the captured generation in the local transaction
+    // before it records the receipt. The authority lock must not be held across an await.
+    Task<BranchInventoryAdjustmentResult> CommitVerifiedAsync(
         BranchInventoryAdjustmentOnlineContext context, BranchInventoryHistoricalAdjustment original,
         VerifiedBranchAdjustmentAcceptance accepted, string receipt, CancellationToken ct);
 }
@@ -127,21 +126,22 @@ public sealed class BranchInventoryAdjustmentCoordinator(
             if (response is null || response.LocalId != local || response.IdempotencyKey != idempotencyKey)
                 return BranchInventoryAdjustmentResult.Deferred;
 
-            return authority.WithCurrent(context =>
+            var committing = authority.WithCurrent<Task<BranchInventoryAdjustmentResult>?>(context =>
             {
                 ct.ThrowIfCancellationRequested();
                 if (context.AccessStamp != sent.Stamp || context.FreshGrant.Revision != sent.Revision ||
                     !Allows(pending, context))
-                    return BranchInventoryAdjustmentResult.Deferred;
+                    return null;
                 var binding = new BranchAdjustmentAcceptanceExpectation(pending.DatabaseInstanceId, pending.BranchId,
                     pending.StockLocationId, mapping.ServerProductBatchId, idempotencyKey, local,
                     pending.OriginalPayloadSha256, pending.StagingRevision, pending.StagedAt);
                 var accepted = verifier.Verify(response.Receipt, binding, pending.HistoricalGrant,
                     context.FreshGrant, context.Session, context.TrustedNow, pending.PreviouslyVerifiedAcceptance);
                 if (accepted.Identity.AcceptanceId != response.AcceptanceId || accepted.Identity.ServerId != response.ServerId)
-                    return BranchInventoryAdjustmentResult.Deferred;
-                return bridge.CommitVerified(context, pending, accepted, response.Receipt, ct);
+                    return null;
+                return bridge.CommitVerifiedAsync(context, pending, accepted, response.Receipt, ct);
             });
+            return committing is null ? BranchInventoryAdjustmentResult.Deferred : await committing.ConfigureAwait(false);
         }
         catch (Exception e) when (e is UnauthorizedAccessException or CryptographicException or HttpRequestException or
             CloudSyncAuthorizationException or CloudSyncTransportException)
