@@ -3,7 +3,9 @@ using BusinessOS.Pharmacy.Application.Abstractions.Persistence;
 using BusinessOS.Pharmacy.Infrastructure;
 using BusinessOS.Pharmacy.Infrastructure.Storage;
 using BusinessOS.Pharmacy.Persistence;
-using BusinessOS.Pharmacy.Persistence.Entities;
+using BusinessOS.Pharmacy.Application.Abstractions.Authentication;
+using BusinessOS.Pharmacy.Application.Abstractions.Inventory;
+using BusinessOS.Pharmacy.Domain.Authentication;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
@@ -20,37 +22,41 @@ public sealed class BranchInventoryPendingAdjustmentsTests
         {
             var services = new ServiceCollection();
             services.AddBusinessOSInfrastructure(new ApplicationPaths(root));
+            services.AddSingleton<IPermissionAuthorizer>(new AllowAllPermissionAuthorizer());
+            services.AddSingleton<IUserSessionService>(new TestUserSessionService());
             services.AddBusinessOSPersistence();
             await using var provider = services.BuildServiceProvider();
             var identity = await provider.GetRequiredService<ILocalDatabaseInitializer>().InitializeAsync("tenant-a");
             var factory = provider.GetRequiredService<IDbContextFactory<PharmacyDbContext>>();
+            var inventory = provider.GetRequiredService<IInventoryService>();
+            await inventory.EnsureDefaultsAsync();
+            var references = await inventory.GetReferenceDataAsync();
+            var branch = Assert.Single(references.Branches).Id;
+            var location = Assert.Single(references.Locations).Id;
             await using (var db = await factory.CreateDbContextAsync())
             {
-                var now = DateTimeOffset.UtcNow;
-                db.Add(new BranchEntity { Id = "branch-a", Name = "Branch", Code = "TEST",
-                    IsActive = true, CreatedAt = now, UpdatedAt = now });
-                db.Add(new StockLocationEntity { Id = "location-a", BranchId = "branch-a", Name = "Stock", Code = "TEST",
-                    Kind = "store", IsActive = true, CreatedAt = now, UpdatedAt = now });
-                await db.SaveChangesAsync();
                 await db.Database.ExecuteSqlRawAsync("""
                     CREATE TABLE branch_inventory_pending_adjustments (
                       idempotency_key TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, branch_id TEXT NOT NULL,
                       stock_location_id TEXT NOT NULL, user_id TEXT NOT NULL, payload TEXT NOT NULL);
+                    """);
+                const string payload = "{\"local_id\":\"adjustment\"}";
+                await db.Database.ExecuteSqlInterpolatedAsync($$"""
                     INSERT INTO branch_inventory_pending_adjustments VALUES
-                      ('test-1', 'tenant-a', 'branch-a', 'location-a', 'staff-a', '{"local_id":"adjustment"}'),
-                      ('test-2', 'tenant-b', 'branch-a', 'location-a', 'staff-a', '{}'),
-                      ('test-3', 'tenant-a', 'branch-a', 'location-a', 'staff-b', '{}'),
-                      ('test-4', 'tenant-a', 'branch-b', 'location-a', 'staff-a', '{}'),
-                      ('test-5', 'tenant-a', 'branch-a', 'location-b', 'staff-a', '{}');
+                      ('test-1', 'tenant-a', {{branch}}, {{location}}, 'staff-a', {{payload}}),
+                      ('test-2', 'tenant-b', {{branch}}, {{location}}, 'staff-a', ''),
+                      ('test-3', 'tenant-a', {{branch}}, {{location}}, 'staff-b', ''),
+                      ('test-4', 'tenant-a', 'branch-b', {{location}}, 'staff-a', ''),
+                      ('test-5', 'tenant-a', {{branch}}, 'location-b', 'staff-a', '');
                     """);
             }
             var originalScope = new BranchInventoryWriteScope("staff-a", new BranchReadScope(
-                "tenant-a", "branch-a", identity.DatabaseInstanceId, Guid.NewGuid(),
-                new HashSet<string>(StringComparer.Ordinal) { "location-a" }));
+                "tenant-a", branch, identity.DatabaseInstanceId, Guid.NewGuid(),
+                new HashSet<string>(StringComparer.Ordinal) { location }));
             var gate = new Gate(originalScope);
             var verifier = new Verifier();
             var queue = new BranchInventoryPendingAdjustments(factory, gate, verifier);
-            var item = Assert.Single(await queue.ReadAsync("location-a", 10));
+            var item = Assert.Single(await queue.ReadAsync(location, 10));
             Assert.Equal("test-1", item.IdempotencyKey);
             Assert.True(item.RequiresExactServerBatchMapping);
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() => queue.ReadAsync("location-b", 10));
@@ -71,7 +77,7 @@ public sealed class BranchInventoryPendingAdjustmentsTests
             };
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() => queue.AcknowledgeAsync(item, "verified"));
             gate.BeforeCommit = null;
-            var refreshed = Assert.Single(await queue.ReadAsync("location-a", 10));
+            var refreshed = Assert.Single(await queue.ReadAsync(location, 10));
             Assert.Equal(item.PayloadSha256, refreshed.PayloadSha256);
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() => queue.AcknowledgeAsync(item, "verified"));
 
@@ -79,7 +85,7 @@ public sealed class BranchInventoryPendingAdjustmentsTests
             Assert.Equal(BranchInventoryPendingAckResult.AlreadyAcknowledged, await queue.AcknowledgeAsync(refreshed, "verified"));
             verifier.Response = valid with { ServerBatchId = "other-server-batch" };
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() => queue.AcknowledgeAsync(refreshed, "verified"));
-            Assert.Empty(await queue.ReadAsync("location-a", 10));
+            Assert.Empty(await queue.ReadAsync(location, 10));
             await using var check = await factory.CreateDbContextAsync();
             await check.Database.OpenConnectionAsync();
             using var cmd = check.Database.GetDbConnection().CreateCommand();
@@ -115,5 +121,51 @@ public sealed class BranchInventoryPendingAdjustmentsTests
         public BranchInventoryPendingAcceptance? Response { get; set; }
         public BranchInventoryPendingAcceptance VerifyAccepted(string evidence) =>
             evidence == "verified" && Response is not null ? Response : throw new UnauthorizedAccessException();
+    }
+    private sealed class AllowAllPermissionAuthorizer : IPermissionAuthorizer
+    {
+        public bool HasPermission(string permission) => true;
+
+        public void Demand(string permission)
+        {
+        }
+    }
+
+    private sealed class TestUserSessionService : IUserSessionService
+    {
+        private static readonly UserSessionSnapshot Session = new(
+            "user-inventory",
+            "tenant-inventory",
+            "activation-inventory",
+            "device-inventory",
+            "Inventory Tester",
+            "inventory@test.local",
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "inventory" },
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "medicines.manage",
+                "inventory.manage",
+                "inventory.adjust",
+                "inventory.status",
+                "pos.sell",
+            },
+            DateTimeOffset.UtcNow.AddMinutes(-1),
+            DateTimeOffset.UtcNow.AddHours(8));
+
+        public UserSessionSnapshot? Current => Session;
+
+        public Task<UserSessionSnapshot> LoginAsync(
+            string email,
+            string password,
+            bool allowOfflineSignIn,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(Session);
+
+        public Task<UserSessionSnapshot> RefreshAsync(
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(Session);
+
+        public Task LogoutAsync(CancellationToken cancellationToken = default) =>
+            Task.CompletedTask;
     }
 }
