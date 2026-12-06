@@ -140,16 +140,7 @@ public sealed class CloudSyncClient : ICloudSyncTransport, IBranchCloudSyncTrans
         using var response = await SendAsync(request, cancellationToken);
         if (revision is not null)
         {
-            using var responseStream = await response.Content.ReadAsStreamAsync(cancellationToken);
-            try
-            {
-                using var document = await JsonDocument.ParseAsync(responseStream, cancellationToken: cancellationToken);
-                return ReadBranchPushResults(document.RootElement, payloadEvents, scopedAdjustments);
-            }
-            catch (JsonException ex)
-            {
-                throw new CloudSyncTransportException("Darmaltoon returned an invalid branch acknowledgement.", false, ex);
-            }
+            return await ReadBranchPushResponseAsync(response.Content, payloadEvents, scopedAdjustments, cancellationToken);
         }
 
         var envelope = await response.Content.ReadFromJsonAsync<PushEnvelope>(
@@ -161,6 +152,52 @@ public sealed class CloudSyncClient : ICloudSyncTransport, IBranchCloudSyncTrans
 
         return envelope.Data.Results.Select(ToPushAcknowledgement).ToList();
     }
+
+    private const int MaxBranchPushResponseBytes = 256 * 1024;
+
+    private async Task<IReadOnlyList<CloudSyncPushAcknowledgement>> ReadBranchPushResponseAsync(
+        HttpContent content, IReadOnlyList<PushEvent> sent, IReadOnlyDictionary<string, string> scopedAdjustments,
+        CancellationToken cancellationToken)
+    {
+        if (content.Headers.ContentLength > MaxBranchPushResponseBytes) throw BranchPushBodyTooLarge();
+
+        // The HttpClient timeout only covers headers in ResponseHeadersRead mode.
+        // Bound the actual decoded body as well as the declared length.
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(_options.TimeoutSeconds));
+        var buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(MaxBranchPushResponseBytes + 1);
+        try
+        {
+            await using var stream = await content.ReadAsStreamAsync(deadline.Token);
+            var count = 0;
+            while (true)
+            {
+                var read = await stream.ReadAsync(buffer.AsMemory(count, MaxBranchPushResponseBytes + 1 - count), deadline.Token);
+                if (read == 0) break;
+                count += read;
+                if (count > MaxBranchPushResponseBytes) throw BranchPushBodyTooLarge();
+            }
+
+            deadline.Token.ThrowIfCancellationRequested();
+            using var document = JsonDocument.Parse(buffer.AsMemory(0, count));
+            return ReadBranchPushResults(document.RootElement, sent, scopedAdjustments);
+        }
+        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested && deadline.IsCancellationRequested)
+        {
+            throw new CloudSyncTransportException("Darmaltoon branch acknowledgement body timed out.", true, ex);
+        }
+        catch (JsonException ex)
+        {
+            throw new CloudSyncTransportException("Darmaltoon returned an invalid branch acknowledgement.", false, ex);
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
+        }
+    }
+
+    private static CloudSyncTransportException BranchPushBodyTooLarge() =>
+        new("Darmaltoon branch acknowledgement exceeds the response size limit.", false);
 
     private static IReadOnlyList<CloudSyncPushAcknowledgement> ReadBranchPushResults(
         JsonElement envelope, IReadOnlyList<PushEvent> sent, IReadOnlyDictionary<string, string> scopedAdjustments)

@@ -124,6 +124,46 @@ public sealed class BranchAdjustmentReceiptTransportTests
         }
     }
 
+    [Fact]
+    public async Task Oversized_stream_without_content_length_is_rejected_before_json_parsing()
+    {
+        const int limit = 256 * 1024;
+        // Deliberately invalid JSON, so an exception from JSON parsing is distinguishable.
+        using var stream = new UnknownLengthStream(Enumerable.Repeat((byte)'!', limit + 4096).ToArray());
+        using var client = new CloudSyncClient(new CloudSyncOptions("https://darmaltoon.com"), new StreamingHandler(stream));
+
+        var error = await Assert.ThrowsAsync<CloudSyncTransportException>(() =>
+            client.PushBranchAsync("fixture", Revision, [Adjustment()]));
+        Assert.False(error.Retryable);
+        Assert.Null(error.InnerException);
+        Assert.Contains("response size limit", error.Message);
+        Assert.Equal(limit + 1, stream.BytesRead);
+    }
+
+    private sealed class UnknownLengthStream(byte[] bytes) : MemoryStream(bytes)
+    {
+        public int BytesRead { get; private set; }
+        public override bool CanSeek => false;
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var read = base.Read(buffer.Span);
+            BytesRead += read;
+            return ValueTask.FromResult(read);
+        }
+    }
+
+    private sealed class StreamingHandler(Stream stream) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var content = new StreamContent(stream);
+            Assert.Null(content.Headers.ContentLength);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
+        }
+    }
+
     private static CloudSyncOutboxItem Adjustment() => new("outbox", "tenant", "7", "inventory.adjusted", Key,
         JsonSerializer.Serialize(new { protocol = "branch_inventory_adjustment_v1", local_id = LocalId, idempotency_key = Key }),
         0, DateTimeOffset.UtcNow);
