@@ -50,7 +50,7 @@ public sealed class StandaloneActivationClient
     public async Task<StandaloneEntitlement> RefreshAsync(
         StandaloneEntitlement current, IStandaloneDeviceKey key, CancellationToken cancellationToken = default)
     {
-        var verified = VerifyEntitlement(current.Token, key.DeviceId);
+        var verified = VerifyEntitlement(current.Token, key);
         if (verified.ActivationId != current.ActivationId)
             throw new CryptographicException("The cached entitlement identity changed.");
         using var challenge = await PostAsync("/refresh/challenge", new
@@ -76,8 +76,7 @@ public sealed class StandaloneActivationClient
         var issued = root.GetProperty("issued_at").GetInt64();
         var expires = root.GetProperty("expires_at").GetInt64();
         var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        var fingerprint = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
-            "ecdsa-p256-sha256\0" + key.PublicKeyPem.Replace("\r\n", "\n", StringComparison.Ordinal).Trim() + "\n"))).ToLowerInvariant();
+        var fingerprint = Fingerprint(key);
         // PHP OpenSSL canonicalizes SPKI PEM with a trailing newline.
         if (Text(root, "purpose") != expectedPurpose || root.GetProperty("v").GetInt32() != 1 ||
             Text(challenge, "domain") != "darmaltoon.device-proof" || challenge.GetProperty("v").GetInt32() != 1 ||
@@ -99,7 +98,7 @@ public sealed class StandaloneActivationClient
 
     private StandaloneEntitlement ReadEntitlement(JsonElement data, IStandaloneDeviceKey key, StandaloneEntitlement? current)
     {
-        var verified = VerifyEntitlement(Text(data, "entitlement_token"), key.DeviceId);
+        var verified = VerifyEntitlement(Text(data, "entitlement_token"), key);
         var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         if (verified.ActivationId != Text(data, "activation_id") || verified.ExpiresAt != data.GetProperty("expires_at").GetInt64() ||
             verified.IssuedAt > now + 300 || verified.ExpiresAt <= now ||
@@ -111,8 +110,9 @@ public sealed class StandaloneActivationClient
         return verified;
     }
 
-    public StandaloneEntitlement VerifyEntitlement(string token, string deviceId)
+    public StandaloneEntitlement VerifyEntitlement(string token, IStandaloneDeviceKey key)
     {
+        var deviceId = key.DeviceId;
         using var signed = VerifyEnvelope(token);
         var root = signed.RootElement;
         var policy = root.GetProperty("policy");
@@ -127,6 +127,7 @@ public sealed class StandaloneActivationClient
         var allowance = policy.GetProperty("offline_verification_seconds").GetInt32();
         if (Text(root, "purpose") != "license_entitlements" || root.GetProperty("v").GetInt32() != 1 ||
             Text(root, "platform") != "windows" || Text(root, "device_id") != deviceId ||
+            Text(root, "device_key_fingerprint") != Fingerprint(key) ||
             Text(policy, "edition") != "desktop_only" || policy.GetProperty("schema_version").GetInt32() != 1 ||
             policy.GetProperty("entitlement_version").GetInt32() != revision || revision < 1 || version < 1 ||
             !policy.GetProperty("desktop").GetBoolean() || policy.GetProperty("web").GetBoolean() ||
@@ -141,6 +142,9 @@ public sealed class StandaloneActivationClient
         return new StandaloneEntitlement(token, Text(root, "tenant_id"), Text(root, "subscription_id"),
             Text(root, "license_id"), version, Text(root, "activation_id"), deviceId, revision, issued, expires, end);
     }
+
+    private static string Fingerprint(IStandaloneDeviceKey key) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+        "ecdsa-p256-sha256\0" + key.PublicKeyPem.Replace("\r\n", "\n", StringComparison.Ordinal).Trim() + "\n"))).ToLowerInvariant();
 
     private JsonDocument VerifyEnvelope(string token)
     {
