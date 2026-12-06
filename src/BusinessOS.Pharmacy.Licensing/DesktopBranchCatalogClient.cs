@@ -83,8 +83,29 @@ public sealed class DesktopBranchCatalogClient(
         return ReadAsync(target, selection.Catalog.Revision, selection.Catalog, (data, _) =>
         {
             ConfirmReadScope(data, selection, branch, stamp);
-            var totals = data.GetProperty("total").EnumerateObject().ToDictionary(property => property.Name,
-                property => property.Value.ValueKind == JsonValueKind.String ? property.Value.GetString()! : property.Value.GetRawText(), StringComparer.Ordinal);
+            if (Text(data, "from", 10) != from.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ||
+                Text(data, "to", 10) != to.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))
+                throw new CryptographicException("The returned dates do not match the requested branch report.");
+            var totals = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var property in data.GetProperty("total").EnumerateObject())
+            {
+                var key = property.Name;
+                if (key is "unvalued_transfer_lines" or "unposted_sales" or "non_afn_lines")
+                {
+                    if (property.Value.ValueKind != JsonValueKind.Number || !property.Value.TryGetInt64(out var count) || count < 0 ||
+                        !totals.TryAdd(key, count.ToString(CultureInfo.InvariantCulture)))
+                        throw new CryptographicException("Invalid branch report count.");
+                }
+                else if (key is "revenue" or "cogs" or "gross_profit" or "expenses" or "net_income" or "cash_balance" or
+                    "physical_stock_value" or "in_transit_value" or "total_stock_value" or "sale_receivables")
+                {
+                    var value = property.Value.ValueKind == JsonValueKind.String ? property.Value.GetString() : null;
+                    if (value is not { Length: > 0 and <= 40 } ||
+                        !decimal.TryParse(value, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint,
+                            CultureInfo.InvariantCulture, out _) || !totals.TryAdd(key, value))
+                        throw new CryptographicException("Invalid AFN amount in branch report.");
+                }
+            }
             return new DesktopBranchFinancialRead(branch, from, to,
                 new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(totals));
         }, cancellationToken);

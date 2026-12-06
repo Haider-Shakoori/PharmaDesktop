@@ -31,12 +31,13 @@ internal static class BranchAssignmentPreview
         {
             Title = "Darmaltoon",
             Width = 500,
+            MaxHeight = 700,
             SizeToContent = SizeToContent.Height,
             ResizeMode = ResizeMode.NoResize,
             WindowStartupLocation = WindowStartupLocation.CenterScreen,
         };
         var panel = new StackPanel { Margin = new Thickness(26) };
-        window.Content = panel;
+        window.Content = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         var language = new ComboBox
         {
             ItemsSource = UiLanguageCatalog.All,
@@ -124,11 +125,30 @@ internal static class BranchAssignmentPreview
             try
             {
                 var accounts = await client.ReadFinancialAsync(choice, begin, finish);
-                accounts.Totals.TryGetValue("revenue", out var revenue);
-                accounts.Totals.TryGetValue("net_income", out var net);
+                var metrics = new (string Key, string Label)[]
+                {
+                    ("revenue", T("Revenue", "عواید", "عاید")),
+                    ("cogs", T("Cost of goods sold", "بهای تمام‌شدهٔ فروش", "د پلورل شویو توکو لګښت")),
+                    ("gross_profit", T("Gross profit", "سود ناخالص", "ناخالصه ګټه")),
+                    ("expenses", T("Expenses", "مصارف", "لګښتونه")),
+                    ("net_income", T("Net income", "عاید خالص", "خالص عاید")),
+                    ("cash_balance", T("Cash balance", "موجودی نقدی", "نغدي موجودي")),
+                    ("sale_receivables", T("Sale receivables", "طلب از فروشات", "د پلور پاتې پورونه")),
+                    ("physical_stock_value", T("Stock on hand", "ارزش موجودی گدام", "د ګدام د موجودۍ ارزښت")),
+                    ("in_transit_value", T("Stock in transit", "ارزش موجودی در انتقال", "د لېږدېدونکو توکو ارزښت")),
+                    ("total_stock_value", T("Total stock value", "ارزش مجموعی موجودی", "د ټولو توکو ارزښت")),
+                };
+                var cautions = new (string Key, string Label)[]
+                {
+                    ("unposted_sales", T("Unposted sales", "فروشات ثبت‌نشده در دفتر", "په دفتر کې نه ثبت شوی پلور")),
+                    ("unvalued_transfer_lines", T("Transfer lines without a value", "اقلام انتقالی بدون ارزش", "بې ارزښته لېږدیز توکي")),
+                    ("non_afn_lines", T("Non-AFN entries excluded", "اقلام غیر افغانی شامل نیست", "له افغانۍ پرته ثبتونه نه دي شامل")),
+                };
                 var unknown = T("Unavailable", "ناموجود", "نشته");
-                report.Text = T("Revenue: ", "عواید: ", "عاید: ") + (revenue ?? unknown) +
-                    " | " + T("Net income: ", "عاید خالص: ", "خالص عاید: ") + (net ?? unknown);
+                report.Text = string.Join(Environment.NewLine, metrics.Select(item => item.Label + ": " +
+                    (accounts.Totals.TryGetValue(item.Key, out var amount) ? amount + " AFN" : unknown))
+                    .Concat(cautions.Where(item => accounts.Totals.TryGetValue(item.Key, out var count) && count != "0")
+                        .Select(item => item.Label + ": " + accounts.Totals[item.Key])));
             }
             catch (Exception)
             {
@@ -188,6 +208,8 @@ internal static class BranchAssignmentPreview
                 Render();
             }
         };
+        from.SelectedDateChanged += (_, _) => ClearSummaries();
+        to.SelectedDateChanged += (_, _) => ClearSummaries();
         language.SelectionChanged += (_, _) => { ClearSummaries(); Render(); };
         loadReports.Click += async (_, _) => await ReadSummariesAsync();
         window.Loaded += async (_, _) => await ReadAsync();

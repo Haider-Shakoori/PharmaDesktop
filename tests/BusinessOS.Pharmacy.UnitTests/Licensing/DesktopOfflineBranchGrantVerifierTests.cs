@@ -209,9 +209,10 @@ public sealed class DesktopOfflineBranchGrantVerifierTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Financial_read_uses_selected_branch_and_discards_in_flight_selection_change(bool switchBranch)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task Financial_read_checks_dates_and_discards_in_flight_selection_change(bool switchBranch, bool wrongDates)
     {
         var now = DateTimeOffset.UtcNow;
         var signed = new UserSessionSnapshot("12", "tenant-a", "activation-a", "device-a", "Fixture",
@@ -231,16 +232,25 @@ public sealed class DesktopOfflineBranchGrantVerifierTests
                 selection.Select("branch-b");
                 selection.Select("branch-a");
             }
-            return new { data = new { branch_id = "branch-a", scope_revision = revision, total = new { revenue = "12.00" } } };
+            return new { data = new { branch_id = "branch-a", scope_revision = revision, from = wrongDates ? "2026-12-02" : "2026-12-01",
+                to = "2026-12-02", total = new { revenue = "12.00", net_income = "-2.0000", unposted_sales = 3, payables = "999.00" } } };
         }));
         var reader = new DesktopBranchCatalogClient(http,
             new FixedSessionStore(new DesktopSessionState("fixture-access", signed, now, now, null)), new FixedVerifier(signed));
         var from = new DateOnly(2026, 12, 1);
         var to = new DateOnly(2026, 12, 2);
-        if (switchBranch)
+        if (switchBranch || wrongDates)
+        {
             await Assert.ThrowsAsync<CryptographicException>(() => reader.ReadFinancialAsync(selection, from, to));
+        }
         else
-            Assert.Equal("12.00", (await reader.ReadFinancialAsync(selection, from, to)).Totals["revenue"]);
+        {
+            var totals = (await reader.ReadFinancialAsync(selection, from, to)).Totals;
+            Assert.Equal("12.00", totals["revenue"]);
+            Assert.Equal("-2.0000", totals["net_income"]);
+            Assert.Equal("3", totals["unposted_sales"]);
+            Assert.False(totals.ContainsKey("payables"));
+        }
     }
 
     [Fact]

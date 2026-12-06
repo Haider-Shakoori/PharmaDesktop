@@ -38,7 +38,8 @@ public sealed class BranchPosWriteTests
             Assert.Equal(1, await CountOutboxAsync(root));
             Assert.Equal(3m, await AvailableAsync(provider, fixture.FirstLocation));
 
-            fixture.Authority.Scope = fixture.Authority.Scope with
+            var firstScope = fixture.Authority.Scope;
+            fixture.Authority.Scope = firstScope with
             {
                 BranchId = "branch-other", AccessStamp = Guid.NewGuid(),
                 AllowedLocationIds = new HashSet<string>(StringComparer.Ordinal) { fixture.OtherLocation },
@@ -50,6 +51,24 @@ public sealed class BranchPosWriteTests
             Assert.Equal(1, await CountSalesAsync(root));
             Assert.Equal(1, await CountOutboxAsync(root));
             Assert.Equal(3m, await AvailableAsync(provider, fixture.FirstLocation));
+
+            // Synthetic imported row with contradictory local branch/location metadata.
+            fixture.Authority.Scope = firstScope with { AccessStamp = Guid.NewGuid() };
+            await using var db = new SqliteConnection(new SqliteConnectionStringBuilder
+                { DataSource = new ApplicationPaths(root).DatabasePath }.ToString());
+            await db.OpenAsync();
+            await using var update = db.CreateCommand();
+            update.CommandText = "UPDATE product_batches SET branch_id = 'branch-other' WHERE stock_location_id = $location";
+            update.Parameters.AddWithValue("$location", fixture.FirstLocation);
+            Assert.Equal(1, await update.ExecuteNonQueryAsync());
+
+            Assert.Empty(await fixture.Pos.GetTopProductsAsync(fixture.FirstLocation));
+            Assert.Empty(await fixture.Pos.SearchProductsAsync(new PosProductSearchFilter("Synthetic", fixture.FirstLocation)));
+            Assert.Empty(await fixture.Pos.SearchSalesAsync(new SaleSearchFilter()));
+            Assert.Null(await fixture.Pos.GetSaleAsync(sale.Sale.Id));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => fixture.Pos.CheckoutAsync(request));
+            Assert.Equal(1, await CountSalesAsync(root));
+            Assert.Equal(1, await CountOutboxAsync(root));
         }
         finally
         {
