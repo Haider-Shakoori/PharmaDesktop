@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using BusinessOS.Pharmacy.Application.Abstractions.Time;
 using BusinessOS.Pharmacy.Domain.Authentication;
 using BusinessOS.Pharmacy.Licensing;
 using NSec.Cryptography;
@@ -129,6 +130,60 @@ public sealed class DesktopOfflineBranchGrantVerifierTests
                 RequestMessage = request,
                 Content = new StringContent(JsonSerializer.Serialize(handle(request))),
             });
+    }
+
+    [Fact]
+    public void Protected_storage_does_not_revive_an_expired_grant_on_clock_rollback()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var server = Key.Create(SignatureAlgorithm.Ed25519);
+        using var paths = new ProtectedWindowsStateStoreTests.TestPaths();
+        var clock = new TestClock(DateTimeOffset.FromUnixTimeSeconds(1796568000));
+        var epoch = clock.UtcNow.ToUnixTimeSeconds();
+        var lease = Sign(server, new
+        {
+            v = 1, purpose = "offline_lease", tenant_id = "tenant-a", activation_id = "activation-a", device_id = "device-a",
+            platform = "windows", license_id = "license-a", license_version = 1, subscription_id = "sub-a",
+            issued_at = epoch - 120, expires_at = epoch + 600,
+        });
+        var access = Sign(server, new
+        {
+            v = 1, purpose = "desktop_access", tenant_id = "tenant-a", activation_id = "activation-a", device_id = "device-a",
+            user_id = 12, session_version = 2, permissions = new[] { "inventory.view" },
+            issued_at = epoch - 120, expires_at = epoch + 600,
+        });
+        var grant = Sign(server, new
+        {
+            v = 1, purpose = "desktop_branch_offline", schema_version = 1, tenant_id = "tenant-a", user_id = "12",
+            activation_id = "activation-a", device_id = "device-a", platform = "windows", license_id = "license-a",
+            license_version = 1, subscription_id = "sub-a", session_version = 2, mode = "assigned", revision = new string('a', 64),
+            branch_ids = new[] { "branch-a" }, location_ids = new[] { "location-a" },
+            locations = new[] { new { id = "location-a", branch_id = "branch-a" } }, permissions = new[] { "inventory.view" },
+            issued_at = epoch - 1, expires_at = epoch + 120,
+            session_sha256 = Digest(access), activation_lease_sha256 = Digest(lease),
+        });
+        var verifier = new DesktopOfflineBranchGrantVerifier(Convert.ToBase64String(server.PublicKey.Export(KeyBlobFormat.RawPublicKey)));
+        var store = new WindowsOfflineBranchGrantStore(paths, verifier, clock);
+        File.WriteAllText(paths.ActivationStatePath, "original activation fixture");
+        Assert.Null(store.ReadCurrent(lease, access));
+        store.SaveOnlineGrant(grant, lease, access);
+        Assert.Equal("branch-a", Assert.Single(store.ReadCurrent(lease, access)!.BranchIds));
+        var ciphertext = File.ReadAllBytes(Path.Combine(paths.LicensingDirectory, DetachedProtectedAggregateStore.OfflineBranchGrantStateName));
+        Assert.DoesNotContain(grant, Encoding.UTF8.GetString(ciphertext));
+        clock.UtcNow = DateTimeOffset.FromUnixTimeSeconds(epoch + 121);
+        Assert.Throws<CryptographicException>(() => store.ReadCurrent(lease, access));
+
+        // A new process/store instance cannot undo the protected expired observation.
+        clock.UtcNow = DateTimeOffset.FromUnixTimeSeconds(epoch + 60);
+        var restarted = new WindowsOfflineBranchGrantStore(paths, verifier, clock);
+        Assert.Throws<CryptographicException>(() => restarted.ReadCurrent(lease, access));
+        Assert.Throws<CryptographicException>(() => restarted.SaveOnlineGrant(grant, lease, access));
+        Assert.Equal("original activation fixture", File.ReadAllText(paths.ActivationStatePath));
+    }
+
+    private sealed class TestClock(DateTimeOffset now) : IClock
+    {
+        public DateTimeOffset UtcNow { get; set; } = now;
     }
 
     private static string Sign(Key server, object claims)

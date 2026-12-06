@@ -35,6 +35,7 @@ public sealed class DetachedProtectedAggregateStore
     private const string RehearsalStateName = "licensing-v2-aggregate.rehearsal.bin";
     public const string LanAuthorityStateName = "lan-license-authority.v1.bin";
     public const string StandaloneStateName = "standalone-v2.activation.bin";
+    public const string OfflineBranchGrantStateName = "offline-branch-grant.v1.bin";
     public const string ConnectedStateName = "connected-v2.activation.bin";
     private const int DigestLength = 64;
     private const int MaximumPlaintext = 64 * 1024;
@@ -58,6 +59,9 @@ public sealed class DetachedProtectedAggregateStore
 
     public static DetachedProtectedAggregateStore ForConnectedActivation(string trustedDirectory, IProtectedAggregateCodec codec) =>
         new(trustedDirectory, codec, ConnectedStateName);
+
+    public static DetachedProtectedAggregateStore ForOfflineBranchGrant(string trustedDirectory, IProtectedAggregateCodec codec) =>
+        new(trustedDirectory, codec, OfflineBranchGrantStateName);
 
     private DetachedProtectedAggregateStore(string trustedDirectory, IProtectedAggregateCodec codec, string stateName)
     {

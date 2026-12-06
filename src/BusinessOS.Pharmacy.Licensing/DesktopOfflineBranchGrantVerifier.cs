@@ -66,7 +66,7 @@ public sealed class DesktopOfflineBranchGrantVerifier(string signingPublicKey)
             throw Invalid();
 
         return new VerifiedOfflineBranchGrant(Text(g, "tenant_id"), userId, Text(g, "activation_id"),
-            Text(g, "device_id"), revision, DateTimeOffset.FromUnixTimeSeconds(expires),
+            Text(g, "device_id"), revision, DateTimeOffset.FromUnixTimeSeconds(issued), DateTimeOffset.FromUnixTimeSeconds(expires),
             Array.AsReadOnly(branches.Order(StringComparer.Ordinal).ToArray()),
             new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(locations),
             Array.AsReadOnly(permissions.Order(StringComparer.Ordinal).ToArray()));
@@ -128,5 +128,5 @@ public sealed class DesktopOfflineBranchGrantVerifier(string signingPublicKey)
 }
 
 public sealed record VerifiedOfflineBranchGrant(
-    string TenantId, long UserId, string ActivationId, string DeviceId, string Revision, DateTimeOffset ExpiresAt,
+    string TenantId, long UserId, string ActivationId, string DeviceId, string Revision, DateTimeOffset IssuedAt, DateTimeOffset ExpiresAt,
     IReadOnlyList<string> BranchIds, IReadOnlyDictionary<string, string> LocationBranches, IReadOnlyList<string> Permissions);
