@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using BusinessOS.Pharmacy.Application.Abstractions.Authentication;
 using BusinessOS.Pharmacy.Application.Abstractions.Persistence;
 using BusinessOS.Pharmacy.Application.Abstractions.Purchasing;
@@ -399,6 +400,14 @@ public sealed class PurchasingService : IPurchasingService
             throw new ArgumentOutOfRangeException(nameof(request.Lines));
         }
 
+        if (_branchAuthority is not null)
+        {
+            // Own an immutable snapshot for both fingerprinting and the later writes.
+            request = request with { Lines = request.Lines.ToArray() };
+            if (request.BranchOperationId is not { } op || op == Guid.Empty)
+                throw new ArgumentException("A stable operation ID is required for a branch purchase.", nameof(request));
+        }
+
         if (!PaymentMethods.Contains(request.PaymentMethod))
         {
             throw new ArgumentException("Unsupported supplier payment method.", nameof(request.PaymentMethod));
@@ -434,10 +443,27 @@ public sealed class PurchasingService : IPurchasingService
 
         await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
         await using var transaction = await InventoryWriteTransaction.BeginAsync(context, cancellationToken);
+        BranchPurchaseReplay? replay = null;
         if (branch is not null)
         {
             if (session?.UserId != actorId) throw BranchDenied();
             await VerifyBranchDatabaseAsync(context, branch, session, "purchases.manage", includesPayment, cancellationToken);
+            replay = BuildBranchPurchaseReplay(branch, request);
+            var existing = await context.Set<GoodsReceiptEntity>().AsNoTracking()
+                .Where(x => x.Id == replay.ReceiptId)
+                .Select(x => new { x.PurchaseOrderId, x.IdempotencyKey, x.StockLocationId, x.CreatedBy, x.Status, x.InventoryPostedAt })
+                .SingleOrDefaultAsync(cancellationToken);
+
+            if (existing is not null)
+            {
+                if (!StringComparer.Ordinal.Equals(existing.IdempotencyKey, replay.Fingerprint) ||
+                    existing.StockLocationId != branch.StockLocationId || existing.CreatedBy != actorId ||
+                    existing.Status != "posted" || existing.InventoryPostedAt is null)
+                    throw BranchDenied();
+
+                await CommitPurchaseAsync(context, transaction, branch, session, "purchases.manage", includesPayment, cancellationToken);
+                return existing.PurchaseOrderId;
+            }
         }
 
         var supplier = await context.Set<SupplierEntity>()
@@ -542,7 +568,8 @@ public sealed class PurchasingService : IPurchasingService
 
         var receipt = new GoodsReceiptEntity
         {
-            Id = Guid.CreateVersion7().ToString(),
+            Id = replay?.ReceiptId ?? Guid.CreateVersion7().ToString(),
+            IdempotencyKey = replay?.Fingerprint,
             PurchaseOrderId = order.Id,
             SupplierId = supplier.Id,
             ReceiptNumber = CreateDocumentNumber("GRN", now),
@@ -1159,6 +1186,59 @@ public sealed class PurchasingService : IPurchasingService
         await context.SaveChangesAsync(cancellationToken);
         await CommitPurchaseAsync(context, transaction, null, null, "inventory.manage", false, cancellationToken);
     }
+
+    // The immutable PK is the operation index, independent of branch/user, so using
+    // the same retry ID after changing scope cannot silently create a second receipt.
+    // Other installed workflows generate v7 receipt IDs and cannot claim this v8 namespace.
+    private static BranchPurchaseReplay BuildBranchPurchaseReplay(BranchPurchaseReceiptScope branch,
+        CompletePurchaseRequest request)
+    {
+        var operationId = request.BranchOperationId!.Value;
+        var idHash = SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            Domain = "darmaltoon-branch-quick-purchase-receipt-v1",
+            branch.TenantId,
+            Operation = operationId
+        }));
+        idHash[6] = (byte)((idHash[6] & 0x0f) | 0x80);
+        idHash[8] = (byte)((idHash[8] & 0x3f) | 0x80);
+        var fingerprint = SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            Domain = "darmaltoon-branch-quick-purchase-binding-v1",
+            branch.TenantId,
+            branch.DatabaseInstanceId,
+            branch.UserId,
+            branch.ActivationId,
+            branch.DeviceId,
+            branch.BranchId,
+            branch.StockLocationId,
+            Operation = operationId,
+            request.SupplierId,
+            request.OrderDate,
+            Currency = request.Currency.Trim().ToUpperInvariant(),
+            Notes = NormalizeOptional(request.Notes, 2000),
+            PaymentAmount = ScaleMoney(request.PaymentAmount).ToString("F4", CultureInfo.InvariantCulture),
+            PaymentMethod = request.PaymentMethod.Trim().ToLowerInvariant(),
+            PaymentReference = NormalizeOptional(request.PaymentReference, 160),
+            PaymentNotes = NormalizeOptional(request.PaymentNotes, 2000),
+            Lines = request.Lines.Select(x => new
+            {
+                x.MedicineId,
+                Quantity = ScaleQuantity(x.Quantity).ToString("F4", CultureInfo.InvariantCulture),
+                UnitCost = ScaleMoney(x.UnitCost).ToString("F4", CultureInfo.InvariantCulture),
+                DiscountAmount = ScaleMoney(x.DiscountAmount).ToString("F4", CultureInfo.InvariantCulture),
+                LandedCostAllocated = ScaleMoney(x.LandedCostAllocated).ToString("F4", CultureInfo.InvariantCulture),
+                BatchNumber = NormalizeOptional(x.BatchNumber, 120),
+                x.ExpiresAt,
+                SalePrice = x.SalePrice is null ? null : ScaleMoney(x.SalePrice.Value).ToString("F4", CultureInfo.InvariantCulture)
+            }).ToArray()
+        }));
+
+        return new BranchPurchaseReplay(new Guid(idHash.AsSpan(0, 16), bigEndian: true).ToString(),
+            $"branch-quick-purchase-v1:{Convert.ToHexString(fingerprint)}");
+    }
+
+    private sealed record BranchPurchaseReplay(string ReceiptId, string Fingerprint);
 
     private async Task CommitPurchaseAsync(PharmacyDbContext context, SqliteTransaction transaction,
         BranchPurchaseReceiptScope? branch, UserSessionSnapshot? session, string permission, bool includesPayment,

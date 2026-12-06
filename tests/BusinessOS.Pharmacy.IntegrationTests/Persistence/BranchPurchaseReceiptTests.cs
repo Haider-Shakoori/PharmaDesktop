@@ -25,11 +25,32 @@ public sealed class BranchPurchaseReceiptTests
         {
             await using var provider = BuildProvider(root);
             var fixture = await PrepareAsync(provider, root);
-            var order = await fixture.Service.CompletePurchaseAsync(Request(fixture, 3m));
+            var request = Request(fixture, 3m);
+            var attempts = await Task.WhenAll(
+                Task.Run(() => fixture.Service.CompletePurchaseAsync(request)),
+                Task.Run(() => fixture.Service.CompletePurchaseAsync(request)));
+            var order = attempts[0];
+            Assert.Equal(order, attempts[1]);
+            var restartedService = new PurchasingService(provider.GetRequiredService<IDbContextFactory<PharmacyDbContext>>(),
+                provider.GetRequiredService<IPermissionAuthorizer>(), fixture.Sessions, provider.GetRequiredService<IClock>(),
+                provider.GetRequiredService<StockLedger>(), branchAuthority: fixture.Authority);
+            fixture.Authority.Scope = fixture.Authority.Scope with { AccessStamp = Guid.NewGuid() };
+            Assert.Equal(order, await restartedService.CompletePurchaseAsync(request with
+            {
+                PaymentAmount = 3.0000m,
+                Currency = "afn",
+                Lines = [request.Lines[0] with { Quantity = 4.0000m }],
+            }));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+                restartedService.CompletePurchaseAsync(request with { PaymentAmount = 4m }));
+            await Assert.ThrowsAsync<ArgumentException>(() =>
+                restartedService.CompletePurchaseAsync(request with { BranchOperationId = null }));
             Assert.Equal("loc-other", Assert.Single((await fixture.Service.GetReferenceDataAsync()).StockLocations).Id);
             Assert.Equal(0, await CountAsync(root, "SELECT COUNT(*) FROM product_batches WHERE stock_location_id <> 'loc-other'"));
             Assert.Equal(1, await CountAsync(root, "SELECT COUNT(*) FROM product_batches WHERE branch_id = 'branch-other'"));
             Assert.Equal(1, await CountAsync(root, "SELECT COUNT(*) FROM supplier_payments"));
+            Assert.Equal(4m, Assert.Single(await provider.GetRequiredService<IInventoryService>()
+                .SearchBatchesAsync(new InventoryBatchFilter(StockLocationId: "loc-other"))).AvailableQuantity);
             var receipt = (string)(await ScalarAsync(root, "SELECT id FROM goods_receipts"))!;
             await fixture.Service.PostGoodsReceiptAsync(receipt, "loc-other");
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() => fixture.Service.GetOrderAsync(order));
@@ -39,6 +60,8 @@ public sealed class BranchPurchaseReceiptTests
             };
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
                 fixture.Service.PostGoodsReceiptAsync(receipt, fixture.DefaultLocation));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+                fixture.Service.CompletePurchaseAsync(request));
             Assert.Equal(1, await CountAsync(root, "SELECT COUNT(*) FROM goods_receipts"));
             Assert.Equal(1, await CountAsync(root, "SELECT COUNT(*) FROM cloud_sync_outbox WHERE event_type = 'goods.receipt.posted'"));
         }
@@ -109,7 +132,8 @@ public sealed class BranchPurchaseReceiptTests
     private static CompletePurchaseRequest Request(Fixture fixture, decimal payment) => new(
         "supplier-synthetic", new DateOnly(2026, 12, 6), "AFN", null, payment, "cash", null, null,
         [new CompletePurchaseLineRequest(fixture.Medicine, 4m, 10m, BatchNumber: "SYNTHETIC",
-            ExpiresAt: new DateOnly(2099, 1, 1))]);
+            ExpiresAt: new DateOnly(2099, 1, 1))])
+        { BranchOperationId = Guid.NewGuid() };
 
     private static async Task<Fixture> PrepareAsync(ServiceProvider provider, string root)
     {
