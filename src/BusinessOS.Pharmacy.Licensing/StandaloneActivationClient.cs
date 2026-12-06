@@ -14,11 +14,17 @@ public sealed class StandaloneActivationClient
     private readonly HttpClient _http;
     private readonly string _signingPublicKey;
 
+    // Production composition must use the non-redirecting factory below.
     public StandaloneActivationClient(HttpClient http, string signingPublicKey)
     {
         _http = http;
         _signingPublicKey = signingPublicKey;
     }
+
+    public static HttpClient CreateLicensingHttpClient() => new(new HttpClientHandler { AllowAutoRedirect = false })
+    {
+        Timeout = TimeSpan.FromSeconds(15),
+    };
 
     public async Task<StandaloneEntitlement> ActivateAsync(
         string licenseKey, IStandaloneDeviceKey key, CancellationToken cancellationToken = default)
@@ -71,7 +77,7 @@ public sealed class StandaloneActivationClient
         var expires = root.GetProperty("expires_at").GetInt64();
         var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         var fingerprint = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
-            "ecdsa-p256-sha256\0" + key.PublicKeyPem.Trim() + "\n"))).ToLowerInvariant();
+            "ecdsa-p256-sha256\0" + key.PublicKeyPem.Replace("\r\n", "\n", StringComparison.Ordinal).Trim() + "\n"))).ToLowerInvariant();
         // PHP OpenSSL canonicalizes SPKI PEM with a trailing newline.
         if (Text(root, "purpose") != expectedPurpose || root.GetProperty("v").GetInt32() != 1 ||
             Text(challenge, "domain") != "darmaltoon.device-proof" || challenge.GetProperty("v").GetInt32() != 1 ||
