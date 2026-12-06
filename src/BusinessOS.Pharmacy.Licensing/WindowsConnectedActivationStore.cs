@@ -31,6 +31,8 @@ public sealed class WindowsConnectedActivationStore
         return stored.Token;
     }
 
+    public string? ReadIdentityForOnlineVerification(IStandaloneDeviceKey key) => Read(key)?.Token;
+
     public void SaveOnlineEntitlement(string token, IStandaloneDeviceKey key)
     {
         var next = _verifier.ReadConnectedLease(token, key);
@@ -38,9 +40,9 @@ public sealed class WindowsConnectedActivationStore
         if (prior is not null &&
             (next.TenantId != prior.Lease.TenantId || next.SubscriptionId != prior.Lease.SubscriptionId ||
              next.ActivationId != prior.Lease.ActivationId || next.LicenseId != prior.Lease.LicenseId ||
-             next.LicenseVersion != prior.Lease.LicenseVersion || next.Revision != prior.Lease.Revision ||
+             next.LicenseVersion != prior.Lease.LicenseVersion || next.Revision < prior.Lease.Revision || next.Edition != prior.Lease.Edition ||
              next.Fingerprint != prior.Lease.Fingerprint || next.IssuedAt < prior.Lease.IssuedAt ||
-             (next.IssuedAt == prior.Lease.IssuedAt && !string.Equals(prior.Token, token, StringComparison.Ordinal))))
+             (next.Revision == prior.Lease.Revision && next.IssuedAt == prior.Lease.IssuedAt && !string.Equals(prior.Token, token, StringComparison.Ordinal))))
             throw new CryptographicException("Connected activation scope changed or is older than the protected state.");
 
         if (prior is not null && string.Equals(prior.Token, token, StringComparison.Ordinal))

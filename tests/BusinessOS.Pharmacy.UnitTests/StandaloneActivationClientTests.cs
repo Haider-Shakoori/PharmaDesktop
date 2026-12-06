@@ -349,6 +349,60 @@ public sealed class StandaloneActivationClientTests
             StandaloneActivationClient.CreateLoopbackPreview(18443, new string('A', 64), Convert.ToBase64String(new byte[31])));
     }
 
+    [Theory]
+    [InlineData("valid", 2)]
+    [InlineData("wrong_prior_token", 1)]
+    [InlineData("wrong_revision", 2)]
+    public async Task Connected_refresh_accepts_only_the_exact_proof_bound_successor(string scenario, int expectedCalls)
+    {
+        using var server = Key.Create(SignatureAlgorithm.Ed25519);
+        using var device = new FixtureDevice();
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var fp = Hash("ecdsa-p256-sha256\0" + device.PublicKeyPem.Trim() + "\n");
+        string Lease(int rev, long issued, long expires) => Sign(server, new
+        {
+            v = 1, purpose = "license_entitlements", tenant_id = "tenant-a", subscription_id = "sub-a",
+            activation_id = "activation-a", license_id = "license-a", license_version = 1, entitlement_version = rev,
+            device_id = device.DeviceId, device_key_fingerprint = fp, platform = "windows", subscription_status = "active",
+            issued_at = issued, published_at = issued - 1, expires_at = expires, subscription_expires_at = now + 3600,
+            policy = new { schema_version = 1, entitlement_version = rev, edition = "all_in_one",
+                desktop = true, desktop_cloud_sync = true, web = true, mobile = true, max_windows_devices = 3,
+                offline_verification_seconds = 3600 },
+        });
+        var prior = Lease(1, now - 180, now - 60);
+        var successor = Lease(scenario == "wrong_revision" ? 3 : 2, now, now + 360);
+        var proof = new
+        {
+            domain = "darmaltoon.device-proof", v = 1, challenge_id = "fixture", nonce = "fixture",
+            intent = "refresh_connected_entitlement", tenant_id = "tenant-a", activation_id = "activation-a",
+            device_id = device.DeviceId, platform = "windows", key_algorithm = "ecdsa-p256-sha256", key_fingerprint = fp,
+            request_digest = Hash("darmaltoon.connected-refresh.v1\0" + (scenario == "wrong_prior_token" ? "another-token" : prior)),
+            issued_at = now, expires_at = now + 90,
+        };
+        var payload = JsonSerializer.Serialize(proof);
+        var challenge = Sign(server, new
+        {
+            v = 1, purpose = "standalone_device_refresh_challenge", challenge = proof, license_id = "license-a",
+            license_version = 1, entitlement_version = 2, issued_at = now, expires_at = now + 90,
+        });
+        var calls = 0;
+        using var http = new HttpClient(new Handler(async request =>
+        {
+            using var doc = JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
+            Assert.Equal(prior, doc.RootElement.GetProperty("entitlement_token").GetString());
+            if (++calls == 1)
+                return new { data = new { challenge_token = challenge, signing_payload = payload, expires_at = now + 90 } };
+            Assert.True(device.Verify(payload, Convert.FromBase64String(doc.RootElement.GetProperty("signature").GetString()!)));
+            return new { data = new { activation_id = "activation-a", entitlement_token = successor, expires_at = now + 360 } };
+        }));
+        var client = new StandaloneActivationClient(http, Convert.ToBase64String(server.PublicKey.Export(KeyBlobFormat.RawPublicKey)));
+        if (scenario == "valid")
+            Assert.Equal(successor, await client.RefreshConnectedAsync(prior, device));
+        else
+            await Assert.ThrowsAsync<CryptographicException>(() => client.RefreshConnectedAsync(prior, device));
+        Assert.Equal(expectedCalls, calls);
+    }
+
     private static string Hash(string value) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
 
     private static string Sign(Key server, object claims)

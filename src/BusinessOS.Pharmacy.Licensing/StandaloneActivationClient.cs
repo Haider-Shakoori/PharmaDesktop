@@ -99,11 +99,13 @@ public sealed partial class StandaloneActivationClient
             entitlement_token = current.Token, device_id = key.DeviceId,
         }, cancellationToken);
         var (challengeToken, signature) = ReadProof(challenge.RootElement.GetProperty("data"), key, "refresh_entitlement", verified);
+        using var signedChallenge = VerifyEnvelope(challengeToken);
+        var releasedRevision = signedChallenge.RootElement.GetProperty("entitlement_version").GetInt32();
         using var response = await PostAsync("/refresh/complete", new
         {
             entitlement_token = current.Token, device_id = key.DeviceId, challenge_token = challengeToken, signature,
         }, cancellationToken);
-        return ReadEntitlement(response.RootElement.GetProperty("data"), key, verified);
+        return ReadEntitlement(response.RootElement.GetProperty("data"), key, verified, releasedRevision);
     }
 
     private (string Token, string Signature) ReadProof(JsonElement response, IStandaloneDeviceKey key, string intent, StandaloneEntitlement? current, string? activationMode = null)
@@ -133,12 +135,14 @@ public sealed partial class StandaloneActivationClient
         if (current is not null &&
             (Text(challenge, "activation_id") != current.ActivationId || Text(challenge, "tenant_id") != current.TenantId ||
              Text(root, "license_id") != current.LicenseId || root.GetProperty("license_version").GetInt32() != current.LicenseVersion ||
-             root.GetProperty("entitlement_version").GetInt32() != current.Revision))
+             root.GetProperty("entitlement_version").GetInt32() < current.Revision ||
+             (root.GetProperty("entitlement_version").GetInt32() > current.Revision &&
+              Text(challenge, "request_digest") != Digest("darmaltoon.standalone-refresh.v1\0" + current.Token))))
             throw new CryptographicException("The device proof scope changed.");
         return (token, Convert.ToBase64String(key.Sign(payload)));
     }
 
-    private StandaloneEntitlement ReadEntitlement(JsonElement data, IStandaloneDeviceKey key, StandaloneEntitlement? current)
+    private StandaloneEntitlement ReadEntitlement(JsonElement data, IStandaloneDeviceKey key, StandaloneEntitlement? current, int? releaseRevision = null)
     {
         var verified = VerifyEntitlement(Text(data, "entitlement_token"), key);
         var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
@@ -146,7 +150,9 @@ public sealed partial class StandaloneActivationClient
             verified.IssuedAt > now + 300 || verified.ExpiresAt <= now ||
             (current is not null && (verified.ActivationId != current.ActivationId || verified.TenantId != current.TenantId ||
              verified.SubscriptionId != current.SubscriptionId || verified.LicenseId != current.LicenseId ||
-             verified.LicenseVersion != current.LicenseVersion || verified.Revision != current.Revision ||
+             verified.LicenseVersion != current.LicenseVersion || verified.Revision != (releaseRevision ?? current.Revision) ||
+             verified.Revision < current.Revision || verified.MaxActiveUsers != current.MaxActiveUsers ||
+             verified.MaxBranches != current.MaxBranches || verified.MaxLanTerminals != current.MaxLanTerminals ||
              verified.AllocationId != current.AllocationId ||
              verified.IssuedAt < current.IssuedAt)))
             throw new CryptographicException("The returned entitlement does not match this installation.");

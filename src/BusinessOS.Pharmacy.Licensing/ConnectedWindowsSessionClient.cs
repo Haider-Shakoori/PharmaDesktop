@@ -50,6 +50,60 @@ public sealed partial class StandaloneActivationClient
         return token;
     }
 
+    public async Task<string> RefreshConnectedAsync(
+        string currentToken, IStandaloneDeviceKey key, CancellationToken cancellationToken = default)
+    {
+        // A prior signed lease identifies the installation but grants no
+        // operational right. Only live server verification renews it.
+        var prior = ReadConnectedLease(currentToken, key, allowExpiredForIdentity: true);
+        using var challenge = await PostAsync("/refresh/challenge", new
+        {
+            entitlement_token = currentToken, device_id = key.DeviceId,
+        }, cancellationToken);
+        var data = challenge.RootElement.GetProperty("data");
+        var challengeToken = Text(data, "challenge_token");
+        var payload = Text(data, "signing_payload");
+        using var envelope = VerifyEnvelope(challengeToken);
+        var signed = envelope.RootElement;
+        var proof = signed.GetProperty("challenge");
+        var issued = signed.GetProperty("issued_at").GetInt64();
+        var expires = signed.GetProperty("expires_at").GetInt64();
+        var revision = signed.GetProperty("entitlement_version").GetInt32();
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        if (Text(signed, "purpose") != "standalone_device_refresh_challenge" || signed.GetProperty("v").GetInt32() != 1 ||
+            Text(signed, "license_id") != prior.LicenseId || signed.GetProperty("license_version").GetInt32() != prior.LicenseVersion ||
+            revision < prior.Revision || Text(proof, "domain") != "darmaltoon.device-proof" || proof.GetProperty("v").GetInt32() != 1 ||
+            Text(proof, "intent") != "refresh_connected_entitlement" || Text(proof, "platform") != "windows" ||
+            Text(proof, "tenant_id") != prior.TenantId || Text(proof, "activation_id") != prior.ActivationId ||
+            Text(proof, "device_id") != key.DeviceId || Text(proof, "key_fingerprint") != prior.Fingerprint ||
+            Text(proof, "key_algorithm") != "ecdsa-p256-sha256" ||
+            Text(proof, "request_digest") != Digest("darmaltoon.connected-refresh.v1\0" + currentToken) ||
+            issued <= 0 || issued > now + 300 || expires <= now || expires - issued is < 1 or > 180 ||
+            proof.GetProperty("issued_at").GetInt64() != issued || proof.GetProperty("expires_at").GetInt64() != expires ||
+            data.GetProperty("expires_at").GetInt64() != expires ||
+            !string.Equals(proof.GetRawText(), payload, StringComparison.Ordinal))
+            throw new CryptographicException("The connected verification challenge is invalid.");
+
+        using var response = await PostAsync("/refresh/complete", new
+        {
+            entitlement_token = currentToken, device_id = key.DeviceId, challenge_token = challengeToken,
+            signature = Convert.ToBase64String(key.Sign(payload)),
+        }, cancellationToken);
+        var refreshed = response.RootElement.GetProperty("data");
+        var token = Text(refreshed, "entitlement_token");
+        var next = ReadConnectedLease(token, key);
+        if (next.Revision != revision || next.TenantId != prior.TenantId || next.SubscriptionId != prior.SubscriptionId ||
+            next.LicenseId != prior.LicenseId || next.LicenseVersion != prior.LicenseVersion ||
+            next.ActivationId != prior.ActivationId || next.Edition != prior.Edition || next.Fingerprint != prior.Fingerprint ||
+            next.IssuedAt < issued || next.IssuedAt < prior.IssuedAt ||
+            Text(refreshed, "activation_id") != next.ActivationId || refreshed.GetProperty("expires_at").GetInt64() != next.ExpiresAt ||
+            refreshed.TryGetProperty("setup_grant_id", out _) || refreshed.TryGetProperty("setup_grant", out _) ||
+            refreshed.TryGetProperty("setup_confirmation", out _))
+            throw new CryptographicException("Connected online verification returned a different entitlement scope.");
+
+        return token;
+    }
+
     public async Task<ConnectedWindowsSession> SignInConnectedAsync(
         string entitlementToken, IStandaloneDeviceKey key, string email, string password,
         CancellationToken cancellationToken = default)
@@ -132,7 +186,7 @@ public sealed partial class StandaloneActivationClient
             Text(policy, "edition") is not ("all_in_one" or "custom") || policy.GetProperty("schema_version").GetInt32() != 1 ||
             !policy.GetProperty("desktop").GetBoolean() || !policy.GetProperty("desktop_cloud_sync").GetBoolean() ||
             (!policy.GetProperty("web").GetBoolean() && !policy.GetProperty("mobile").GetBoolean()) ||
-            policy.GetProperty("max_windows_devices").GetInt32() != 1 ||
+            policy.GetProperty("max_windows_devices").GetInt32() < 1 ||
             revision < 1 || licenseVersion < 1 || policy.GetProperty("entitlement_version").GetInt32() != revision ||
             status is not ("active" or "trial") || issued <= 0 || issued > now + 300 ||
             root.GetProperty("published_at").GetInt64() > issued || (!allowExpiredForIdentity && expires <= now) || expires <= issued ||
@@ -140,11 +194,11 @@ public sealed partial class StandaloneActivationClient
             expires - issued > Math.Min(status == "trial" ? 86400 : 604800, policy.GetProperty("offline_verification_seconds").GetInt32()))
             throw new CryptographicException("The connected entitlement is not current or authorized for this installation.");
         return new ConnectedLease(Text(root, "tenant_id"), Text(root, "subscription_id"), Text(root, "license_id"),
-            Text(root, "activation_id"), fingerprint, licenseVersion, revision, issued, expires);
+            Text(root, "activation_id"), fingerprint, Text(policy, "edition"), licenseVersion, revision, issued, expires);
     }
 
     internal sealed record ConnectedLease(string TenantId, string SubscriptionId, string LicenseId,
-        string ActivationId, string Fingerprint, int LicenseVersion, int Revision, long IssuedAt, long ExpiresAt);
+        string ActivationId, string Fingerprint, string Edition, int LicenseVersion, int Revision, long IssuedAt, long ExpiresAt);
 }
 
 public sealed record ConnectedWindowsSession(string AccessToken, string TenantId, long UserId, DateTimeOffset ExpiresAt)
