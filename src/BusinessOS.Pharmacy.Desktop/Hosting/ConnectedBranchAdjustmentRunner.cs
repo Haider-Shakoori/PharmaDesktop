@@ -1,6 +1,8 @@
 using System.Text.Json;
 using System.Security.Cryptography;
+using System.Net.Http;
 using BusinessOS.Pharmacy.Application.Abstractions.Branches;
+using BusinessOS.Pharmacy.Application.Abstractions.Sync;
 using BusinessOS.Pharmacy.Licensing;
 using BusinessOS.Pharmacy.Persistence;
 using BusinessOS.Pharmacy.Persistence.Branches;
@@ -16,6 +18,7 @@ internal sealed class ConnectedBranchAdjustmentRunner(
     IBranchInventoryAdjustmentAuthority current,
     BranchAdjustmentStagingProtection staging,
     BranchProductBatchLinkageLedger links,
+    IBranchBatchIdentitySource serverIdentity,
     BranchInventoryAdjustmentScopedTransport transport,
     DesktopBranchAdjustmentAcceptanceVerifier receipts,
     Func<BranchInventoryAdjustmentOnlineContext, string> transientSessionBearer)
@@ -47,6 +50,20 @@ internal sealed class ConnectedBranchAdjustmentRunner(
             var link = await links.ResolveAsync(linkGrant, new(pending.TenantId, pending.DatabaseInstanceId,
                 pending.BranchId, pending.StockLocationId, localBatch), ct).ConfigureAwait(false);
             if (link is null) return BranchInventoryAdjustmentResult.UnsupportedPending;
+            // Start an authenticated identity read only under the current fence; never send an
+            // adjustment until the independent local match and this live exact identity both agree.
+            var confirming = current.WithCurrent<Task<BranchServerBatchIdentity>?>(context =>
+            {
+                if (context.AccessStamp != pending.AccessStamp || context.FreshGrant.Revision != linkGrant.Scope.Revision)
+                    return null;
+                return serverIdentity.ReadBranchBatchIdentityAsync(transientSessionBearer(context), linkGrant.Scope,
+                    pending.StockLocationId, link.ServerProductBatchId, ct);
+            });
+            if (confirming is null) return BranchInventoryAdjustmentResult.Deferred;
+            var identity = await confirming.ConfigureAwait(false);
+            if (identity.Revision != linkGrant.Scope.Revision || identity.BranchId != pending.BranchId ||
+                identity.StockLocationId != pending.StockLocationId || identity.ServerBatchId != link.ServerProductBatchId)
+                return BranchInventoryAdjustmentResult.Deferred;
             var original = new BranchInventoryHistoricalAdjustment(pending.TenantId, pending.UserId,
                 historical.Grant.ActivationId, historical.Grant.DeviceId, pending.DatabaseInstanceId, pending.BranchId,
                 pending.StockLocationId, pending.IdempotencyKey, pending.Payload, pending.PayloadSha256,
@@ -58,7 +75,8 @@ internal sealed class ConnectedBranchAdjustmentRunner(
             return await new BranchInventoryAdjustmentCoordinator(current, bridge, receipts)
                 .ProcessAsync(pending.IdempotencyKey, ct).ConfigureAwait(false);
         }
-        catch (Exception e) when (e is CryptographicException or UnauthorizedAccessException or InvalidOperationException or JsonException)
+        catch (Exception e) when (e is CloudSyncAuthorizationException or CloudSyncTransportException or HttpRequestException or
+            CryptographicException or UnauthorizedAccessException or InvalidOperationException or JsonException)
         {
             return BranchInventoryAdjustmentResult.Deferred;
         }

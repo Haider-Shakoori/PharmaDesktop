@@ -15,7 +15,7 @@ namespace BusinessOS.Pharmacy.Desktop.Hosting;
 [SupportedOSPlatform("windows")]
 internal sealed class ConnectedBranchAdjustmentSession(
     IDbContextFactory<PharmacyDbContext> factory, IBranchCloudSyncTransport transport,
-    IBranchProductBatchEvidenceVerifier linkProof, ISignedDesktopSessionVerifier signedSessions,
+    IBranchBatchIdentitySource serverIdentity, IBranchProductBatchEvidenceVerifier linkProof, ISignedDesktopSessionVerifier signedSessions,
     IClock clock, Func<Guid> verifiedDatabase, string signingPublicKey)
 {
     private readonly ConnectedBranchAdjustmentAuthority _authority = new(signedSessions,
@@ -38,7 +38,7 @@ internal sealed class ConnectedBranchAdjustmentSession(
         var links = new BranchProductBatchLinkageLedger(factory, metadata, linkProof, enabled: true);
         var runner = new ConnectedBranchAdjustmentRunner(factory, _authority, _authority,
             BranchAdjustmentStagingProtection.ForWindows(new DesktopOfflineBranchGrantVerifier(signingPublicKey), _authority),
-            links, new BranchInventoryAdjustmentScopedTransport(transport),
+            links, serverIdentity, new BranchInventoryAdjustmentScopedTransport(transport),
             new DesktopBranchAdjustmentAcceptanceVerifier(signingPublicKey), _authority.DemandTransientBearer);
         try
         {

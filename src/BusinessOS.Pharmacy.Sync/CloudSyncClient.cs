@@ -10,7 +10,13 @@ namespace BusinessOS.Pharmacy.Sync;
 
 public sealed record BranchServerBatchIdentity(string Revision, string BranchId, string StockLocationId, string ServerBatchId);
 
-public sealed class CloudSyncClient : ICloudSyncTransport, IBranchCloudSyncTransport, IDisposable
+public interface IBranchBatchIdentitySource
+{
+    Task<BranchServerBatchIdentity> ReadBranchBatchIdentityAsync(string accessToken, BranchSyncScope scope,
+        string locationId, string batchId, CancellationToken cancellationToken = default);
+}
+
+public sealed class CloudSyncClient : ICloudSyncTransport, IBranchCloudSyncTransport, IBranchBatchIdentitySource, IDisposable
 {
     private static readonly JsonSerializerOptions JsonOptions =
         new(JsonSerializerDefaults.Web);
