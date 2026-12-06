@@ -134,6 +134,8 @@ public sealed partial class BackupRestoreViewModel : ObservableObject
 
     private async Task<string> TenantIdAsync()
     {
+        if (_services.GetService<BusinessOS.Pharmacy.Licensing.StandaloneRuntimeLicense>() is { } runtime)
+            return runtime.Identity?.TenantId ?? throw new InvalidOperationException("Confirmed standalone identity is required.");
         var entitlement = await _services.GetRequiredService<ILicenseService>().GetCachedEntitlementAsync();
         return entitlement?.TenantId ?? throw new InvalidOperationException("A valid pharmacy activation is required before backup or restore.");
     }

@@ -16,13 +16,21 @@ public static class DependencyInjection
 
     public static IServiceCollection AddBusinessOSLicensing(
         this IServiceCollection services,
-        IConfiguration configuration)
+        IConfiguration configuration, bool standalone = false)
     {
         services.AddSingleton<IValidateOptions<LicenseApiOptions>, LicenseApiOptionsValidator>();
 
         services.AddOptions<LicenseApiOptions>()
             .Bind(configuration.GetSection(LicenseApiOptions.SectionName))
             .ValidateOnStart();
+
+        if (standalone)
+        {
+            services.AddSingleton<IInstallationIdentityProvider, InstallationIdentityProvider>();
+            services.AddSingleton<IPermissionAuthorizer, PermissionAuthorizer>();
+            // No legacy activation, session, access-management HTTP client or cloud credentials.
+            return services;
+        }
 
         services.AddTransient<ILicenseActivationClient, LicenseActivationClient>();
         services.AddTransient<IDesktopSessionClient, DesktopSessionClient>();

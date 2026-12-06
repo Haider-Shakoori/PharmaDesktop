@@ -1,4 +1,6 @@
 using System.Windows;
+using System.Windows.Threading;
+using BusinessOS.Pharmacy.Desktop.Localization;
 using BusinessOS.Pharmacy.Application.Abstractions.Licensing;
 using BusinessOS.Pharmacy.Application.Abstractions.Medicines;
 using BusinessOS.Pharmacy.Application.Abstractions.Networking;
@@ -18,6 +20,7 @@ public sealed class StartupCoordinator
     private readonly NetworkConfiguration _networkConfiguration;
     private MainWindow? _mainWindow;
     private bool _handlingLogout;
+    private DispatcherTimer? _standaloneUiTimer;
 
     public StartupCoordinator(IServiceProvider services, NetworkConfiguration networkConfiguration)
     {
@@ -30,8 +33,12 @@ public sealed class StartupCoordinator
         ArgumentNullException.ThrowIfNull(startHost);
         if (StandaloneSetupStartup.ShouldHandle(_services, _networkConfiguration))
         {
-            await StandaloneSetupStartup.RunAsync(_services, _networkConfiguration, cancellationToken);
-            System.Windows.Application.Current.Shutdown();
+            if (!await StandaloneSetupStartup.RunAsync(_services, _networkConfiguration, cancellationToken))
+            {
+                System.Windows.Application.Current.Shutdown();
+                return;
+            }
+            await StartStandaloneAsync(startHost, cancellationToken);
             return;
         }
 
@@ -42,6 +49,48 @@ public sealed class StartupCoordinator
         }
 
         await StartDatabaseOwnerAsync(startHost, cancellationToken);
+    }
+
+    private async Task StartStandaloneAsync(Func<CancellationToken, Task> startHost, CancellationToken ct)
+    {
+        var runtime = _services.GetRequiredService<StandaloneRuntimeLicense>();
+        try
+        {
+            var entitlement = await runtime.StartAsync(ct);
+            if (runtime.Identity is null)
+                throw new InvalidOperationException("No verified confirmed local pharmacy.");
+            if (entitlement is not null)
+            {
+                // The identity has already been checked against the committed DB.
+                await _services.GetRequiredService<ILocalDatabaseInitializer>().InitializeAsync(entitlement.TenantId, ct);
+            }
+            if (!ShowLogin())
+            {
+                System.Windows.Application.Current.Shutdown();
+                return;
+            }
+            await startHost(ct);
+            await ShowMainWindowForCurrentUserAsync();
+            var writable = runtime.CanWrite;
+            _standaloneUiTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+            _standaloneUiTimer.Tick += async (_, _) =>
+            {
+                if (_handlingLogout || _mainWindow is null || !_mainWindow.IsVisible) return;
+                if (runtime.CanWrite == writable) return;
+                writable = runtime.CanWrite;
+                _services.GetRequiredService<MainWindowViewModel>().ApplyCurrentUser();
+                await _services.GetRequiredService<DashboardViewModel>().LoadAsync(force: true);
+            };
+            _standaloneUiTimer.Start();
+            _mainWindow!.Closed += (_, _) => _standaloneUiTimer.Stop();
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch
+        {
+            MessageBox.Show("The confirmed standalone pharmacy could not be opened. Existing data remains protected.",
+                "Darmaltoon", MessageBoxButton.OK, MessageBoxImage.Warning);
+            System.Windows.Application.Current.Shutdown();
+        }
     }
 
     private async Task StartClientAsync(Func<CancellationToken, Task> startHost, CancellationToken cancellationToken)
@@ -291,6 +340,9 @@ public sealed class StartupCoordinator
 
     private bool ShowLogin()
     {
+        if (_services.GetService<StandaloneOwnerSessionService>() is { } local)
+            return new StandaloneOwnerLoginWindow(UiLanguageCatalog.Resolve(_networkConfiguration.InitialUiLanguageCode),
+                local, _services.GetRequiredService<StandaloneRuntimeLicense>()).ShowDialog() == true;
         var loginWindow = _services.GetRequiredService<LoginWindow>();
         return loginWindow.ShowDialog() == true;
     }

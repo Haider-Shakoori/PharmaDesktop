@@ -83,12 +83,21 @@ public sealed class StandaloneRuntimeLicense(
             if (valid is null) _onlineObserved = false;
         }
 
-        var identity = valid ?? await coordinator.ReadConfirmedIdentityAsync(ct);
-        if (identity is not null)
+        StandaloneEntitlement? identity;
+        try
         {
+            identity = valid ?? await coordinator.ReadConfirmedIdentityAsync(ct);
+            if (identity is not null)
+            {
             var db = await new WindowsStandaloneV2AdminCredentials(administrators).ReadIdentityAsync(identity, ct);
             if (identity.DatabaseId is null || db != identity.DatabaseId)
                 throw new CryptographicException("The licensed database identity does not match the local administrator.");
+            }
+        }
+        catch
+        {
+            lock (_gate) { _identity = null; _allowed = false; }
+            throw;
         }
         var now = clock.UtcNow;
         lock (_gate)

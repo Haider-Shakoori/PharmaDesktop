@@ -13,6 +13,8 @@ public sealed class LicenseApiOptions
     public bool EnableProtectedLanDenialFence { get; init; }
     // Setup-only opt-in until local sessions, write guards and installed acceptance are complete.
     public bool EnableStandaloneV2Setup { get; init; }
+    // Separate development acceptance gate; neither flag is enabled in shipped configuration.
+    public bool EnableStandaloneV2Operations { get; init; }
     public int TimeoutSeconds { get; init; } = 15;
     public int ClockRollbackToleranceMinutes { get; init; } = 10;
 }

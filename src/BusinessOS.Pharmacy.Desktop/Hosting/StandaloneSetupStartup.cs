@@ -1,4 +1,6 @@
 using System.IO;
+using Microsoft.Data.Sqlite;
+using BusinessOS.Pharmacy.Application.Abstractions.Persistence;
 using System.Windows;
 using System.Windows.Controls;
 using BusinessOS.Pharmacy.Application.Abstractions.Networking;
@@ -15,15 +17,29 @@ using Microsoft.Extensions.Options;
 namespace BusinessOS.Pharmacy.Desktop.Hosting;
 
 /// <summary>
-/// Opt-in actual WPF setup entry. Deliberately stops before the operational host
-/// until the local session and transaction guards are integrated. Existing v2
+/// Opt-in actual WPF setup entry, before the operational host. Existing v2
 /// installations must never silently fall back to the v1/cloud login path.
 /// </summary>
 internal static class StandaloneSetupStartup
 {
     public static bool HasV2State(IApplicationPaths paths) =>
         Exists(Path.Combine(paths.LicensingDirectory, DetachedProtectedAggregateStore.StandaloneStateName)) ||
-        Exists(Path.Combine(paths.LicensingDirectory, "device-key-v2.provider"));
+        Exists(Path.Combine(paths.LicensingDirectory, "device-key-v2.provider")) || HasBootstrapRecord(paths);
+
+    private static bool HasBootstrapRecord(IApplicationPaths paths)
+    {
+        if (!File.Exists(paths.DatabasePath)) return false;
+        try
+        {
+            using var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = paths.DatabasePath,
+                Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString());
+            db.Open();
+            using var cmd = db.CreateCommand();
+            cmd.CommandText = "SELECT 1 FROM local_settings WHERE Key = 'standalone.admin.credential.v1' LIMIT 1";
+            return cmd.ExecuteScalar() is not null;
+        }
+        catch (SqliteException) { return false; }
+    }
 
     private static bool Exists(string path) => File.Exists(path) || Directory.Exists(path);
 
@@ -36,7 +52,7 @@ internal static class StandaloneSetupStartup
             !Exists(paths.ActivationStatePath) && !Exists(paths.DatabasePath);
     }
 
-    public static async Task RunAsync(IServiceProvider services, NetworkConfiguration configuration, CancellationToken cancellationToken)
+    public static async Task<bool> RunAsync(IServiceProvider services, NetworkConfiguration configuration, CancellationToken cancellationToken)
     {
         var paths = services.GetRequiredService<IApplicationPaths>();
         var options = services.GetService<IOptions<LicenseApiOptions>>()?.Value;
@@ -50,33 +66,28 @@ internal static class StandaloneSetupStartup
                 "این نصب به راه‌اندازی مجاز مستقل نیاز دارد. فعال‌سازی قبلی استفاده نمی‌شود.",
                 "دا نصب مجاز خپلواک تنظیم ته اړتیا لري. پخوانی فعالول نه کارول کېږي."),
                 "Darmaltoon", MessageBoxButton.OK, MessageBoxImage.Warning);
-            return;
+            return false;
         }
 
         try
         {
-            using var http = StandaloneActivationClient.CreateLicensingHttpClient();
-            var client = new StandaloneActivationClient(http, options.SigningPublicKey);
-            var clock = services.GetRequiredService<IClock>();
-            var store = new WindowsStandaloneEntitlementStore(paths, client);
-            var coordinator = new StandaloneActivationCoordinator(paths,
-                services.GetRequiredService<IInstallationIdentityProvider>(), client, store, clock);
-            var administrators = new StandaloneAdminBootstrapStore(paths,
-                services.GetRequiredService<IDbContextFactory<PharmacyDbContext>>(), clock);
+            var coordinator = services.GetRequiredService<StandaloneActivationCoordinator>();
+            var administrators = services.GetRequiredService<IStandaloneAdminBootstrapStore>();
             var activated = Exists(Path.Combine(paths.LicensingDirectory, DetachedProtectedAggregateStore.StandaloneStateName));
             if (!activated)
             {
                 if (Exists(paths.DatabasePath))
                     throw new InvalidOperationException("An existing database cannot be enrolled as a new installation.");
                 if (!ShowActivation())
-                    return;
+                    return false;
             }
 
             // An interrupted confirmation must reuse the existing committed
             // database. No owner reset, second database, or cloud login fallback.
             if (Exists(paths.DatabasePath))
             {
-                await coordinator.ResumeAdministratorConfirmationAsync(administrators, cancellationToken);
+                if (await coordinator.ReadConfirmedIdentityAsync(cancellationToken) is null)
+                    await coordinator.ResumeAdministratorConfirmationAsync(administrators, cancellationToken);
             }
             else
             {
@@ -87,14 +98,18 @@ internal static class StandaloneSetupStartup
                     else
                         await coordinator.ProvisionAdministratorAsync(administrators, username, password, cancellationToken);
                 });
-                if (admin.ShowDialog() != true) return;
+                if (admin.ShowDialog() != true) return false;
             }
 
-            MessageBox.Show(Copy(
-                "Standalone activation and administrator setup are confirmed. This development build does not yet enable pharmacy operations.",
-                "فعال‌سازی مستقل و ایجاد مدیر تأیید شد. در این نسخه آزمایشی عملیات دواخانه هنوز فعال نیست.",
-                "خپلواک فعالول او مدیر جوړول تایید شول. په دې ازمایښتي نسخه کې د درملتون عملیات لا نه دي فعال."),
-                "Darmaltoon", MessageBoxButton.OK, MessageBoxImage.Information);
+            if (!options.EnableStandaloneV2Operations)
+            {
+                MessageBox.Show(Copy("Standalone setup is confirmed. Operational acceptance is disabled in this build.",
+                    "راه‌اندازی مستقل تأیید شد. عملیات در این نسخه غیرفعال است.",
+                    "خپلواک تنظیم تایید شو. په دې نسخه کې عملیات بند دي."),
+                    "Darmaltoon", MessageBoxButton.OK, MessageBoxImage.Information);
+                return false;
+            }
+            return true;
 
             bool ShowActivation()
             {
@@ -160,6 +175,7 @@ internal static class StandaloneSetupStartup
                 "راه‌اندازی تأیید نشد. معلومات موجود بازنشانی نشده است. به اینترنت وصل شوید و دوباره تلاش کنید.",
                 "تنظیم تایید نه شو. شته معلومات نه دي ړنګ شوي. انټرنېټ سره ونښلئ او بیا هڅه وکړئ."),
                 "Darmaltoon", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return false;
         }
     }
 }

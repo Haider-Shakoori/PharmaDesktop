@@ -3,6 +3,10 @@ using System.IO;
 using System.Net.Http;
 using System.Security.Authentication;
 using BusinessOS.Pharmacy.Application.Abstractions.Networking;
+using BusinessOS.Pharmacy.Application.Abstractions.Authentication;
+using BusinessOS.Pharmacy.Application.Abstractions.Licensing;
+using BusinessOS.Pharmacy.Application.Abstractions.Persistence;
+using Microsoft.Extensions.Options;
 using BusinessOS.Pharmacy.Application.Abstractions.Sync;
 using BusinessOS.Pharmacy.Desktop.Activation;
 using BusinessOS.Pharmacy.Desktop.Administration;
@@ -87,8 +91,24 @@ public static class DesktopHost
                 }
                 else
                 {
-                    services.AddBusinessOSPersistence(isolateCloud: isolated);
-                    services.AddBusinessOSLicensing(context.Configuration);
+                    services.AddBusinessOSPersistence(isolateCloud: isolated, enforceStandaloneWrites: isolated);
+                    services.AddBusinessOSLicensing(context.Configuration, standalone: isolated);
+                    if (isolated)
+                    {
+                        services.AddSingleton<HttpClient>(_ => StandaloneActivationClient.CreateLicensingHttpClient());
+                        services.AddSingleton(sp => new StandaloneActivationClient(sp.GetRequiredService<HttpClient>(),
+                            sp.GetRequiredService<IOptions<LicenseApiOptions>>().Value.SigningPublicKey));
+                        services.AddSingleton<WindowsStandaloneEntitlementStore>();
+                        services.AddSingleton<StandaloneActivationCoordinator>();
+                        services.AddSingleton<IStandaloneAdminBootstrapStore, StandaloneAdminBootstrapStore>();
+                        services.AddSingleton<StandaloneRuntimeLicense>();
+                        services.AddSingleton<ILicenseService>(sp => sp.GetRequiredService<StandaloneRuntimeLicense>());
+                        services.AddSingleton<IStandaloneWriteGuard>(sp => sp.GetRequiredService<StandaloneRuntimeLicense>());
+                        services.AddSingleton<IActivationStore, StandalonePresentationStore>();
+                        services.AddSingleton<StandaloneOwnerSessionService>();
+                        services.AddSingleton<IUserSessionService>(sp => sp.GetRequiredService<StandaloneOwnerSessionService>());
+                        services.AddHostedService<StandaloneRuntimeWorker>();
+                    }
 
                     if (!isolated)
                     {
