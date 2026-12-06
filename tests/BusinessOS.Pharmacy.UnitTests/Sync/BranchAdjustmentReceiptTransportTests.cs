@@ -164,6 +164,51 @@ public sealed class BranchAdjustmentReceiptTransportTests
         }
     }
 
+    [Theory]
+    [InlineData("valid")]
+    [InlineData("wrong-id")]
+    [InlineData("wrong-revision")]
+    [InlineData("wrong-location")]
+    [InlineData("extra-field")]
+    [InlineData("duplicate-id")]
+    [InlineData("oversize")]
+    public async Task Branch_batch_identity_is_exact_minimal_and_authenticated(string scenario)
+    {
+        const string branch = "01arz3ndektsv4rrffq69g5faw";
+        const string location = "01arz3ndektsv4rrffq69g5fax";
+        var scope = new BranchSyncScope("tenant", "7", "activation", branch, Revision, [location], false);
+        var row = new Dictionary<string, object?>
+        {
+            ["protocol"] = "desktop_branch_batch_identity_v1", ["scope_revision"] = Revision,
+            ["branch_id"] = branch, ["stock_location_id"] = location, ["id"] = ServerId,
+        };
+        if (scenario == "wrong-id") row["id"] = ServerId.ToUpperInvariant();
+        if (scenario == "wrong-revision") row["scope_revision"] = new string('f', 64);
+        if (scenario == "wrong-location") row["stock_location_id"] = branch;
+        if (scenario == "extra-field") row["quantity"] = 4;
+        var response = JsonSerializer.Serialize(new { data = row });
+        if (scenario == "duplicate-id") response = response.Insert(response.Length - 2, ",\"id\":\"" + ServerId + "\"");
+        if (scenario == "oversize") response += new string(' ', 4096);
+        using var client = Client(request =>
+        {
+            Assert.Equal(HttpMethod.Get, request.Method);
+            Assert.Equal($"/api/v1/desktop/branches/{branch}/locations/{location}/inventory-batches/{ServerId}/identity",
+                request.RequestUri!.AbsolutePath);
+            Assert.Equal("fixture", request.Headers.Authorization!.Parameter);
+            Assert.Equal(Revision, Assert.Single(request.Headers.GetValues("X-Darmaltoon-Branch-Scope")));
+            return response;
+        });
+        if (scenario == "valid")
+            Assert.Equal(new BranchServerBatchIdentity(Revision, branch, location, ServerId),
+                await client.ReadBranchBatchIdentityAsync("fixture", scope, location, ServerId));
+        else if (scenario == "oversize")
+            await Assert.ThrowsAsync<CloudSyncTransportException>(() => client.ReadBranchBatchIdentityAsync("fixture", scope, location, ServerId));
+        else
+            await Assert.ThrowsAsync<CloudSyncAuthorizationException>(() => client.ReadBranchBatchIdentityAsync("fixture", scope, location, ServerId));
+
+        await Assert.ThrowsAsync<CloudSyncAuthorizationException>(() => client.ReadBranchBatchIdentityAsync("fixture", scope, branch, ServerId));
+    }
+
     private static CloudSyncOutboxItem Adjustment() => new("outbox", "tenant", "7", "inventory.adjusted", Key,
         JsonSerializer.Serialize(new { protocol = "branch_inventory_adjustment_v1", local_id = LocalId, idempotency_key = Key }),
         0, DateTimeOffset.UtcNow);

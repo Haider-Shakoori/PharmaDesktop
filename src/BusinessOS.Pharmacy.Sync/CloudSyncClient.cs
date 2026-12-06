@@ -8,6 +8,8 @@ using BusinessOS.Pharmacy.Application.Abstractions.Sync;
 
 namespace BusinessOS.Pharmacy.Sync;
 
+public sealed record BranchServerBatchIdentity(string Revision, string BranchId, string StockLocationId, string ServerBatchId);
+
 public sealed class CloudSyncClient : ICloudSyncTransport, IBranchCloudSyncTransport, IDisposable
 {
     private static readonly JsonSerializerOptions JsonOptions =
@@ -361,6 +363,72 @@ public sealed class CloudSyncClient : ICloudSyncTransport, IBranchCloudSyncTrans
             envelope.Data.HasMore,
             envelope.ServerTime);
     }
+
+    // Authenticated server identity only. This does not establish local batch lineage.
+    public async Task<BranchServerBatchIdentity> ReadBranchBatchIdentityAsync(
+        string accessToken, BranchSyncScope scope, string locationId, string batchId,
+        CancellationToken cancellationToken = default)
+    {
+        if (!ExactUlid(scope.BranchId) || !ExactUlid(locationId) || !ExactUlid(batchId) ||
+            !scope.IncludesLocation(locationId))
+            throw new CloudSyncAuthorizationException("The requested batch is outside the exact branch scope.");
+
+        var path = $"api/v1/desktop/branches/{scope.BranchId}/locations/{locationId}/inventory-batches/{batchId}/identity";
+        using var request = CreateRequest(HttpMethod.Get, path, accessToken, scope.Revision);
+        using var response = await SendAsync(request, cancellationToken);
+        const int limit = 4096;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(_options.TimeoutSeconds));
+        if (response.Content.Headers.ContentLength > limit)
+            throw new CloudSyncTransportException("The batch identity response exceeded its size limit.", false);
+        try
+        {
+            await using var stream = await response.Content.ReadAsStreamAsync(deadline.Token);
+            var bytes = new byte[limit + 1];
+            var total = 0;
+            while (true)
+            {
+                var read = await stream.ReadAsync(bytes.AsMemory(total), deadline.Token);
+                if (read == 0) break;
+                total += read;
+                if (total > limit)
+                    throw new CloudSyncTransportException("The batch identity response exceeded its size limit.", false);
+            }
+
+            deadline.Token.ThrowIfCancellationRequested();
+            using var json = JsonDocument.Parse(bytes.AsMemory(0, total), new JsonDocumentOptions { MaxDepth = 3 });
+            var outer = json.RootElement;
+            if (outer.ValueKind != JsonValueKind.Object || outer.EnumerateObject().Count() != 1 ||
+                !outer.TryGetProperty("data", out var row) || row.ValueKind != JsonValueKind.Object)
+                throw InvalidBatchIdentity();
+            var fields = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var pair in row.EnumerateObject())
+                if (pair.Value.ValueKind != JsonValueKind.String || !fields.TryAdd(pair.Name, pair.Value.GetString()!))
+                    throw InvalidBatchIdentity();
+
+            if (fields.Count != 5 || fields.GetValueOrDefault("protocol") != "desktop_branch_batch_identity_v1" ||
+                fields.GetValueOrDefault("scope_revision") != scope.Revision ||
+                fields.GetValueOrDefault("branch_id") != scope.BranchId ||
+                fields.GetValueOrDefault("stock_location_id") != locationId || fields.GetValueOrDefault("id") != batchId)
+                throw InvalidBatchIdentity();
+            return new(scope.Revision, scope.BranchId, locationId, batchId);
+        }
+        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested && deadline.IsCancellationRequested)
+        {
+            throw new CloudSyncTransportException("The batch identity response timed out.", true, ex);
+        }
+        catch (JsonException)
+        {
+            throw InvalidBatchIdentity();
+        }
+    }
+
+    private static bool ExactUlid(string value) => value is { Length: 26 } && value[0] is >= '0' and <= '7' &&
+        (value == value.ToUpperInvariant() || value == value.ToLowerInvariant()) &&
+        value.All(c => "0123456789ABCDEFGHJKMNPQRSTVWXYZ".Contains(char.ToUpperInvariant(c)));
+
+    private static CloudSyncAuthorizationException InvalidBatchIdentity() =>
+        new("The server did not confirm the exact scoped batch identity.");
 
     private HttpRequestMessage CreateRequest(
         HttpMethod method,
