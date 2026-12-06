@@ -1,4 +1,6 @@
+using System.Globalization;
 using System.Net.Http.Headers;
+using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text.Json;
 
@@ -53,6 +55,80 @@ public sealed class DesktopBranchCatalogClient(
             }, cancellationToken);
     }
 
+    /// <summary>Online only. The caller must retain actionKey until the result is reconciled.</summary>
+    public Task<DesktopBranchTransferStatus> RequestTransferAsync(DesktopBranchSelection selection, string actionKey,
+        string sourceLocation, string destinationLocation, IReadOnlyList<DesktopBranchTransferLine> lines,
+        string? notes = null, CancellationToken cancellationToken = default)
+    {
+        var branch = DemandSelection(selection);
+        if (!selection.Catalog.Locations.Any(item => item.Id == sourceLocation && item.BranchId == branch) ||
+            !selection.Catalog.Locations.Any(item => item.Id == destinationLocation) || sourceLocation == destinationLocation ||
+            notes is { Length: > 1000 })
+            throw new UnauthorizedAccessException("Choose an assigned source and destination before requesting a transfer.");
+        var payload = new
+        {
+            action_key = ActionKey(actionKey),
+            source_location_id = sourceLocation,
+            destination_location_id = destinationLocation,
+            notes,
+            lines = ValidLines(lines).Select(row => new { source_batch_id = row.Id, quantity = FormatQuantity(row.Quantity) }).ToArray(),
+        };
+
+        return PostTransferAsync(selection, branch, "transfers", payload, cancellationToken);
+    }
+
+    public Task<DesktopBranchTransferStatus> TransitionTransferAsync(DesktopBranchSelection selection, string transferId,
+        DesktopBranchTransferAction action, string actionKey, IReadOnlyList<DesktopBranchTransferLine> receipts,
+        CancellationToken cancellationToken = default)
+    {
+        var branch = DemandSelection(selection);
+        var routeAction = action switch
+        {
+            DesktopBranchTransferAction.Approve => "approve",
+            DesktopBranchTransferAction.Cancel => "cancel",
+            DesktopBranchTransferAction.Dispatch => "dispatch",
+            DesktopBranchTransferAction.Receive => "receive",
+            _ => throw new ArgumentOutOfRangeException(nameof(action)),
+        };
+        if (!IsIdentifier(transferId) || (action != DesktopBranchTransferAction.Receive && receipts.Count != 0))
+            throw new ArgumentException("Invalid transfer transition.");
+        var selectedReceipts = action == DesktopBranchTransferAction.Receive ? ValidLines(receipts) : receipts;
+        var lines = selectedReceipts.Select(row => new { line_id = row.Id, quantity = FormatQuantity(row.Quantity) }).ToArray();
+        return PostTransferAsync(selection, branch, "transfers/" + Uri.EscapeDataString(transferId) + "/" + routeAction,
+            new { action_key = ActionKey(actionKey), lines }, cancellationToken, transferId);
+    }
+
+    private Task<DesktopBranchTransferStatus> PostTransferAsync(DesktopBranchSelection selection, string branch,
+        string route, object payload, CancellationToken ct, string? expectedId = null)
+    {
+        var stamp = selection.SelectionVersion;
+        return ReadAsync(BranchEndpoint(branch, route, ""), selection.Catalog.Revision, selection.Catalog, (data, _) =>
+        {
+            var transfer = Id(data.GetProperty("id"));
+            if (selection.Selected?.Id != branch || selection.SelectionVersion != stamp ||
+                (expectedId is not null && expectedId != transfer))
+                throw new CryptographicException("Branch changed. Reconcile this transfer using its original action key.");
+            return new DesktopBranchTransferStatus(transfer, Text(data, "status", 32));
+        }, ct, payload);
+    }
+
+    private static string ActionKey(string key) =>
+        IsIdentifier(key) && key.Length <= 100 ? key : throw new ArgumentException("A valid original transfer action key is required.");
+
+    private static bool IsIdentifier(string value) =>
+        value is { Length: > 0 and <= 128 } && value.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-' or '.');
+
+    private static IReadOnlyList<DesktopBranchTransferLine> ValidLines(IReadOnlyList<DesktopBranchTransferLine> input)
+    {
+        if (input.Count is < 1 or > 100 || input.Any(row => !IsIdentifier(row.Id) || row.Id.Length > 26 ||
+                row.Quantity <= 0 || row.Quantity >= 1000000000000m || decimal.Round(row.Quantity, 4) != row.Quantity) ||
+            input.Select(row => row.Id).Distinct(StringComparer.Ordinal).Count() != input.Count)
+            throw new ArgumentException("Transfer lines require unique IDs and positive quantities with at most four decimals.");
+        return input;
+    }
+
+    private static string FormatQuantity(decimal quantity) => quantity.ToString("0.####", CultureInfo.InvariantCulture);
+
     private static string DemandSelection(DesktopBranchSelection selection) =>
         selection.Selected is { } branch && selection.Catalog.Branches.Contains(branch)
             ? branch.Id : throw new InvalidOperationException("Select a currently assigned branch.");
@@ -68,7 +144,7 @@ public sealed class DesktopBranchCatalogClient(
     }
 
     private async Task<T> ReadAsync<T>(Uri endpoint, string? revision, DesktopBranchCatalog? expected,
-        Func<JsonElement, BusinessOS.Pharmacy.Domain.Authentication.UserSessionSnapshot, T> parse, CancellationToken cancellationToken)
+        Func<JsonElement, BusinessOS.Pharmacy.Domain.Authentication.UserSessionSnapshot, T> parse, CancellationToken cancellationToken, object? payload = null)
     {
         var cached = await sessions.LoadAsync(cancellationToken)
             ?? throw new InvalidOperationException("An online pharmacy sign-in is required.");
@@ -84,7 +160,8 @@ public sealed class DesktopBranchCatalogClient(
 
         if (expected is not null && (expected.TenantId != user.TenantId || expected.UserId != user.UserId))
             throw new CryptographicException("The branch selection no longer matches the signed-in user.");
-        using var request = new HttpRequestMessage(HttpMethod.Get, endpoint);
+        using var request = new HttpRequestMessage(payload is null ? HttpMethod.Get : HttpMethod.Post, endpoint);
+        if (payload is not null) request.Content = JsonContent.Create(payload);
         if (revision is not null)
         {
             if (revision.Length != 64 || revision.Any(ch => ch is not (>= 'a' and <= 'f' or >= '0' and <= '9')))
@@ -168,6 +245,9 @@ public sealed class DesktopBranchCatalogClient(
 
 public sealed record DesktopBranchFinancialRead(string BranchId, DateOnly From, DateOnly To, IReadOnlyDictionary<string, string> Totals);
 public sealed record DesktopBranchTransferRead(string Id, string Side, string Status);
+public sealed record DesktopBranchTransferStatus(string Id, string Status);
+public sealed record DesktopBranchTransferLine(string Id, decimal Quantity);
+public enum DesktopBranchTransferAction { Approve, Cancel, Dispatch, Receive }
 
 public sealed record DesktopBranchChoice(string Id, string Code, string Name);
 public sealed record DesktopBranchLocation(string Id, string BranchId);

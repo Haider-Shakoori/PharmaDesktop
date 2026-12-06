@@ -234,6 +234,51 @@ public sealed class DesktopOfflineBranchGrantVerifierTests
             Assert.Equal("12.00", (await reader.ReadFinancialAsync(selection, from, to)).Totals["revenue"]);
     }
 
+    [Fact]
+    public async Task Transfer_command_keeps_original_action_key_and_refuses_unassigned_source()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var signed = new UserSessionSnapshot("12", "tenant-a", "activation-a", "device-a", "Fixture",
+            "fixture@example.test", new HashSet<string>(), new HashSet<string>(), now.AddMinutes(-1), now.AddMinutes(10));
+        var revision = new string('a', 64);
+        var selection = new DesktopBranchSelection(new DesktopBranchCatalog("tenant-a", "12", revision,
+            new[] { new DesktopBranchChoice("branch-a", "A", "Main"), new DesktopBranchChoice("branch-b", "B", "Second") },
+            new[] { new DesktopBranchLocation("loc-a", "branch-a"), new DesktopBranchLocation("loc-b", "branch-b") }));
+        selection.Select("branch-a");
+        var calls = 0;
+        using var http = new HttpClient(new AsyncCatalogHandler(async request =>
+        {
+            calls++;
+            Assert.Equal(HttpMethod.Post, request.Method);
+            Assert.Equal(revision, Assert.Single(request.Headers.GetValues("X-Darmaltoon-Branch-Scope")));
+            using var json = JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
+            Assert.Equal("original-transfer-key", json.RootElement.GetProperty("action_key").GetString());
+            Assert.Equal("1.25", json.RootElement.GetProperty("lines")[0].GetProperty("quantity").GetString());
+            return new { data = new { id = "transfer-a", status = "requested" } };
+        }));
+        var client = new DesktopBranchCatalogClient(http,
+            new FixedSessionStore(new DesktopSessionState("fixture-access", signed, now, now, null)), new FixedVerifier(signed));
+        var lines = new[] { new DesktopBranchTransferLine("batch-a", 1.25m) };
+        Assert.Throws<UnauthorizedAccessException>(() =>
+        {
+            _ = client.RequestTransferAsync(selection, "original-transfer-key", "loc-b", "loc-a", lines);
+        });
+        Assert.Equal(0, calls);
+        Assert.Equal("transfer-a", (await client.RequestTransferAsync(selection, "original-transfer-key", "loc-a", "loc-b", lines)).Id);
+        Assert.Equal("transfer-a", (await client.RequestTransferAsync(selection, "original-transfer-key", "loc-a", "loc-b", lines)).Id);
+        Assert.Equal(2, calls);
+    }
+
+    private sealed class AsyncCatalogHandler(Func<HttpRequestMessage, Task<object>> handle) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            new(System.Net.HttpStatusCode.OK)
+            {
+                RequestMessage = request,
+                Content = new StringContent(JsonSerializer.Serialize(await handle(request))),
+            };
+    }
+
     private static string Sign(Key server, object claims)
     {
         var bytes = JsonSerializer.SerializeToUtf8Bytes(claims);
