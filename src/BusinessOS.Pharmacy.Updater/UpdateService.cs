@@ -43,9 +43,7 @@ public sealed class UpdateService
             throw new InvalidOperationException("The update manifest response is too large.");
         var manifest = await ReadManifestAsync(response.Content, cancellationToken);
 
-        UpdateManifestSecurity.ValidateAndVerify(manifest, _options.SigningPublicKeyPem);
-        if (!string.Equals(manifest.Channel, _options.Channel.ToString(), StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("The update manifest channel does not match this installation.");
+        VerifyManifestForChannel(manifest);
 
         var available = Version.Parse(manifest.Version);
         var minimum = Version.Parse(manifest.MinimumSupportedVersion);
@@ -75,7 +73,7 @@ public sealed class UpdateService
         UpdateManifest manifest,
         CancellationToken cancellationToken = default)
     {
-        UpdateManifestSecurity.ValidateAndVerify(manifest, _options.SigningPublicKeyPem);
+        VerifyManifestForChannel(manifest);
         var version = Version.Parse(manifest.Version).ToString();
         var versionRoot = SafeChild(_updatesRoot, version);
         var downloads = SafeChild(versionRoot, "download");
@@ -213,6 +211,13 @@ public sealed class UpdateService
             !string.IsNullOrEmpty(uri.Fragment))
             throw new InvalidOperationException(
                 "The update manifest endpoint must be HTTPS without embedded credentials or a fragment.");
+    }
+
+    private void VerifyManifestForChannel(UpdateManifest manifest)
+    {
+        UpdateManifestSecurity.ValidateAndVerify(manifest, _options.SigningPublicKeyPem);
+        if (!string.Equals(manifest.Channel, _options.Channel.ToString(), StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("The update manifest channel does not match this installation.");
     }
 
     private static async Task<UpdateManifest> ReadManifestAsync(HttpContent content, CancellationToken cancellationToken)

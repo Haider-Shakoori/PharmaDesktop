@@ -1,0 +1,11 @@
+# Windows release integrity preflight
+
+Run the Windows release builder with `-RequireProductionKeys -RequireAuthenticode` for a candidate that may later be approved for distribution. A builder run without those mandatory checks is a development artifact, not release evidence. Obtain the approved code-signing identity through the release process, and configure its independently checked public certificate thumbprint as `DARMALTOON_SIGNING_CERT_THUMBPRINT`. Use the authorized CI secret store for existing signer credentials. Do not put a private key, PFX, or password in source control or output artifacts.
+
+The signed path signs every packaged Windows EXE and installer, verifies Windows trust, checks the approved publisher and a timestamp, and then builds the artifact checksums. Verify signatures and SHA-256 checksums again on the final bytes before approval. Test failure on missing configuration, an unintended publisher and a modified artifact. No real signing or installer verification is evidenced by this change.
+
+## Automatic updater release blocker
+
+Manifest signature validation and package SHA-256 constrain the download, not the final application. The existing elevated Windows apply agent consumes a local JSON plan and extracted filesystem staging; the signed package is not independently verified in that process. Do not approve this unattended apply mechanism until the trusted installed runner and its constrained destinations have been verified, including independently authenticated package intake into an elevated-process-only staging area. Until then, use an approved separately verified signed installer and preserve the normal local backup/restore procedure.
+
+A local machine administrator can still replace binaries and local policy enforcement. These controls provide distribution integrity, not a tamper-proof offline system.

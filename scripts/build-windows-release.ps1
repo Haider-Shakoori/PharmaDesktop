@@ -4,11 +4,20 @@ param(
     [string]$RuntimeIdentifier = "win-x64",
     [string]$Configuration = "Release",
     [string]$OutputDirectory = "artifacts/windows",
-    [switch]$RequireProductionKeys
+    [switch]$RequireProductionKeys,
+    [switch]$RequireAuthenticode
 )
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
+
+$expectedSigner = ([string]$env:DARMALTOON_SIGNING_CERT_THUMBPRINT).Trim()
+if ($RequireAuthenticode -and (
+    [string]::IsNullOrWhiteSpace($env:DARMALTOON_SIGNING_PFX_BASE64) -or
+    $expectedSigner -notmatch '\A[0-9a-fA-F]{40}\z'
+)) {
+    throw 'Signed release packaging requires the signing identity and an independently configured signer thumbprint.'
+}
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $desktopProject = Join-Path $repoRoot "src/BusinessOS.Pharmacy.Desktop/BusinessOS.Pharmacy.Desktop.csproj"
@@ -99,12 +108,28 @@ function Sign-File([string]$path) {
     if ([string]::IsNullOrWhiteSpace($env:DARMALTOON_SIGNING_PFX_BASE64)) { return }
     $signTool = Find-SignTool
     if ([string]::IsNullOrWhiteSpace($signTool)) { throw "Windows SignTool was not found." }
-    $pfxPath = Join-Path $workRoot "codesign.pfx"
-    if (-not (Test-Path $pfxPath)) {
+    $pfxPath = [IO.Path]::GetTempFileName()
+    try {
         [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:DARMALTOON_SIGNING_PFX_BASE64))
+        & $signTool sign /fd SHA256 /td SHA256 /tr "http://timestamp.digicert.com" /f $pfxPath /p $env:DARMALTOON_SIGNING_PFX_PASSWORD $path
+        if ($LASTEXITCODE -ne 0) { throw "Code signing failed for $path" }
+
+        & $signTool verify /pa /all /tw $path
+        if ($LASTEXITCODE -ne 0) { throw "Authenticode verification failed for $path" }
+
+        if ($RequireAuthenticode) {
+            $signature = Get-AuthenticodeSignature -LiteralPath $path
+            if ($signature.Status -ne 'Valid' -or
+                $null -eq $signature.SignerCertificate -or
+                $null -eq $signature.TimeStamperCertificate -or
+                $signature.SignerCertificate.Thumbprint -ne $expectedSigner) {
+                throw "Authenticode verification did not find the expected timestamped publisher for $path"
+            }
+        }
     }
-    & $signTool sign /fd SHA256 /td SHA256 /tr "http://timestamp.digicert.com" /f $pfxPath /p $env:DARMALTOON_SIGNING_PFX_PASSWORD $path
-    if ($LASTEXITCODE -ne 0) { throw "Code signing failed for $path" }
+    finally {
+        Remove-Item -LiteralPath $pfxPath -Force
+    }
 }
 
 $iscc = Find-Iscc

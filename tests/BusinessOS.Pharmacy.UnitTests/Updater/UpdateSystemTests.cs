@@ -202,6 +202,61 @@ public sealed class UpdateSystemTests
             Delete(root);
         }
     }
+    [Fact]
+    public async Task Download_rejects_a_validly_signed_manifest_for_another_channel_before_network_or_staging()
+    {
+        using var rsa = RSA.Create(2048);
+        var manifest = Sign(rsa, NewManifest("1.1.0", "1.0.0", null, new string('A', 64)) with
+        {
+            Channel = "Preview",
+        });
+        using var http = new HttpClient(new StaticHandler(
+            () => throw new InvalidOperationException("Unexpected HTTP request.")));
+        var root = Temp();
+        try
+        {
+            var service = new UpdateService(http, Options(rsa, "https://updates.example.test/manifest"), root);
+
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(
+                () => service.DownloadAndStageAsync(manifest));
+
+            Assert.Contains("channel does not match", error.Message);
+            Assert.Empty(Directory.EnumerateFileSystemEntries(root));
+        }
+        finally
+        {
+            Delete(root);
+        }
+    }
+
+    [Fact]
+    public async Task Download_rejects_modified_package_without_extracting_or_publishing_it()
+    {
+        using var rsa = RSA.Create(2048);
+        var genuinePackage = CreateZip(("Darmaltoon.dll", "signed-package"));
+        var modifiedPackage = CreateZip(("Darmaltoon.dll", "different-bytes"));
+        var manifest = Sign(rsa, NewManifest(
+            "1.1.0", "1.0.0", null, Convert.ToHexString(SHA256.HashData(genuinePackage))));
+        using var http = new HttpClient(new RouteHandler(manifest, modifiedPackage));
+        var root = Temp();
+        try
+        {
+            var service = new UpdateService(http, Options(rsa, "https://updates.example.test/manifest"), root);
+
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(
+                () => service.DownloadAndStageAsync(manifest));
+
+            Assert.Contains("checksum verification failed", error.Message);
+            Assert.Empty(Directory.EnumerateFiles(root, "*.dll", SearchOption.AllDirectories));
+            Assert.Empty(Directory.EnumerateFiles(root, "*.zip", SearchOption.AllDirectories));
+            Assert.Empty(Directory.EnumerateFiles(root, "manifest.json", SearchOption.AllDirectories));
+        }
+        finally
+        {
+            Delete(root);
+        }
+    }
+
     [Theory]
     [InlineData("Standalone", true)]
     [InlineData("Server", true)]
