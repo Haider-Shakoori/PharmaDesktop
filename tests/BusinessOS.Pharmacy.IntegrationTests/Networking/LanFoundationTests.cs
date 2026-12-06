@@ -6,6 +6,7 @@ using BusinessOS.Pharmacy.Application.Abstractions.DailyClosing;
 using BusinessOS.Pharmacy.Application.Abstractions.Customers;
 using BusinessOS.Pharmacy.Application.Abstractions.Accounting;
 using BusinessOS.Pharmacy.Application.Abstractions.Networking;
+using BusinessOS.Pharmacy.Application.Abstractions.Licensing;
 using BusinessOS.Pharmacy.Application.Abstractions.Persistence;
 using BusinessOS.Pharmacy.Application.Abstractions.Time;
 using BusinessOS.Pharmacy.Application.Abstractions.Sync;
@@ -288,7 +289,8 @@ public sealed class LanFoundationTests
                 .InitializeAsync("tenant-a");
 
             var credentials = provider.GetRequiredService<ILocalLanCredentialStore>();
-            var terminalId = Guid.CreateVersion7().ToString();
+            var paired = await PairTestTerminalAsync(provider);
+            var terminalId = paired.TerminalId;
             var otherTerminalId = Guid.CreateVersion7().ToString();
 
             var principal = new LocalLanSessionPrincipal(
@@ -306,10 +308,12 @@ public sealed class LanFoundationTests
 
             var created = await credentials.CreateSessionAsync(
                 principal,
+                paired.TerminalSecret,
                 TimeSpan.FromHours(1));
 
             var authenticated = await credentials.AuthenticateSessionAsync(
                 terminalId,
+                paired.TerminalSecret,
                 created.SessionToken);
 
             Assert.NotNull(authenticated);
@@ -318,10 +322,12 @@ public sealed class LanFoundationTests
 
             Assert.Null(await credentials.AuthenticateSessionAsync(
                 otherTerminalId,
+                paired.TerminalSecret,
                 created.SessionToken));
 
             Assert.Null(await credentials.AuthenticateSessionAsync(
                 terminalId,
+                paired.TerminalSecret,
                 created.SessionToken + "tampered"));
         }
         finally
@@ -345,7 +351,8 @@ public sealed class LanFoundationTests
                 .InitializeAsync("tenant-a");
 
             var credentials = provider.GetRequiredService<ILocalLanCredentialStore>();
-            var terminalId = Guid.CreateVersion7().ToString();
+            var paired = await PairTestTerminalAsync(provider);
+            var terminalId = paired.TerminalId;
 
             LocalLanSessionPrincipal NewPrincipal() => new(
                 string.Empty,
@@ -362,32 +369,141 @@ public sealed class LanFoundationTests
 
             var first = await credentials.CreateSessionAsync(
                 NewPrincipal(),
+                paired.TerminalSecret,
                 TimeSpan.FromMinutes(5));
 
             clock.UtcNow = clock.UtcNow.AddMinutes(6);
 
             Assert.Null(await credentials.AuthenticateSessionAsync(
                 terminalId,
+                paired.TerminalSecret,
                 first.SessionToken));
 
             var second = await credentials.CreateSessionAsync(
                 NewPrincipal(),
+                paired.TerminalSecret,
                 TimeSpan.FromMinutes(5));
 
             Assert.NotNull(await credentials.AuthenticateSessionAsync(
                 terminalId,
+                paired.TerminalSecret,
                 second.SessionToken));
 
             await credentials.RevokeSessionsForTerminalAsync(terminalId);
 
             Assert.Null(await credentials.AuthenticateSessionAsync(
                 terminalId,
+                paired.TerminalSecret,
                 second.SessionToken));
         }
         finally
         {
             SqliteConnection.ClearAllPools();
             DeleteTemporaryRoot(root);
+        }
+    }
+
+
+    [Fact]
+    public async Task Terminal_repairing_rotates_secret_and_cannot_restore_old_user_sessions()
+    {
+        var root = CreateTemporaryRoot();
+        var clock = new TestClock(new DateTimeOffset(2026, 9, 30, 2, 0, 0, TimeSpan.Zero));
+        try
+        {
+            await using var provider = BuildServerProvider(root, clock);
+            await provider.GetRequiredService<ILocalDatabaseInitializer>().InitializeAsync("tenant-a");
+            var terminals = provider.GetRequiredService<ILocalTerminalService>();
+            var credentials = provider.GetRequiredService<ILocalLanCredentialStore>();
+            var first = await PairTestTerminalAsync(provider);
+            var user = new LocalLanSessionPrincipal(string.Empty, first.TerminalId, "user-3", "tenant-a",
+                "Test cashier", "cashier@example.test", new HashSet<string>(), new HashSet<string>(),
+                clock.UtcNow, clock.UtcNow.AddMinutes(5), null);
+            var priorSession = await credentials.CreateSessionAsync(user, first.TerminalSecret, TimeSpan.FromMinutes(5));
+
+            await terminals.RevokeAsync(first.TerminalId);
+            Assert.Null(await credentials.AuthenticateSessionAsync(first.TerminalId, first.TerminalSecret, priorSession.SessionToken));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+                credentials.CreateSessionAsync(user, first.TerminalSecret, TimeSpan.FromMinutes(5)));
+
+            var replacement = await PairTestTerminalAsync(provider, first.TerminalId);
+            Assert.NotEqual(first.TerminalSecret, replacement.TerminalSecret);
+            Assert.Null(await credentials.AuthenticateSessionAsync(first.TerminalId, replacement.TerminalSecret, priorSession.SessionToken));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+                credentials.CreateSessionAsync(user, first.TerminalSecret, TimeSpan.FromMinutes(5)));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+                credentials.CreateSessionAsync(user with { TenantId = "tenant-b" }, replacement.TerminalSecret, TimeSpan.FromMinutes(5)));
+
+            var replacementSession = await credentials.CreateSessionAsync(user, replacement.TerminalSecret, TimeSpan.FromMinutes(5));
+            Assert.Null(await credentials.AuthenticateSessionAsync(first.TerminalId, first.TerminalSecret, replacementSession.SessionToken));
+            Assert.NotNull(await credentials.AuthenticateSessionAsync(first.TerminalId, replacement.TerminalSecret, replacementSession.SessionToken));
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            DeleteTemporaryRoot(root);
+        }
+    }
+
+    [Fact]
+    public async Task Signed_terminal_allowance_serializes_final_slot_and_reuses_slot_without_deletion()
+    {
+        var root = CreateTemporaryRoot();
+        var guard = new TestTerminalGuard { LanTerminalLimit = 1 };
+        try
+        {
+            await using var provider = BuildServerProvider(root, guard: guard);
+            await provider.GetRequiredService<ILocalDatabaseInitializer>().InitializeAsync("tenant-a");
+            var terminals = provider.GetRequiredService<ILocalTerminalService>();
+            await terminals.GetOrCreateServerIdentityAsync("tenant-a", "Test server");
+            var first = await terminals.CreatePairingCodeAsync(TimeSpan.FromMinutes(5));
+            var second = await terminals.CreatePairingCodeAsync(TimeSpan.FromMinutes(5));
+            var attemptA = new PairTerminalRequest(first.Code, Guid.CreateVersion7().ToString(), "Desk A", "PC-A", "Terminal");
+            var attemptB = new PairTerminalRequest(second.Code, Guid.CreateVersion7().ToString(), "Desk B", "PC-B", "Terminal");
+
+            Task<bool> TryPair(PairTerminalRequest request) => Task.Run(async () =>
+            {
+                try { await terminals.PairAsync(request); return true; }
+                catch (InvalidOperationException error) when (error.Message == "The licensed LAN terminal allowance has been reached.") { return false; }
+            });
+            var attempted = await Task.WhenAll(TryPair(attemptA), TryPair(attemptB));
+            Assert.Single(attempted.Where(paired => paired));
+            var registered = Assert.Single(await terminals.ListAsync());
+            await terminals.RevokeAsync(registered.TerminalId);
+            var replacement = await terminals.PairAsync(attempted[0] ? attemptB : attemptA);
+            var history = await terminals.ListAsync();
+            Assert.Equal(2, history.Count);
+            Assert.Single(history.Where(terminal => terminal.IsActive));
+            Assert.Contains(history, terminal => terminal.TerminalId == registered.TerminalId && terminal.RevokedAt != null);
+
+            guard.LanTerminalLimit = 0;
+            Assert.Null(await terminals.AuthenticateTerminalAsync(replacement.TerminalId, replacement.TerminalSecret));
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            DeleteTemporaryRoot(root);
+        }
+    }
+
+    private static async Task<PairTerminalResult> PairTestTerminalAsync(ServiceProvider provider, string? terminalId = null)
+    {
+        var terminals = provider.GetRequiredService<ILocalTerminalService>();
+        await terminals.GetOrCreateServerIdentityAsync("tenant-a", "Test server");
+        var pairing = await terminals.CreatePairingCodeAsync(TimeSpan.FromMinutes(5));
+        return await terminals.PairAsync(new PairTerminalRequest(pairing.Code,
+            terminalId ?? Guid.CreateVersion7().ToString(), "Counter", "DESK-1", "Terminal"));
+    }
+
+    private sealed class TestTerminalGuard : IStandaloneWriteGuard
+    {
+        public int LanTerminalLimit { get; set; }
+        public void DemandWrite() { }
+        public void DemandRestore(string tenantId, Guid databaseId) { }
+        public void Commit(Action commit, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            commit();
         }
     }
 
@@ -418,7 +534,8 @@ public sealed class LanFoundationTests
 
     private static ServiceProvider BuildServerProvider(
         string root,
-        TestClock? clock = null)
+        TestClock? clock = null,
+        IStandaloneWriteGuard? guard = null)
     {
         var services = new ServiceCollection();
         var paths = new ApplicationPaths(root);
@@ -430,7 +547,8 @@ public sealed class LanFoundationTests
             services.AddSingleton<IClock>(clock);
         }
 
-        services.AddBusinessOSPersistence();
+        if (guard is not null) services.AddSingleton<IStandaloneWriteGuard>(guard);
+        services.AddBusinessOSPersistence(enforceStandaloneWrites: guard is not null);
 
         return services.BuildServiceProvider();
     }

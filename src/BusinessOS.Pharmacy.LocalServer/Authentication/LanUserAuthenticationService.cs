@@ -39,11 +39,13 @@ public sealed class LanUserAuthenticationService
 
     public async Task<LocalLoginResponse> LoginAsync(
         string terminalId,
+        string terminalSecret,
         string email,
         string password,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(terminalId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(terminalSecret);
         ArgumentException.ThrowIfNullOrWhiteSpace(email);
         ArgumentException.ThrowIfNullOrWhiteSpace(password);
 
@@ -63,6 +65,7 @@ public sealed class LanUserAuthenticationService
             return await LoginOnlineAsync(
                 entitlement,
                 terminalId,
+                terminalSecret,
                 email.Trim(),
                 password,
                 now,
@@ -73,6 +76,7 @@ public sealed class LanUserAuthenticationService
             return await LoginOfflineAsync(
                 entitlement,
                 terminalId,
+                terminalSecret,
                 email.Trim(),
                 password,
                 now,
@@ -83,6 +87,7 @@ public sealed class LanUserAuthenticationService
     private async Task<LocalLoginResponse> LoginOnlineAsync(
         BusinessOS.Pharmacy.Domain.Licensing.EntitlementSnapshot entitlement,
         string terminalId,
+        string terminalSecret,
         string email,
         string password,
         DateTimeOffset now,
@@ -126,6 +131,7 @@ public sealed class LanUserAuthenticationService
 
         return await CreateLocalSessionAsync(
             terminalId,
+            terminalSecret,
             signed.UserId,
             signed.TenantId,
             signed.Name,
@@ -140,6 +146,7 @@ public sealed class LanUserAuthenticationService
     private async Task<LocalLoginResponse> LoginOfflineAsync(
         BusinessOS.Pharmacy.Domain.Licensing.EntitlementSnapshot entitlement,
         string terminalId,
+        string terminalSecret,
         string email,
         string password,
         DateTimeOffset now,
@@ -177,6 +184,7 @@ public sealed class LanUserAuthenticationService
 
         return await CreateLocalSessionAsync(
             terminalId,
+            terminalSecret,
             cached.UserId,
             cached.TenantId,
             cached.Name,
@@ -190,6 +198,7 @@ public sealed class LanUserAuthenticationService
 
     private async Task<LocalLoginResponse> CreateLocalSessionAsync(
         string terminalId,
+        string terminalSecret,
         string userId,
         string tenantId,
         string name,
@@ -227,6 +236,7 @@ public sealed class LanUserAuthenticationService
 
         var session = await _credentials.CreateSessionAsync(
             principal,
+            terminalSecret,
             lifetime,
             cancellationToken);
 

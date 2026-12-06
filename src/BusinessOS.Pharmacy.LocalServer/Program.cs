@@ -442,6 +442,7 @@ terminal.MapPost(
         var registered = (RegisteredTerminal)http.Items[LanRequestKeys.Terminal]!;
         var result = await authentication.LoginAsync(
             registered.TerminalId,
+            http.Request.Headers["X-BusinessOS-Terminal-Secret"].First()!,
             request.Email,
             request.Password,
             cancellationToken);

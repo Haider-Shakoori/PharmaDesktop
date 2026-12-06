@@ -103,6 +103,10 @@ public sealed class LocalTerminalService : ILocalTerminalService
         }
 
         await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
+        await using var transaction = await InventoryWriteTransaction.BeginAsync(context, cancellationToken);
+        if (context.StandaloneWriteGuard is { } guard && !AllowsStandaloneTerminal(guard))
+            throw new InvalidOperationException("The current license does not authorize LAN terminals.");
+
         var identityExists = await context.Set<LocalServerIdentityEntity>()
             .AnyAsync(x => x.Id == 1, cancellationToken);
 
@@ -144,6 +148,7 @@ public sealed class LocalTerminalService : ILocalTerminalService
 
         await context.SaveChangesAsync(cancellationToken);
 
+        await InventoryWriteTransaction.CommitAsync(context, transaction, cancellationToken);
         CryptographicOperations.ZeroMemory(salt);
         CryptographicOperations.ZeroMemory(hash);
 
@@ -273,6 +278,9 @@ public sealed class LocalTerminalService : ILocalTerminalService
             context.Add(existing);
         }
 
+        // A new terminal registration secret starts a new local session scope.
+        await RevokeOpenSessionsAsync(context, terminalId, now, cancellationToken);
+
         existing.Name = name;
         existing.ComputerName = computerName;
         existing.TerminalRole = terminalRole;
@@ -320,32 +328,42 @@ public sealed class LocalTerminalService : ILocalTerminalService
             .AsNoTracking()
             .SingleOrDefaultAsync(x => x.Id == terminalId, cancellationToken);
 
-        if (entity is null || !entity.IsActive || entity.RevokedAt is not null)
-        {
+        if (context.StandaloneWriteGuard is { } guard && !AllowsStandaloneTerminal(guard))
             return null;
-        }
+
+        return MatchesActiveSecret(entity, terminalSecret) ? ToModel(entity!) : null;
+    }
+
+    internal static bool AllowsStandaloneTerminal(
+        BusinessOS.Pharmacy.Application.Abstractions.Licensing.IStandaloneWriteGuard guard)
+    {
+        try { return guard.LanTerminalLimit > 0; }
+        catch (InvalidOperationException) { return false; }
+    }
+
+    internal static bool MatchesActiveSecret(RegisteredTerminalEntity? terminal, string terminalSecret)
+    {
+        // 32 bytes in unpadded Base64Url produce exactly 43 characters.
+        if (terminal is not { IsActive: true, RevokedAt: null } || terminalSecret.Length != 43)
+            return false;
 
         var actualHash = SHA256.HashData(Encoding.UTF8.GetBytes(terminalSecret));
-        var expectedHash = Convert.FromHexString(entity.SecretHash);
+        byte[]? expectedHash = null;
 
         try
         {
-            if (!CryptographicOperations.FixedTimeEquals(actualHash, expectedHash))
-            {
-                return null;
-            }
+            expectedHash = Convert.FromHexString(terminal.SecretHash);
+            return CryptographicOperations.FixedTimeEquals(actualHash, expectedHash);
         }
         catch (FormatException)
         {
-            return null;
+            return false;
         }
         finally
         {
             CryptographicOperations.ZeroMemory(actualHash);
-            CryptographicOperations.ZeroMemory(expectedHash);
+            if (expectedHash is not null) CryptographicOperations.ZeroMemory(expectedHash);
         }
-
-        return ToModel(entity);
     }
 
     public async Task<IReadOnlyList<RegisteredTerminal>> ListAsync(
@@ -398,6 +416,7 @@ public sealed class LocalTerminalService : ILocalTerminalService
         terminalId = NormalizeTerminalId(terminalId);
 
         await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
+        await using var transaction = await InventoryWriteTransaction.BeginAsync(context, cancellationToken);
         var entity = await context.Set<RegisteredTerminalEntity>()
             .SingleOrDefaultAsync(x => x.Id == terminalId, cancellationToken)
             ?? throw new InvalidOperationException("Terminal was not found.");
@@ -405,6 +424,7 @@ public sealed class LocalTerminalService : ILocalTerminalService
         var now = _clock.UtcNow;
         entity.IsActive = false;
         entity.RevokedAt = now;
+        await RevokeOpenSessionsAsync(context, terminalId, now, cancellationToken);
 
         await AddAuditAsync(
             context,
@@ -418,6 +438,16 @@ public sealed class LocalTerminalService : ILocalTerminalService
             cancellationToken);
 
         await context.SaveChangesAsync(cancellationToken);
+        await InventoryWriteTransaction.CommitAsync(context, transaction, cancellationToken);
+    }
+
+    private static async Task RevokeOpenSessionsAsync(
+        PharmacyDbContext context, string terminalId, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        var sessions = await context.Set<LocalLanSessionEntity>()
+            .Where(x => x.TerminalId == terminalId && x.RevokedAt == null)
+            .ToListAsync(cancellationToken);
+        foreach (var session in sessions) session.RevokedAt = now;
     }
 
     public async Task TouchAsync(

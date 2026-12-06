@@ -12,11 +12,13 @@ public interface ILocalLanCredentialStore
 
     Task<LocalLanSessionCredential> CreateSessionAsync(
         LocalLanSessionPrincipal principal,
+        string terminalSecret,
         TimeSpan lifetime,
         CancellationToken cancellationToken = default);
 
     Task<LocalLanSessionPrincipal?> AuthenticateSessionAsync(
         string terminalId,
+        string terminalSecret,
         string sessionToken,
         CancellationToken cancellationToken = default);
 

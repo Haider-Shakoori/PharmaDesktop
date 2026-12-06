@@ -79,10 +79,12 @@ public sealed class LocalLanCredentialStore : ILocalLanCredentialStore
 
     public async Task<LocalLanSessionCredential> CreateSessionAsync(
         LocalLanSessionPrincipal principal,
+        string terminalSecret,
         TimeSpan lifetime,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(principal);
+        ArgumentException.ThrowIfNullOrWhiteSpace(terminalSecret);
 
         if (lifetime <= TimeSpan.Zero || lifetime > TimeSpan.FromDays(2))
         {
@@ -111,6 +113,10 @@ public sealed class LocalLanCredentialStore : ILocalLanCredentialStore
 
             await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
 
+            await using var transaction = await InventoryWriteTransaction.BeginAsync(context, cancellationToken);
+            if (!await IsCurrentTerminalAsync(context, session.TerminalId, terminalSecret, session.TenantId, cancellationToken))
+                throw new UnauthorizedAccessException("Terminal registration is no longer valid.");
+
             context.Add(new LocalLanSessionEntity
             {
                 Id = session.SessionId,
@@ -128,6 +134,7 @@ public sealed class LocalLanCredentialStore : ILocalLanCredentialStore
             });
 
             await context.SaveChangesAsync(cancellationToken);
+            await InventoryWriteTransaction.CommitAsync(context, transaction, cancellationToken);
             return new LocalLanSessionCredential(token, session);
         }
         finally
@@ -139,10 +146,12 @@ public sealed class LocalLanCredentialStore : ILocalLanCredentialStore
 
     public async Task<LocalLanSessionPrincipal?> AuthenticateSessionAsync(
         string terminalId,
+        string terminalSecret,
         string sessionToken,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(terminalId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(terminalSecret);
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionToken);
 
         var hashBytes = SHA256.HashData(Encoding.UTF8.GetBytes(sessionToken));
@@ -154,6 +163,7 @@ public sealed class LocalLanCredentialStore : ILocalLanCredentialStore
             var now = _clock.UtcNow;
 
             var entity = await context.Set<LocalLanSessionEntity>()
+                .AsNoTracking()
                 .SingleOrDefaultAsync(
                     x =>
                         x.TokenHash == hash &&
@@ -161,13 +171,14 @@ public sealed class LocalLanCredentialStore : ILocalLanCredentialStore
                         x.RevokedAt == null,
                     cancellationToken);
 
-            if (entity is null || entity.ExpiresAt <= now)
+            if (entity is null || entity.ExpiresAt <= now ||
+                !await IsCurrentTerminalAsync(context, terminalId, terminalSecret, entity.TenantId, cancellationToken))
             {
                 return null;
             }
 
-            entity.LastSeenAt = now;
-            await context.SaveChangesAsync(cancellationToken);
+            // Session admission is read-only. Terminal heartbeat has its own
+            // throttled metadata path; requests never revive a revoked session.
             return ToPrincipal(entity);
         }
         finally
@@ -195,6 +206,23 @@ public sealed class LocalLanCredentialStore : ILocalLanCredentialStore
         }
 
         await context.SaveChangesAsync(cancellationToken);
+    }
+
+    private static async Task<bool> IsCurrentTerminalAsync(
+        PharmacyDbContext context, string terminalId, string terminalSecret, string tenantId,
+        CancellationToken cancellationToken)
+    {
+        if (context.StandaloneWriteGuard is { } guard && !LocalTerminalService.AllowsStandaloneTerminal(guard))
+            return false;
+
+        var terminal = await context.Set<RegisteredTerminalEntity>()
+            .AsNoTracking()
+            .SingleOrDefaultAsync(x => x.Id == terminalId, cancellationToken);
+        if (!LocalTerminalService.MatchesActiveSecret(terminal, terminalSecret))
+            return false;
+
+        return await context.Set<LocalServerIdentityEntity>()
+            .AnyAsync(x => x.Id == 1 && x.TenantId == tenantId, cancellationToken);
     }
 
     private static CachedLanUser ToUser(LocalLanUserCredentialEntity entity) =>

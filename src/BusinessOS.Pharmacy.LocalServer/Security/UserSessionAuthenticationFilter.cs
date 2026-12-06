@@ -28,8 +28,12 @@ public sealed class UserSessionAuthenticationFilter(
             return Results.Unauthorized();
         }
 
+        var terminalSecret = http.Request.Headers["X-BusinessOS-Terminal-Secret"].FirstOrDefault();
+        if (string.IsNullOrWhiteSpace(terminalSecret)) return Results.Unauthorized();
+
         var principal = await sessions.AuthenticateSessionAsync(
             terminal.TerminalId,
+            terminalSecret,
             authorization.Parameter,
             http.RequestAborted);
 

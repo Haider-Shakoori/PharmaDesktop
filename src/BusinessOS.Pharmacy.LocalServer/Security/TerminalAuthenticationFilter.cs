@@ -11,8 +11,10 @@ public sealed class TerminalAuthenticationFilter(
         EndpointFilterDelegate next)
     {
         var http = context.HttpContext;
-        var terminalId = http.Request.Headers["X-BusinessOS-Terminal-Id"].FirstOrDefault();
-        var terminalSecret = http.Request.Headers["X-BusinessOS-Terminal-Secret"].FirstOrDefault();
+        var ids = http.Request.Headers["X-BusinessOS-Terminal-Id"];
+        var secrets = http.Request.Headers["X-BusinessOS-Terminal-Secret"];
+        var terminalId = ids.Count == 1 ? ids[0] : null;
+        var terminalSecret = secrets.Count == 1 ? secrets[0] : null;
 
         if (string.IsNullOrWhiteSpace(terminalId) ||
             string.IsNullOrWhiteSpace(terminalSecret))
@@ -36,9 +38,7 @@ public sealed class TerminalAuthenticationFilter(
 
         if (terminal is null)
         {
-            logger.LogWarning(
-                "Rejected LAN request from unregistered/revoked terminal {TerminalId}.",
-                terminalId);
+            logger.LogWarning("Rejected LAN request from an unregistered or revoked terminal.");
             return Results.Unauthorized();
         }
 
