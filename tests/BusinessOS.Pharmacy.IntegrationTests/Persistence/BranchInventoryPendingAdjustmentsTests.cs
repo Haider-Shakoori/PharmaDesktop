@@ -76,7 +76,7 @@ public sealed class BranchInventoryPendingAdjustmentsTests
                       idempotency_key TEXT PRIMARY KEY, original_payload_sha256 TEXT NOT NULL,
                       protected_evidence BLOB NOT NULL);
                     """);
-                await db.Database.ExecuteSqlInterpolatedAsync($"""
+                await db.Database.ExecuteSqlInterpolatedAsync($$"""
                     INSERT INTO branch_inventory_adjustment_staging_evidence VALUES
                       ({{item.IdempotencyKey}}, {{item.PayloadSha256}}, {{opaque}});
                     """);
