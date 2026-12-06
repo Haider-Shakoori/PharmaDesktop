@@ -107,7 +107,7 @@ public sealed class StandaloneActivationClient
              verified.LicenseVersion != current.LicenseVersion || verified.Revision != current.Revision ||
              verified.IssuedAt < current.IssuedAt)))
             throw new CryptographicException("The returned entitlement does not match this installation.");
-        return verified;
+        return AttachSetup(data, verified, key);
     }
 
     public StandaloneEntitlement VerifyEntitlement(string token, IStandaloneDeviceKey key)
@@ -142,6 +142,73 @@ public sealed class StandaloneActivationClient
         return new StandaloneEntitlement(token, Text(root, "tenant_id"), Text(root, "subscription_id"),
             Text(root, "license_id"), version, Text(root, "activation_id"), deviceId, revision, issued, expires, end);
     }
+
+    public async Task<StandaloneEntitlement> ConfirmSetupAsync(
+        StandaloneEntitlement current, IStandaloneDeviceKey key, Guid databaseId, string grantId,
+        CancellationToken cancellationToken = default)
+    {
+        var verified = VerifyEntitlement(current.Token, key);
+        var id = databaseId.ToString("D");
+        var payload = "darmaltoon.standalone.setup.confirm.v1\n" + grantId + "\n" + id + "\n" + Digest(current.Token);
+        using var response = await PostAsync("/setup/confirm", new
+        {
+            entitlement_token = current.Token,
+            device_id = key.DeviceId,
+            grant_id = grantId,
+            database_id = id,
+            signature = Convert.ToBase64String(key.Sign(payload)),
+        }, cancellationToken);
+        var confirmed = AttachSetup(response.RootElement.GetProperty("data"), verified, key);
+        if (confirmed.SetupGrantId != grantId || confirmed.DatabaseId != databaseId || confirmed.SetupConfirmation is null)
+            throw new CryptographicException("The setup confirmation does not match the committed database.");
+        return confirmed;
+    }
+
+    private StandaloneEntitlement AttachSetup(JsonElement data, StandaloneEntitlement entitlement, IStandaloneDeviceKey key)
+    {
+        var id = Text(data, "setup_grant_id");
+        var grant = data.GetProperty("setup_grant");
+        var confirmation = data.GetProperty("setup_confirmation");
+        var isConfirmed = confirmation.ValueKind == JsonValueKind.String;
+        if (isConfirmed ? grant.ValueKind != JsonValueKind.Null : grant.ValueKind != JsonValueKind.String || confirmation.ValueKind != JsonValueKind.Null)
+            throw new CryptographicException("Invalid standalone setup state.");
+        var token = (isConfirmed ? confirmation : grant).GetString()!;
+        var databaseId = VerifySetup(token, entitlement, key, id, isConfirmed, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        return entitlement with
+        {
+            SetupGrantId = id,
+            SetupGrant = isConfirmed ? null : token,
+            SetupConfirmation = isConfirmed ? token : null,
+            DatabaseId = databaseId,
+        };
+    }
+
+    public Guid? VerifySetup(string token, StandaloneEntitlement entitlement, IStandaloneDeviceKey key,
+        string grantId, bool confirmed, long trustedNow)
+    {
+        using var signed = VerifyEnvelope(token);
+        var value = signed.RootElement;
+        var issued = value.GetProperty("issued_at").GetInt64();
+        var expires = value.GetProperty("expires_at").GetInt64();
+        if (value.GetProperty("v").GetInt32() != 1 ||
+            Text(value, "purpose") != (confirmed ? "standalone_setup_confirmation_v2" : "standalone_admin_bootstrap_v2") ||
+            Text(value, "grant_id") != grantId || Text(value, "tenant_id") != entitlement.TenantId ||
+            Text(value, "subscription_id") != entitlement.SubscriptionId || Text(value, "license_id") != entitlement.LicenseId ||
+            value.GetProperty("license_version").GetInt32() != entitlement.LicenseVersion ||
+            value.GetProperty("entitlement_version").GetInt32() != entitlement.Revision ||
+            Text(value, "activation_id") != entitlement.ActivationId || Text(value, "device_id") != key.DeviceId ||
+            Text(value, "device_key_fingerprint") != Fingerprint(key) || Text(value, "entitlement_sha256") != Digest(entitlement.Token) ||
+            issued < entitlement.IssuedAt || issued > trustedNow || expires <= trustedNow || expires > entitlement.ExpiresAt ||
+            expires <= issued || (!confirmed && expires - issued > 600))
+            throw new CryptographicException("The standalone setup authorization is invalid.");
+        if (!confirmed) return null;
+        if (!Guid.TryParseExact(Text(value, "database_id"), "D", out var id) ||
+            value.GetProperty("confirmed_at").GetInt64() > issued || value.GetProperty("confirmed_at").GetInt64() <= 0)
+            throw new CryptographicException("The confirmed database identity is invalid.");
+        return id;
+    }
+
+    private static string Digest(string value) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
 
     private static string Fingerprint(IStandaloneDeviceKey key) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
         "ecdsa-p256-sha256\0" + key.PublicKeyPem.Replace("\r\n", "\n", StringComparison.Ordinal).Trim() + "\n"))).ToLowerInvariant();
@@ -198,4 +265,10 @@ public sealed class StandaloneActivationClient
 
 public sealed record StandaloneEntitlement(string Token, string TenantId, string SubscriptionId,
     string LicenseId, int LicenseVersion, string ActivationId, string DeviceId, int Revision,
-    long IssuedAt, long ExpiresAt, long SubscriptionExpiresAt);
+    long IssuedAt, long ExpiresAt, long SubscriptionExpiresAt)
+{
+    public string? SetupGrantId { get; init; }
+    public string? SetupGrant { get; init; }
+    public string? SetupConfirmation { get; init; }
+    public Guid? DatabaseId { get; init; }
+}
