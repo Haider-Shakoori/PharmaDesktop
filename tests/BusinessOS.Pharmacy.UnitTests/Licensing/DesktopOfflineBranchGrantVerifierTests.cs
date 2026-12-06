@@ -6,6 +6,7 @@ using BusinessOS.Pharmacy.Application.Abstractions.Time;
 using BusinessOS.Pharmacy.Domain.Authentication;
 using BusinessOS.Pharmacy.Domain.Licensing;
 using BusinessOS.Pharmacy.Licensing;
+using BusinessOS.Pharmacy.Sync;
 using NSec.Cryptography;
 using Xunit;
 
@@ -110,6 +111,39 @@ public sealed class DesktopOfflineBranchGrantVerifierTests
             binding with { OriginalPayloadSha256 = new string('B', 64) }));
         Assert.Throws<CryptographicException>(() => code.Unprotect(
             Encoding.UTF8.GetBytes(raw.Replace(grant, lease, StringComparison.Ordinal)), binding));
+
+        var db = binding.DatabaseInstanceId;
+        var clock = new TestClock(now);
+        var signedSession = new UserSessionSnapshot("12", "tenant-a", "activation-a", "device-a", "Fixture",
+            "fixture@example.test", new HashSet<string>(), new HashSet<string> { "inventory.adjust" },
+            now.AddSeconds(-120), now.AddSeconds(600));
+        var authority = new ConnectedBranchAdjustmentAuthority(new FixedVerifier(signedSession), verifier, clock, () => db);
+        authority.Select("branch-a", grant, lease, access);
+        var context = authority.WithCurrent(x => x);
+        Assert.Equal(access, authority.DemandTransientBearer(context));
+        var capturedScope = authority.DemandCurrent(BranchInventoryWriteOperation.Adjustment);
+        var exact = binding with { AccessStamp = capturedScope.Branch.AccessStamp };
+        Assert.Equal(grant, authority.ReadCurrent(exact).SignedGrant);
+        Assert.Throws<UnauthorizedAccessException>(() => authority.DemandCurrent(BranchInventoryWriteOperation.OpeningStock));
+        Assert.Throws<UnauthorizedAccessException>(() => authority.ReadCurrent(exact with { StockLocationId = "other" }));
+
+        authority.Select("branch-a", grant, lease, access);
+        Assert.Throws<UnauthorizedAccessException>(() => authority.DemandTransientBearer(context));
+        Assert.Throws<UnauthorizedAccessException>(() => authority.Commit(BranchInventoryWriteOperation.Adjustment,
+            capturedScope, () => throw new InvalidOperationException("Stale commit executed."), CancellationToken.None));
+        db = Guid.NewGuid();
+        Assert.Throws<UnauthorizedAccessException>(() => authority.WithCurrent(x => x));
+        db = binding.DatabaseInstanceId;
+        Assert.Throws<UnauthorizedAccessException>(() => authority.WithCurrent(x => x));
+
+        authority.Select("branch-a", grant, lease, access);
+        Assert.Throws<UnauthorizedAccessException>(() => authority.Select("branch-b", grant, lease, access));
+        Assert.Throws<UnauthorizedAccessException>(() => authority.WithCurrent(x => x));
+        authority.Select("branch-a", grant, lease, access);
+        clock.UtcNow = now.AddSeconds(-1);
+        Assert.Throws<UnauthorizedAccessException>(() => authority.WithCurrent(x => x));
+        clock.UtcNow = now.AddMinutes(5);
+        Assert.Throws<CryptographicException>(() => authority.Select("branch-a", grant, lease, access));
 
         if (OperatingSystem.IsWindows())
         {
