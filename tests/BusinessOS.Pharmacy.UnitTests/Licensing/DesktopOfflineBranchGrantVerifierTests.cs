@@ -62,6 +62,79 @@ public sealed class DesktopOfflineBranchGrantVerifierTests
     }
 
     [Fact]
+    public void Historical_branch_adjustment_requires_signed_grant_and_exact_original_binding()
+    {
+        using var server = Key.Create(SignatureAlgorithm.Ed25519);
+        var now = DateTimeOffset.FromUnixTimeSeconds(1796568000);
+        var epoch = now.ToUnixTimeSeconds();
+        var lease = Sign(server, new
+        {
+            v = 1, purpose = "offline_lease", tenant_id = "tenant-a", activation_id = "activation-a", device_id = "device-a",
+            platform = "windows", license_id = "license-a", license_version = 1, subscription_id = "sub-a",
+            issued_at = epoch - 120, expires_at = epoch + 720,
+        });
+        var access = Sign(server, new
+        {
+            v = 1, purpose = "desktop_access", tenant_id = "tenant-a", activation_id = "activation-a", device_id = "device-a",
+            user_id = 12, session_version = 2, permissions = new[] { "inventory.adjust" },
+            issued_at = epoch - 120, expires_at = epoch + 600,
+        });
+        var revision = new string('a', 64);
+        var grant = Sign(server, new
+        {
+            v = 1, purpose = "desktop_branch_offline", schema_version = 1, tenant_id = "tenant-a",
+            user_id = "12", activation_id = "activation-a", device_id = "device-a",
+            platform = "windows", license_id = "license-a", license_version = 1, subscription_id = "sub-a", session_version = 2,
+            mode = "assigned", revision, branch_ids = new[] { "branch-a" }, location_ids = new[] { "location-a" },
+            locations = new[] { new { id = "location-a", branch_id = "branch-a" } },
+            permissions = new[] { "inventory.adjust" }, issued_at = epoch - 90, expires_at = epoch + 300,
+            session_sha256 = Digest(access), activation_lease_sha256 = Digest(lease),
+        });
+        var verifier = new DesktopOfflineBranchGrantVerifier(Convert.ToBase64String(server.PublicKey.Export(KeyBlobFormat.RawPublicKey)));
+        var source = new AdjustmentWitness(grant, lease, access, now);
+        var code = new BranchAdjustmentStagingProtection(verifier, source, new FixtureAdjustmentCodec());
+        var binding = new InventoryAdjustmentStagingBinding("tenant-a", "12", "activation-a", "device-a", Guid.NewGuid(),
+            "branch-a", "location-a", "batch-a", "adjustment-a", new string('A', 64), Guid.NewGuid());
+        var stage = code.DemandCurrent(binding);
+        Assert.Throws<CryptographicException>(() => code.Protect(stage with { Revision = revision }));
+        var envelope = code.Protect(stage);
+        Assert.Throws<CryptographicException>(() => code.Protect(stage));
+        var raw = Encoding.UTF8.GetString(envelope);
+        Assert.DoesNotContain(access, raw, StringComparison.Ordinal);
+        Assert.DoesNotContain(lease, raw, StringComparison.Ordinal);
+        var reopened = code.Unprotect(envelope, binding with { AccessStamp = Guid.NewGuid() });
+        Assert.Equal(stage, reopened.Stage);
+        Assert.Equal("branch-a", reopened.Grant.LocationBranches["location-a"]);
+        Assert.Throws<CryptographicException>(() => code.Unprotect(envelope, binding with { DatabaseInstanceId = Guid.NewGuid() }));
+        Assert.Throws<CryptographicException>(() => code.Unprotect(envelope,
+            binding with { OriginalPayloadSha256 = new string('B', 64) }));
+        Assert.Throws<CryptographicException>(() => code.Unprotect(
+            Encoding.UTF8.GetBytes(raw.Replace(grant, lease, StringComparison.Ordinal)), binding));
+
+        if (OperatingSystem.IsWindows())
+        {
+            var native = BranchAdjustmentStagingProtection.ForWindows(verifier, source);
+            var sealedBytes = native.Protect(native.DemandCurrent(binding));
+            Assert.Equal(reopened.Stage, native.Unprotect(sealedBytes, binding).Stage);
+            sealedBytes[^1] ^= 1;
+            Assert.Throws<CryptographicException>(() => native.Unprotect(sealedBytes, binding));
+        }
+    }
+
+    private sealed class AdjustmentWitness(string grant, string lease, string access, DateTimeOffset now)
+        : IBranchAdjustmentStagingWitnessSource
+    {
+        public (string SignedGrant, string ActivationLease, string AccessToken, DateTimeOffset TrustedNow)
+            ReadCurrent(InventoryAdjustmentStagingBinding exact) => (grant, lease, access, now);
+    }
+
+    private sealed class FixtureAdjustmentCodec : IProtectedAggregateCodec
+    {
+        public byte[] Protect(ReadOnlySpan<byte> plaintext) => plaintext.ToArray();
+        public byte[] Unprotect(ReadOnlySpan<byte> envelope) => envelope.ToArray();
+    }
+
+    [Fact]
     public void Branch_selection_auto_selects_single_and_rejects_unassigned_switch()
     {
         var first = new DesktopBranchChoice("branch-a", "A", "Main");

@@ -43,6 +43,31 @@ public sealed class DesktopOfflineBranchGrantVerifier(string signingPublicKey)
             g.GetProperty("license_version").GetInt32() != licenseVersion ||
             g.GetProperty("session_version").GetInt32() != sessionVersion)
             throw Invalid();
+        var result = ReadScope(g, userId, issued, expires);
+        if (!result.Permissions.All(Set(s.GetProperty("permissions")).Contains))
+            throw Invalid();
+        return result;
+    }
+
+    // Historical adjustment corroboration only; cannot authorize a current session.
+    // The live staging path already verified the original lease and access token.
+    internal VerifiedOfflineBranchGrant VerifyStagedAdjustment(string grantToken, DateTimeOffset stagedAt)
+    {
+        using var grant = VerifyEnvelope(grantToken, "desktop_branch_offline");
+        var g = grant.RootElement;
+        var issued = Time(g, "issued_at");
+        var expires = Time(g, "expires_at");
+        if (g.GetProperty("schema_version").GetInt32() != 1 || Text(g, "platform") != "windows" ||
+            stagedAt.ToUnixTimeSeconds() < issued || stagedAt.ToUnixTimeSeconds() >= expires ||
+            expires <= issued || expires - issued > 900 ||
+            !long.TryParse(Text(g, "user_id"), NumberStyles.None, CultureInfo.InvariantCulture, out var userId) ||
+            userId < 1)
+            throw Invalid();
+        return ReadScope(g, userId, issued, expires);
+    }
+
+    private static VerifiedOfflineBranchGrant ReadScope(JsonElement g, long userId, long issued, long expires)
+    {
         var mode = Text(g, "mode");
         var revision = Text(g, "revision");
         if (mode is not ("all" or "assigned") || revision.Length != 64 ||
@@ -52,8 +77,6 @@ public sealed class DesktopOfflineBranchGrantVerifier(string signingPublicKey)
         var branches = Set(g.GetProperty("branch_ids"));
         var locationIds = Set(g.GetProperty("location_ids"));
         var permissions = Set(g.GetProperty("permissions"));
-        if (!permissions.IsSubsetOf(Set(s.GetProperty("permissions"))))
-            throw Invalid();
         var locations = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var row in g.GetProperty("locations").EnumerateArray())
         {
