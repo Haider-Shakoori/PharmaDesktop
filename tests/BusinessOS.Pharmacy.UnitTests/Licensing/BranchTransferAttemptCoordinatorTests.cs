@@ -3,6 +3,7 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using BusinessOS.Pharmacy.Application.Abstractions.Storage;
 using BusinessOS.Pharmacy.Domain.Authentication;
 using BusinessOS.Pharmacy.Licensing;
 using Xunit;
@@ -139,11 +140,73 @@ public sealed class BranchTransferAttemptCoordinatorTests
         Assert.Equal(id, Assert.Single(await coordinator.ListPendingAsync(fixture.Selection)).IntentId);
     }
 
+    [WindowsFact]
+    public async Task Windows_current_user_store_roundtrips_intent_and_rejects_altered_ciphertext()
+    {
+        if (!OperatingSystem.IsWindows()) return; // Also informs the platform analyzer.
+        using var fixture = new Fixture();
+        var id = Guid.NewGuid();
+        var marker = "Synthetic-DPAPI-note-" + Guid.NewGuid().ToString("N");
+        var command = new BranchTransferCommand(BranchTransferCommandKind.Request, null, "from", "to", marker,
+            [new("synthetic-batch", 1m)]);
+
+        using (var first = fixture.OpenWithWindowsDpapi())
+            await first.PrepareAsync(id, fixture.Selection, command);
+
+        using (var reopened = fixture.OpenWithWindowsDpapi())
+        {
+            var pending = Assert.Single(await reopened.ListPendingAsync(fixture.Selection));
+            Assert.Equal(id, pending.IntentId);
+            Assert.Equal(marker, pending.Command.Notes);
+        }
+
+        var persisted = Assert.Single(Directory.EnumerateFiles(fixture.Root, "*.bin", SearchOption.AllDirectories));
+        var envelope = await File.ReadAllBytesAsync(persisted);
+        Assert.True(envelope.Length > 32);
+        Assert.Equal(-1, envelope.AsSpan().IndexOf(Encoding.UTF8.GetBytes(marker)));
+        envelope[envelope.Length / 2] ^= 0x01;
+        await File.WriteAllBytesAsync(persisted, envelope);
+
+        using var rejected = fixture.OpenWithWindowsDpapi();
+        await Assert.ThrowsAsync<CryptographicException>(() => rejected.ListPendingAsync(fixture.Selection));
+        await Assert.ThrowsAsync<CryptographicException>(() => rejected.SubmitAsync(id, fixture.Selection));
+        Assert.Empty(fixture.Requests);
+    }
+
+    private sealed class WindowsFactAttribute : FactAttribute
+    {
+        public WindowsFactAttribute()
+        {
+            if (!OperatingSystem.IsWindows()) Skip = "Exercises production Windows CurrentUser DPAPI.";
+        }
+    }
+
+    private sealed class LicensingOnlyPaths(string root) : IApplicationPaths
+    {
+        public string LicensingDirectory => root;
+        public string RootDirectory => root;
+        public string ActivationStatePath => throw new NotSupportedException();
+        public string BackupsDirectory => throw new NotSupportedException();
+        public string CertificatesDirectory => throw new NotSupportedException();
+        public string ConfigDirectory => throw new NotSupportedException();
+        public string DatabasePath => throw new NotSupportedException();
+        public string InstallationIdPath => throw new NotSupportedException();
+        public string LogsDirectory => throw new NotSupportedException();
+        public string NetworkConfigurationPath => throw new NotSupportedException();
+        public string NetworkLogPath => throw new NotSupportedException();
+        public string NetworkSecretsPath => throw new NotSupportedException();
+        public string ServerCertificatePath => throw new NotSupportedException();
+        public string UpdatesDirectory => throw new NotSupportedException();
+        public string UserSessionStatePath => throw new NotSupportedException();
+        public void EnsureCreated() => Directory.CreateDirectory(root);
+    }
+
     private sealed class Fixture : IDisposable, IUserSessionStore, ISignedDesktopSessionVerifier
     {
         private readonly string _root = Path.Combine(Path.GetTempPath(), "DarmaltoonTransferTest-" + Guid.NewGuid().ToString("N"));
         private readonly byte[] _fixtureKey = RandomNumberGenerator.GetBytes(32);
         public readonly ConcurrentQueue<SyntheticRequest> Requests = new();
+        public string Root => _root;
         public DesktopSessionState State { get; set; }
         public DesktopBranchSelection Selection { get; }
         public Action? AfterLoad { get; set; }
@@ -163,6 +226,10 @@ public sealed class BranchTransferAttemptCoordinatorTests
         public BranchTransferAttemptCoordinator Open() => new(
             new BranchTransferAttemptStore(_root, id => new FixtureCodec(_fixtureKey, id)), this, this,
             new FixtureHandler(this));
+
+        [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+        public BranchTransferAttemptCoordinator OpenWithWindowsDpapi() => new(
+            new BranchTransferAttemptStore(new LicensingOnlyPaths(_root)), this, this, new FixtureHandler(this));
 
         public DesktopBranchSelection SelectWith(string changed)
         {
