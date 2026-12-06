@@ -41,6 +41,7 @@ public sealed class InventoryService : IInventoryService
     private readonly StockLedger _ledger;
     private readonly IOperationalWriteGate? _writeGate;
     private readonly IBranchInventoryWriteAuthority? _branchWrites;
+    private readonly IBranchInventoryAdjustmentStagingProtection? _stagingProtection;
 
     public InventoryService(
         IDbContextFactory<PharmacyDbContext> contextFactory,
@@ -50,7 +51,8 @@ public sealed class InventoryService : IInventoryService
         IClock clock,
         StockLedger ledger,
         IOperationalWriteGate? writeGate = null,
-        IBranchInventoryWriteAuthority? branchWrites = null)
+        IBranchInventoryWriteAuthority? branchWrites = null,
+        IBranchInventoryAdjustmentStagingProtection? stagingProtection = null)
     {
         _contextFactory = contextFactory;
         _permissions = permissions;
@@ -60,6 +62,7 @@ public sealed class InventoryService : IInventoryService
         _ledger = ledger;
         _writeGate = writeGate;
         _branchWrites = branchWrites;
+        _stagingProtection = stagingProtection;
     }
 
     public async Task EnsureDefaultsAsync(
@@ -562,14 +565,16 @@ public sealed class InventoryService : IInventoryService
             .SingleAsync(x => x.Id == batch.MedicineId, cancellationToken);
         var location = await context.Set<StockLocationEntity>()
             .SingleAsync(x => x.Id == batch.StockLocationId, cancellationToken);
+        PendingAdjustmentStage? pendingStage = null;
         if (scope is null)
             CloudSyncOutboxWriter.QueueInventoryAdjustment(
                 context, _sessions.Current, adjustment, line, batch, medicine, location, _clock.UtcNow);
         else
-            await StageBranchAdjustmentAsync(transaction, scope, adjustment, line, batch, medicine, cancellationToken);
+            pendingStage = await StageBranchAdjustmentAsync(transaction, scope, adjustment, line, batch, medicine, cancellationToken);
 
         await context.SaveChangesAsync(cancellationToken);
-        await CommitInventoryWriteAsync(context, transaction, scope, BranchInventoryWriteOperation.Adjustment, actorId, cancellationToken);
+        await CommitInventoryWriteAsync(context, transaction, scope, BranchInventoryWriteOperation.Adjustment,
+            actorId, cancellationToken, pendingStage);
 
         return new InventoryAdjustmentResult(
             adjustment.Id,
@@ -650,7 +655,7 @@ public sealed class InventoryService : IInventoryService
     }
 
     private Task CommitInventoryWriteAsync(
-        PharmacyDbContext context, SqliteTransaction transaction, BranchInventoryWriteScope? scope, BranchInventoryWriteOperation operation, string userId, CancellationToken ct)
+        PharmacyDbContext context, SqliteTransaction transaction, BranchInventoryWriteScope? scope, BranchInventoryWriteOperation operation, string userId, CancellationToken ct, PendingAdjustmentStage? pendingStage = null)
     {
         if (scope is null)
         {
@@ -674,10 +679,16 @@ public sealed class InventoryService : IInventoryService
                 !scope.Branch.AllowedLocationIds.SetEquals(current.Branch.AllowedLocationIds))
                 throw BranchWriteDenied();
             _permissions.Demand(RequiredInventoryPermission(operation));
-            if (operation == BranchInventoryWriteOperation.Adjustment && _writeGate is not null)
-                _writeGate.Commit(() => InventoryWriteTransaction.Commit(context, transaction, ct), ct);
-            else
+            void Commit()
+            {
+                if (operation == BranchInventoryWriteOperation.Adjustment)
+                    WriteProtectedStage(transaction, scope, pendingStage ?? throw BranchWriteDenied(), ct);
                 InventoryWriteTransaction.Commit(context, transaction, ct);
+            }
+            if (operation == BranchInventoryWriteOperation.Adjustment && _writeGate is not null)
+                _writeGate.Commit(Commit, ct);
+            else
+                Commit();
             committed = true;
         }, ct);
         if (!committed) throw BranchWriteDenied();
@@ -712,7 +723,7 @@ public sealed class InventoryService : IInventoryService
     // Same database and transaction as the inventory ledger; deliberately
     // separate from the tenant-wide legacy uploader. No automatic promotion
     // or deletion: the later scoped uploader must explicitly adopt this row.
-    private static async Task StageBranchAdjustmentAsync(
+    private static async Task<PendingAdjustmentStage> StageBranchAdjustmentAsync(
         SqliteTransaction transaction, BranchInventoryWriteScope scope, InventoryAdjustmentEntity adjustment,
         InventoryAdjustmentLineEntity line, ProductBatchEntity batch, MedicineEntity medicine, CancellationToken ct)
     {
@@ -740,7 +751,7 @@ public sealed class InventoryService : IInventoryService
         cmd.Parameters.AddWithValue("$branch", scope.Branch.BranchId);
         cmd.Parameters.AddWithValue("$location", adjustment.StockLocationId);
         cmd.Parameters.AddWithValue("$user", scope.UserId);
-        cmd.Parameters.AddWithValue("$payload", System.Text.Json.JsonSerializer.Serialize(new
+        var payload = System.Text.Json.JsonSerializer.Serialize(new
         {
             local_id = adjustment.Id,
             idempotency_key = key,
@@ -752,10 +763,64 @@ public sealed class InventoryService : IInventoryService
             quantity_delta = line.QuantityDelta.ToString("0.0000", CultureInfo.InvariantCulture),
             reason_code = adjustment.ReasonCode,
             reason = line.Reason
-        }));
+        });
+        cmd.Parameters.AddWithValue("$payload", payload);
         if (await cmd.ExecuteNonQueryAsync(ct) != 1)
             throw new InvalidOperationException("Connected inventory pending event was not persisted.");
+        return new(key, adjustment.StockLocationId, batch.Id,
+            Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payload))));
     }
+
+    private void WriteProtectedStage(SqliteTransaction tx, BranchInventoryWriteScope scope,
+        PendingAdjustmentStage pending, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var session = _sessions.Current;
+        if (session is null || session.UserId != scope.UserId || session.TenantId != scope.Branch.TenantId ||
+            string.IsNullOrWhiteSpace(session.ActivationId) || string.IsNullOrWhiteSpace(session.DeviceId) ||
+            !session.Permissions.Contains("inventory.adjust", StringComparer.Ordinal) ||
+            !scope.Branch.AllowedLocationIds.Contains(pending.LocationId, StringComparer.Ordinal) ||
+            _stagingProtection is null)
+            throw BranchWriteDenied();
+
+        var binding = new InventoryAdjustmentStagingBinding(scope.Branch.TenantId, scope.UserId,
+            session.ActivationId, session.DeviceId, scope.Branch.DatabaseInstanceId, scope.Branch.BranchId,
+            pending.LocationId, pending.BatchId, pending.Key, pending.Digest, scope.Branch.AccessStamp);
+        var verified = _stagingProtection.DemandCurrent(binding);
+        if (verified is null || verified.Binding != binding || verified.Revision is not { Length: 64 } revision ||
+            !revision.All(c => c is >= 'a' and <= 'f' or >= '0' and <= '9') ||
+            verified.TrustedStagedAt.Offset != TimeSpan.Zero ||
+            verified.GrantIssuedAt > verified.TrustedStagedAt || verified.GrantExpiresAt <= verified.TrustedStagedAt ||
+            session.IssuedAt > verified.TrustedStagedAt || session.ExpiresAt <= verified.TrustedStagedAt)
+            throw BranchWriteDenied();
+        var envelope = _stagingProtection.Protect(verified);
+        if (envelope is not { Length: > 0 and <= 65536 }) throw BranchWriteDenied();
+
+        using var cmd = tx.Connection!.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            CREATE TABLE IF NOT EXISTS branch_inventory_adjustment_staging_evidence (
+                idempotency_key TEXT PRIMARY KEY NOT NULL,
+                original_payload_sha256 TEXT NOT NULL,
+                protected_evidence BLOB NOT NULL,
+                FOREIGN KEY (idempotency_key) REFERENCES branch_inventory_pending_adjustments (idempotency_key)
+            );
+            """;
+        cmd.ExecuteNonQuery();
+        cmd.CommandText = """
+            INSERT INTO branch_inventory_adjustment_staging_evidence
+                (idempotency_key, original_payload_sha256, protected_evidence)
+            VALUES ($key, $digest, $envelope);
+            """;
+        cmd.Parameters.AddWithValue("$key", binding.IdempotencyKey);
+        cmd.Parameters.AddWithValue("$digest", binding.OriginalPayloadSha256);
+        cmd.Parameters.AddWithValue("$envelope", envelope);
+        ct.ThrowIfCancellationRequested();
+        if (cmd.ExecuteNonQuery() != 1)
+            throw new InvalidOperationException("Protected branch adjustment evidence was not persisted.");
+    }
+
+    private sealed record PendingAdjustmentStage(string Key, string LocationId, string BatchId, string Digest);
 
     private static string RequiredInventoryPermission(BranchInventoryWriteOperation operation) => operation switch
     {
