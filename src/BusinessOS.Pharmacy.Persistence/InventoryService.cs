@@ -364,7 +364,7 @@ public sealed class InventoryService : IInventoryService
         ValidateOpeningStock(request);
 
         var actorId = CurrentUserId();
-        var scope = CaptureOpeningStockScope(request.StockLocationId, actorId);
+        var scope = CaptureInventoryWriteScope(BranchInventoryWriteOperation.OpeningStock, actorId, request.StockLocationId);
         var authorizedBranchId = scope?.Branch.BranchId;
         var quantity = StockLedger.Scale(request.Quantity);
         var purchaseCost = StockLedger.ScaleMoney(request.PurchaseCost);
@@ -382,10 +382,7 @@ public sealed class InventoryService : IInventoryService
             context,
             cancellationToken);
 
-        if (scope is not null && !await context.Set<LocalDatabaseIdentityEntity>().AsNoTracking().AnyAsync(
-            row => row.Id == 1 && row.TenantId == scope.Branch.TenantId &&
-                row.DatabaseInstanceId == scope.Branch.DatabaseInstanceId, cancellationToken))
-            throw BranchWriteDenied();
+        await DemandLocalIdentityAsync(context, scope, cancellationToken);
 
         var medicine = await context.Set<MedicineEntity>()
             .SingleOrDefaultAsync(
@@ -472,7 +469,7 @@ public sealed class InventoryService : IInventoryService
             null,
             cancellationToken);
 
-        await CommitOpeningStockAsync(context, transaction, scope, actorId, cancellationToken);
+        await CommitInventoryWriteAsync(context, transaction, scope, BranchInventoryWriteOperation.OpeningStock, actorId, cancellationToken);
         return batch.Id;
     }
 
@@ -480,15 +477,15 @@ public sealed class InventoryService : IInventoryService
         InventoryAdjustmentRequest request,
         CancellationToken cancellationToken = default)
     {
-        DemandLegacyInventoryPath();
         _permissions.Demand("inventory.adjust");
         ValidateAdjustment(request);
 
         _writeGate?.DemandAdmission();
         var actorId = CurrentUserId();
+        var scope = CaptureInventoryWriteScope(BranchInventoryWriteOperation.Adjustment, actorId);
         // Existing installations keep their current allocation behavior. With
         // the gate enabled, even the sequence is part of the adjustment transaction.
-        var sequence = _writeGate is null
+        var sequence = _writeGate is null && scope is null
             ? await _sequences.NextAsync("inventory-adjustment", cancellationToken)
             : 0L;
         var now = _clock.UtcNow;
@@ -498,18 +495,14 @@ public sealed class InventoryService : IInventoryService
             context,
             cancellationToken);
 
-        if (_writeGate is not null)
+        await DemandLocalIdentityAsync(context, scope, cancellationToken);
+        var batch = await FindAuthorizedBatchAsync(context, request.ProductBatchId, scope, cancellationToken);
+        if (_writeGate is not null || scope is not null)
         {
             sequence = await LocalSequenceService.NextInTransactionAsync(
                 transaction, "inventory-adjustment", now, cancellationToken);
         }
         var number = $"ADJ-{StockLedger.BusinessDate(now):yyyyMMdd}-{sequence:000000}";
-
-        var batch = await context.Set<ProductBatchEntity>()
-            .SingleOrDefaultAsync(
-                x => x.Id == request.ProductBatchId,
-                cancellationToken)
-            ?? throw new InvalidOperationException("Product batch was not found.");
 
         if (string.Equals(batch.Status, "recalled", StringComparison.OrdinalIgnoreCase))
         {
@@ -569,14 +562,14 @@ public sealed class InventoryService : IInventoryService
             .SingleAsync(x => x.Id == batch.MedicineId, cancellationToken);
         var location = await context.Set<StockLocationEntity>()
             .SingleAsync(x => x.Id == batch.StockLocationId, cancellationToken);
-        CloudSyncOutboxWriter.QueueInventoryAdjustment(
-            context, _sessions.Current, adjustment, line, batch, medicine, location, _clock.UtcNow);
+        if (scope is null)
+            CloudSyncOutboxWriter.QueueInventoryAdjustment(
+                context, _sessions.Current, adjustment, line, batch, medicine, location, _clock.UtcNow);
+        else
+            await StageBranchAdjustmentAsync(transaction, scope, adjustment, line, batch, medicine, cancellationToken);
 
         await context.SaveChangesAsync(cancellationToken);
-        if (_writeGate is null)
-            await InventoryWriteTransaction.CommitAsync(context, transaction, cancellationToken);
-        else
-            _writeGate.Commit(() => InventoryWriteTransaction.Commit(context, transaction, cancellationToken), cancellationToken);
+        await CommitInventoryWriteAsync(context, transaction, scope, BranchInventoryWriteOperation.Adjustment, actorId, cancellationToken);
 
         return new InventoryAdjustmentResult(
             adjustment.Id,
@@ -589,26 +582,23 @@ public sealed class InventoryService : IInventoryService
         ChangeBatchStatusRequest request,
         CancellationToken cancellationToken = default)
     {
-        DemandLegacyInventoryPath();
         _permissions.Demand("inventory.status");
         ValidateStatusChange(request);
 
         var actorId = CurrentUserId();
+        var scope = CaptureInventoryWriteScope(BranchInventoryWriteOperation.BatchStatus, actorId);
 
         await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
         await using var transaction = await InventoryWriteTransaction.BeginAsync(
             context,
             cancellationToken);
 
-        var batch = await context.Set<ProductBatchEntity>()
-            .SingleOrDefaultAsync(
-                x => x.Id == request.ProductBatchId,
-                cancellationToken)
-            ?? throw new InvalidOperationException("Product batch was not found.");
+        await DemandLocalIdentityAsync(context, scope, cancellationToken);
+        var batch = await FindAuthorizedBatchAsync(context, request.ProductBatchId, scope, cancellationToken);
 
         if (string.Equals(batch.Status, request.Status, StringComparison.OrdinalIgnoreCase))
         {
-            await InventoryWriteTransaction.CommitAsync(context, transaction, cancellationToken);
+            await CommitInventoryWriteAsync(context, transaction, scope, BranchInventoryWriteOperation.BatchStatus, actorId, cancellationToken);
             return;
         }
 
@@ -631,7 +621,7 @@ public sealed class InventoryService : IInventoryService
         });
 
         await context.SaveChangesAsync(cancellationToken);
-        await InventoryWriteTransaction.CommitAsync(context, transaction, cancellationToken);
+        await CommitInventoryWriteAsync(context, transaction, scope, BranchInventoryWriteOperation.BatchStatus, actorId, cancellationToken);
     }
 
     private void DemandLegacyInventoryPath()
@@ -640,16 +630,17 @@ public sealed class InventoryService : IInventoryService
             throw BranchWriteDenied();
     }
 
-    private BranchInventoryWriteScope? CaptureOpeningStockScope(string locationId, string userId)
+    private BranchInventoryWriteScope? CaptureInventoryWriteScope(BranchInventoryWriteOperation operation, string userId, string? locationId = null)
     {
         if (_branchWrites is null)
             return null;
-        var scope = _branchWrites.DemandOpeningStock();
+        var scope = _branchWrites.DemandCurrent(operation);
         if (scope is null || scope.Branch is null || scope.Branch.AllowedLocationIds is null ||
             string.IsNullOrWhiteSpace(scope.Branch.BranchId) || string.IsNullOrWhiteSpace(scope.Branch.TenantId) ||
             scope.Branch.DatabaseInstanceId == Guid.Empty || scope.Branch.AccessStamp == Guid.Empty ||
             scope.UserId != userId || _sessions.Current?.TenantId != scope.Branch.TenantId ||
-            !scope.Branch.AllowedLocationIds.Contains(locationId, StringComparer.Ordinal))
+            scope.Branch.AllowedLocationIds.Count == 0 ||
+            (locationId is not null && !scope.Branch.AllowedLocationIds.Contains(locationId, StringComparer.Ordinal)))
             throw BranchWriteDenied();
 
         return scope with { Branch = scope.Branch with
@@ -658,16 +649,23 @@ public sealed class InventoryService : IInventoryService
         } };
     }
 
-    private Task CommitOpeningStockAsync(
-        PharmacyDbContext context, SqliteTransaction transaction, BranchInventoryWriteScope? scope, string userId, CancellationToken ct)
+    private Task CommitInventoryWriteAsync(
+        PharmacyDbContext context, SqliteTransaction transaction, BranchInventoryWriteScope? scope, BranchInventoryWriteOperation operation, string userId, CancellationToken ct)
     {
         if (scope is null)
-            return InventoryWriteTransaction.CommitAsync(context, transaction, ct);
-
-        _branchWrites!.CommitOpeningStock(scope, () =>
         {
+            if (operation != BranchInventoryWriteOperation.Adjustment || _writeGate is null)
+                return InventoryWriteTransaction.CommitAsync(context, transaction, ct);
+            _writeGate.Commit(() => InventoryWriteTransaction.Commit(context, transaction, ct), ct);
+            return Task.CompletedTask;
+        }
+
+        var committed = false;
+        _branchWrites!.Commit(operation, scope, () =>
+        {
+            if (committed) throw BranchWriteDenied();
             ct.ThrowIfCancellationRequested();
-            var current = _branchWrites.DemandOpeningStock();
+            var current = _branchWrites.DemandCurrent(operation);
             if (current is null || current.Branch is null || current.Branch.AllowedLocationIds is null || current.UserId != userId || _sessions.Current?.UserId != userId ||
                 _sessions.Current?.TenantId != scope.Branch.TenantId ||
                 current.Branch.TenantId != scope.Branch.TenantId || current.Branch.BranchId != scope.Branch.BranchId ||
@@ -675,11 +673,97 @@ public sealed class InventoryService : IInventoryService
                 current.Branch.AccessStamp != scope.Branch.AccessStamp ||
                 !scope.Branch.AllowedLocationIds.SetEquals(current.Branch.AllowedLocationIds))
                 throw BranchWriteDenied();
-            _permissions.Demand("inventory.manage");
-            InventoryWriteTransaction.Commit(context, transaction, ct);
+            _permissions.Demand(RequiredInventoryPermission(operation));
+            if (operation == BranchInventoryWriteOperation.Adjustment && _writeGate is not null)
+                _writeGate.Commit(() => InventoryWriteTransaction.Commit(context, transaction, ct), ct);
+            else
+                InventoryWriteTransaction.Commit(context, transaction, ct);
+            committed = true;
         }, ct);
+        if (!committed) throw BranchWriteDenied();
         return Task.CompletedTask;
     }
+
+    private static async Task DemandLocalIdentityAsync(PharmacyDbContext context, BranchInventoryWriteScope? scope, CancellationToken ct)
+    {
+        if (scope is not null && !await context.Set<LocalDatabaseIdentityEntity>().AsNoTracking().AnyAsync(
+            row => row.Id == 1 && row.TenantId == scope.Branch.TenantId &&
+                row.DatabaseInstanceId == scope.Branch.DatabaseInstanceId, ct))
+            throw BranchWriteDenied();
+    }
+
+    private static async Task<ProductBatchEntity> FindAuthorizedBatchAsync(
+        PharmacyDbContext context, string batchId, BranchInventoryWriteScope? scope, CancellationToken ct)
+    {
+        var rows = context.Set<ProductBatchEntity>().Where(x => x.Id == batchId);
+        if (scope is not null)
+        {
+            var branchId = scope.Branch.BranchId;
+            var locations = scope.Branch.AllowedLocationIds.ToArray();
+            rows = rows.Where(row => row.BranchId == branchId && row.StockLocation.BranchId == branchId &&
+                row.StockLocation.IsActive && row.StockLocation.Branch.IsActive && locations.Contains(row.StockLocationId));
+        }
+        var batch = await rows.SingleOrDefaultAsync(ct);
+        if (batch is not null) return batch;
+        if (scope is not null) throw BranchWriteDenied();
+        throw new InvalidOperationException("Product batch was not found.");
+    }
+
+    // Same database and transaction as the inventory ledger; deliberately
+    // separate from the tenant-wide legacy uploader. No automatic promotion
+    // or deletion: the later scoped uploader must explicitly adopt this row.
+    private static async Task StageBranchAdjustmentAsync(
+        SqliteTransaction transaction, BranchInventoryWriteScope scope, InventoryAdjustmentEntity adjustment,
+        InventoryAdjustmentLineEntity line, ProductBatchEntity batch, MedicineEntity medicine, CancellationToken ct)
+    {
+        using var cmd = transaction.Connection!.CreateCommand();
+        cmd.Transaction = transaction;
+        cmd.CommandText = """
+            CREATE TABLE IF NOT EXISTS branch_inventory_pending_adjustments (
+                idempotency_key TEXT PRIMARY KEY NOT NULL,
+                tenant_id TEXT NOT NULL,
+                branch_id TEXT NOT NULL,
+                stock_location_id TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                payload TEXT NOT NULL
+            );
+            """;
+        await cmd.ExecuteNonQueryAsync(ct);
+        cmd.CommandText = """
+            INSERT INTO branch_inventory_pending_adjustments
+                (idempotency_key, tenant_id, branch_id, stock_location_id, user_id, payload)
+            VALUES ($key, $tenant, $branch, $location, $user, $payload);
+            """;
+        var key = $"inventory-adjustment:{adjustment.Id}:posted";
+        cmd.Parameters.AddWithValue("$key", key);
+        cmd.Parameters.AddWithValue("$tenant", scope.Branch.TenantId);
+        cmd.Parameters.AddWithValue("$branch", scope.Branch.BranchId);
+        cmd.Parameters.AddWithValue("$location", adjustment.StockLocationId);
+        cmd.Parameters.AddWithValue("$user", scope.UserId);
+        cmd.Parameters.AddWithValue("$payload", System.Text.Json.JsonSerializer.Serialize(new
+        {
+            local_id = adjustment.Id,
+            idempotency_key = key,
+            number = adjustment.Number,
+            branch_id = scope.Branch.BranchId,
+            stock_location_id = adjustment.StockLocationId,
+            medicine_code = medicine.MedicineCode,
+            batch_number = batch.BatchNumber,
+            quantity_delta = line.QuantityDelta.ToString("0.0000", CultureInfo.InvariantCulture),
+            reason_code = adjustment.ReasonCode,
+            reason = line.Reason
+        }));
+        if (await cmd.ExecuteNonQueryAsync(ct) != 1)
+            throw new InvalidOperationException("Connected inventory pending event was not persisted.");
+    }
+
+    private static string RequiredInventoryPermission(BranchInventoryWriteOperation operation) => operation switch
+    {
+        BranchInventoryWriteOperation.OpeningStock => "inventory.manage",
+        BranchInventoryWriteOperation.Adjustment => "inventory.adjust",
+        BranchInventoryWriteOperation.BatchStatus => "inventory.status",
+        _ => throw BranchWriteDenied()
+    };
 
     private static UnauthorizedAccessException BranchWriteDenied() =>
         new("The connected branch or requested operation is not currently authorized.");

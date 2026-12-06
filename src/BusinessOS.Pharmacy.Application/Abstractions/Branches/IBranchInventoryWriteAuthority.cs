@@ -1,14 +1,17 @@
 namespace BusinessOS.Pharmacy.Application.Abstractions.Branches;
 
+public enum BranchInventoryWriteOperation { OpeningStock, Adjustment, BatchStatus }
+
 public sealed record BranchInventoryWriteScope(string UserId, BranchReadScope Branch);
 
-// Not registered by default. An implementation must share the same mutex
-// as selection, sign-out, revocation and grant changes. CommitOpeningStock
-// must revalidate the exact active signed permit, authorizing account and
-// inventory.manage right while holding that mutex through the synchronous
-// callback. Invoke once or throw; never defer or invoke after releasing it.
+// Not registered by default. An implementation must share the same mutex as
+// selection, sign-out, revocation and grant changes. DemandCurrent and Commit
+// must revalidate the exact signed scope/account and the applicable permission
+// (inventory.manage, inventory.adjust, or inventory.status respectively).
+// Commit holds the mutex through the synchronous callback. DemandCurrent must
+// be callable under that mutex. Invoke the callback once or throw; never defer.
 public interface IBranchInventoryWriteAuthority
 {
-    BranchInventoryWriteScope DemandOpeningStock();
-    void CommitOpeningStock(BranchInventoryWriteScope expected, Action commit, CancellationToken ct);
+    BranchInventoryWriteScope DemandCurrent(BranchInventoryWriteOperation operation);
+    void Commit(BranchInventoryWriteOperation operation, BranchInventoryWriteScope expected, Action commit, CancellationToken ct);
 }

@@ -57,6 +57,43 @@ public sealed class InventoryBatchTests
             Assert.Equal(2m, detail!.Batch.AvailableQuantity);
             Assert.Single(detail.Movements);
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() => inventory.GetBatchAsync(batch));
+
+            var status = new ChangeBatchStatusRequest(batch, "quarantined", "Review this batch");
+            gate.DenyOperation = BranchInventoryWriteOperation.BatchStatus;
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => inventory.ChangeBatchStatusAsync(status));
+            gate.DenyOperation = null;
+            gate.SwitchAtCommit = true;
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => inventory.ChangeBatchStatusAsync(status));
+            Assert.Equal("active", (await legacy.GetBatchAsync(batch))!.Batch.Status);
+            gate.SwitchAtCommit = false;
+            await inventory.ChangeBatchStatusAsync(status);
+            Assert.Equal("quarantined", (await legacy.GetBatchAsync(batch))!.Batch.Status);
+            await inventory.ChangeBatchStatusAsync(new ChangeBatchStatusRequest(batch, "active", "Review is complete"));
+            var adjust = new InventoryAdjustmentRequest(batch, 1m, "count_correction", "Verified count");
+            gate.DenyOperation = BranchInventoryWriteOperation.Adjustment;
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => inventory.AdjustAsync(adjust));
+            gate.DenyOperation = null;
+            gate.SwitchAtCommit = true;
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => inventory.AdjustAsync(adjust));
+            gate.SwitchAtCommit = false;
+            Assert.Equal(2m, (await legacy.GetBatchAsync(batch))!.Batch.AvailableQuantity);
+
+            await using var sqlite = new SqliteConnection($"Data Source={new ApplicationPaths(root).DatabasePath}");
+            await sqlite.OpenAsync();
+            await using var check = sqlite.CreateCommand();
+            check.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='branch_inventory_pending_adjustments';";
+            Assert.Equal(0L, Convert.ToInt64(await check.ExecuteScalarAsync()));
+
+            var adjusted = await inventory.AdjustAsync(adjust);
+            Assert.Equal(3m, adjusted.BalanceAfter);
+            check.CommandText = "SELECT COUNT(*) FROM branch_inventory_pending_adjustments WHERE tenant_id=$tenant AND branch_id=$branch AND stock_location_id=$location AND user_id='user-inventory';";
+            check.Parameters.AddWithValue("$tenant", identity.TenantId);
+            check.Parameters.AddWithValue("$branch", branch.Id);
+            check.Parameters.AddWithValue("$location", location.Id);
+            Assert.Equal(1L, Convert.ToInt64(await check.ExecuteScalarAsync()));
+            check.Parameters.Clear();
+            check.CommandText = "SELECT COUNT(*) FROM cloud_sync_outbox WHERE event_type='inventory.adjusted';";
+            Assert.Equal(0L, Convert.ToInt64(await check.ExecuteScalarAsync()));
         }
         finally
         {
@@ -70,9 +107,12 @@ public sealed class InventoryBatchTests
         private BranchInventoryWriteScope _scope = scope;
         public bool SwitchAtCommit { get; set; }
 
-        public BranchInventoryWriteScope DemandOpeningStock() => _scope;
+        public BranchInventoryWriteOperation? DenyOperation { get; set; }
 
-        public void CommitOpeningStock(BranchInventoryWriteScope expected, Action commit, CancellationToken ct)
+        public BranchInventoryWriteScope DemandCurrent(BranchInventoryWriteOperation operation) =>
+            operation == DenyOperation ? throw new UnauthorizedAccessException() : _scope;
+
+        public void Commit(BranchInventoryWriteOperation operation, BranchInventoryWriteScope expected, Action commit, CancellationToken ct)
         {
             ct.ThrowIfCancellationRequested();
             if (SwitchAtCommit)
