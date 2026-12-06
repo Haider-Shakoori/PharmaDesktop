@@ -26,6 +26,13 @@ public sealed class LocalSequenceService : ILocalSequenceService
         ValidateSequenceKey(sequenceKey);
         await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
         var connection = context.Database.GetDbConnection();
+        if (context.StandaloneWriteGuard is not null)
+        {
+            await using var tx = await InventoryWriteTransaction.BeginAsync(context, cancellationToken);
+            var next = await AllocateAsync(connection, tx, sequenceKey, _clock.UtcNow, cancellationToken);
+            await InventoryWriteTransaction.CommitAsync(context, tx, cancellationToken);
+            return next;
+        }
 
         if (connection.State != ConnectionState.Open)
         {

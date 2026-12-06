@@ -345,7 +345,7 @@ public sealed class PosService : IPosService
 
         if (existing is not null)
         {
-            await transaction.CommitAsync(cancellationToken);
+            await InventoryWriteTransaction.CommitAsync(context, transaction, cancellationToken);
             return ToDetail(existing, session);
         }
 
@@ -740,7 +740,7 @@ public sealed class PosService : IPosService
         });
 
         await context.SaveChangesAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        await InventoryWriteTransaction.CommitAsync(context, transaction, cancellationToken);
         _cloudSignal?.Notify();
 
         await using var readContext = await _contextFactory.CreateDbContextAsync(cancellationToken);

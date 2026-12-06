@@ -361,7 +361,7 @@ public sealed class PurchasingService : IPurchasingService
         }
 
         await context.SaveChangesAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        await InventoryWriteTransaction.CommitAsync(context, transaction, cancellationToken);
         return order.Id;
     }
 
@@ -706,9 +706,9 @@ public sealed class PurchasingService : IPurchasingService
         await QueuePostedReceiptAsync(context, receipt, stockLocation, cancellationToken);
         await context.SaveChangesAsync(cancellationToken);
         if (_receiptWriteGate is null)
-            await transaction.CommitAsync(cancellationToken);
+            await InventoryWriteTransaction.CommitAsync(context, transaction, cancellationToken);
         else
-            _receiptWriteGate.Commit(transaction.Commit, cancellationToken);
+            _receiptWriteGate.Commit(() => InventoryWriteTransaction.Commit(context, transaction, cancellationToken), cancellationToken);
         return order.Id;
     }
 
@@ -735,7 +735,7 @@ public sealed class PurchasingService : IPurchasingService
         order.SubmittedAt = _clock.UtcNow;
         order.UpdatedAt = order.SubmittedAt.Value;
         await context.SaveChangesAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        await InventoryWriteTransaction.CommitAsync(context, transaction, cancellationToken);
     }
 
     public async Task ApproveOrderAsync(
@@ -764,7 +764,7 @@ public sealed class PurchasingService : IPurchasingService
         order.ApprovedAt = _clock.UtcNow;
         order.UpdatedAt = order.ApprovedAt.Value;
         await context.SaveChangesAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        await InventoryWriteTransaction.CommitAsync(context, transaction, cancellationToken);
     }
 
     public async Task CancelOrderAsync(
@@ -796,7 +796,7 @@ public sealed class PurchasingService : IPurchasingService
         order.CancelledAt = _clock.UtcNow;
         order.UpdatedAt = order.CancelledAt.Value;
         await context.SaveChangesAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        await InventoryWriteTransaction.CommitAsync(context, transaction, cancellationToken);
     }
 
     public async Task<string> CaptureGoodsReceiptAsync(
@@ -838,7 +838,7 @@ public sealed class PurchasingService : IPurchasingService
                     throw new InvalidOperationException("Idempotency key already belongs to another purchase order.");
                 }
 
-                await transaction.CommitAsync(cancellationToken);
+                await InventoryWriteTransaction.CommitAsync(context, transaction, cancellationToken);
                 return existing.Id;
             }
         }
@@ -932,7 +932,7 @@ public sealed class PurchasingService : IPurchasingService
         }
 
         await context.SaveChangesAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        await InventoryWriteTransaction.CommitAsync(context, transaction, cancellationToken);
         return receipt.Id;
     }
 
@@ -961,7 +961,7 @@ public sealed class PurchasingService : IPurchasingService
 
         if (receipt.InventoryPostedAt is not null)
         {
-            await transaction.CommitAsync(cancellationToken);
+            await InventoryWriteTransaction.CommitAsync(context, transaction, cancellationToken);
             return;
         }
 
@@ -1108,9 +1108,9 @@ public sealed class PurchasingService : IPurchasingService
         await QueuePostedReceiptAsync(context, receipt, location, cancellationToken);
         await context.SaveChangesAsync(cancellationToken);
         if (_receiptWriteGate is null)
-            await transaction.CommitAsync(cancellationToken);
+            await InventoryWriteTransaction.CommitAsync(context, transaction, cancellationToken);
         else
-            _receiptWriteGate.Commit(transaction.Commit, cancellationToken);
+            _receiptWriteGate.Commit(() => InventoryWriteTransaction.Commit(context, transaction, cancellationToken), cancellationToken);
     }
 
     private async Task QueuePostedReceiptAsync(
@@ -1209,7 +1209,7 @@ public sealed class PurchasingService : IPurchasingService
 
         context.Add(invoice);
         await context.SaveChangesAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        await InventoryWriteTransaction.CommitAsync(context, transaction, cancellationToken);
         return invoice.Id;
     }
 
@@ -1236,7 +1236,7 @@ public sealed class PurchasingService : IPurchasingService
 
             if (existing is not null)
             {
-                await transaction.CommitAsync(cancellationToken);
+                await InventoryWriteTransaction.CommitAsync(context, transaction, cancellationToken);
                 return existing.Id;
             }
         }
@@ -1291,7 +1291,7 @@ public sealed class PurchasingService : IPurchasingService
         invoice.UpdatedAt = now;
 
         await context.SaveChangesAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        await InventoryWriteTransaction.CommitAsync(context, transaction, cancellationToken);
         return payment.Id;
     }
 

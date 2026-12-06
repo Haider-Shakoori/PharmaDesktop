@@ -1,4 +1,5 @@
 using BusinessOS.Pharmacy.Application.Abstractions.Backup;
+using BusinessOS.Pharmacy.Application.Abstractions.Licensing;
 using BusinessOS.Pharmacy.Application.Abstractions.Accounting;
 using BusinessOS.Pharmacy.Application.Abstractions.Customers;
 using BusinessOS.Pharmacy.Application.Abstractions.Dashboard;
@@ -20,10 +21,16 @@ namespace BusinessOS.Pharmacy.Persistence;
 
 public static class DependencyInjection
 {
-    public static IServiceCollection AddBusinessOSPersistence(this IServiceCollection services, bool isolateCloud = false)
+    public static IServiceCollection AddBusinessOSPersistence(this IServiceCollection services, bool isolateCloud = false, bool enforceStandaloneWrites = false)
     {
         services.AddSingleton<SqlitePragmaInterceptor>();
         if (isolateCloud) services.AddSingleton<StandaloneOutboxIsolationInterceptor>();
+        if (enforceStandaloneWrites)
+        {
+            if (!isolateCloud) throw new InvalidOperationException("Standalone writes require cloud isolation.");
+            services.AddSingleton(sp => new StandaloneMutationInterceptor(() => sp.GetRequiredService<IStandaloneWriteGuard>()));
+            services.AddSingleton(sp => new StandaloneTransactionInterceptor(() => sp.GetRequiredService<IStandaloneWriteGuard>()));
+        }
 
         services.AddPooledDbContextFactory<PharmacyDbContext>((serviceProvider, options) =>
         {
@@ -43,6 +50,8 @@ public static class DependencyInjection
             options.UseSqlite(connectionString);
             options.AddInterceptors(serviceProvider.GetRequiredService<SqlitePragmaInterceptor>());
             if (isolateCloud) options.AddInterceptors(serviceProvider.GetRequiredService<StandaloneOutboxIsolationInterceptor>());
+            if (enforceStandaloneWrites) options.AddInterceptors(serviceProvider.GetRequiredService<StandaloneMutationInterceptor>(),
+                serviceProvider.GetRequiredService<StandaloneTransactionInterceptor>());
         }, poolSize: 16);
 
         services.AddSingleton<LocalDatabaseInitializer>();

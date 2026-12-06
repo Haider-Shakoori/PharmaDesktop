@@ -69,7 +69,7 @@ public sealed class StockAllocationService : IStockAllocationService
                     "The inventory idempotency prefix was already used for another allocation.");
             }
 
-            await transaction.CommitAsync(cancellationToken);
+            await InventoryWriteTransaction.CommitAsync(context, transaction, cancellationToken);
 
             return existing.Select(x => new StockAllocationResult(
                 x.ProductBatchId,
@@ -148,7 +148,7 @@ public sealed class StockAllocationService : IStockAllocationService
                 "Insufficient eligible stock. Expired, quarantined, recalled and damaged batches are excluded.");
         }
 
-        await transaction.CommitAsync(cancellationToken);
+        await InventoryWriteTransaction.CommitAsync(context, transaction, cancellationToken);
         return allocations;
     }
 

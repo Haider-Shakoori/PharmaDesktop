@@ -98,7 +98,7 @@ public sealed class LocalDatabaseInitializer : ILocalDatabaseInitializer, IStand
             }
 
             if (bootstrap is not null)
-                await bootstrap.CommitAsync(cancellationToken);
+                await InventoryWriteTransaction.CommitAsync(context, bootstrap, cancellationToken);
             return new LocalDatabaseIdentity(
                 identity.DatabaseInstanceId,
                 identity.TenantId,

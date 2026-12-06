@@ -109,7 +109,7 @@ public sealed class InventoryService : IInventoryService
             await context.SaveChangesAsync(cancellationToken);
         }
 
-        await transaction.CommitAsync(cancellationToken);
+        await InventoryWriteTransaction.CommitAsync(context, transaction, cancellationToken);
     }
 
     public async Task<InventoryReferenceData> GetReferenceDataAsync(
@@ -451,7 +451,7 @@ public sealed class InventoryService : IInventoryService
             null,
             cancellationToken);
 
-        await transaction.CommitAsync(cancellationToken);
+        await InventoryWriteTransaction.CommitAsync(context, transaction, cancellationToken);
         return batch.Id;
     }
 
@@ -552,9 +552,9 @@ public sealed class InventoryService : IInventoryService
 
         await context.SaveChangesAsync(cancellationToken);
         if (_writeGate is null)
-            await transaction.CommitAsync(cancellationToken);
+            await InventoryWriteTransaction.CommitAsync(context, transaction, cancellationToken);
         else
-            _writeGate.Commit(transaction.Commit, cancellationToken);
+            _writeGate.Commit(() => InventoryWriteTransaction.Commit(context, transaction, cancellationToken), cancellationToken);
 
         return new InventoryAdjustmentResult(
             adjustment.Id,
@@ -585,7 +585,7 @@ public sealed class InventoryService : IInventoryService
 
         if (string.Equals(batch.Status, request.Status, StringComparison.OrdinalIgnoreCase))
         {
-            await transaction.CommitAsync(cancellationToken);
+            await InventoryWriteTransaction.CommitAsync(context, transaction, cancellationToken);
             return;
         }
 
@@ -608,7 +608,7 @@ public sealed class InventoryService : IInventoryService
         });
 
         await context.SaveChangesAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        await InventoryWriteTransaction.CommitAsync(context, transaction, cancellationToken);
     }
 
     private void DemandView()

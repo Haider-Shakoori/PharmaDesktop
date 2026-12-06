@@ -88,7 +88,7 @@ public sealed class SaleReturnService : ISaleReturnService
         var existing = await QueryReturn(context).AsNoTracking().SingleOrDefaultAsync(x => x.IdempotencyKey == idempotencyKey, cancellationToken);
         if (existing is not null)
         {
-            await transaction.CommitAsync(cancellationToken);
+            await InventoryWriteTransaction.CommitAsync(context, transaction, cancellationToken);
             return ToDetail(existing);
         }
 
@@ -185,7 +185,7 @@ public sealed class SaleReturnService : ISaleReturnService
         saleReturn.RefundTotal = refundTotal;
         saleReturn.UpdatedAt = now;
         await context.SaveChangesAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        await InventoryWriteTransaction.CommitAsync(context, transaction, cancellationToken);
 
         await using var readContext = await _contextFactory.CreateDbContextAsync(cancellationToken);
         var completed = await QueryReturn(readContext).AsNoTracking().SingleAsync(x => x.Id == saleReturn.Id, cancellationToken);

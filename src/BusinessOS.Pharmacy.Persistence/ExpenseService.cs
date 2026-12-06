@@ -46,7 +46,7 @@ internal sealed class ExpenseService : IExpenseService
         };
         c.Add(category);
         await c.SaveChangesAsync(ct);
-        await tx.CommitAsync(ct);
+        await InventoryWriteTransaction.CommitAsync(c, tx, ct);
         return new ExpenseCategoryItem(category.Id,category.Name);
     }
 
@@ -56,7 +56,7 @@ internal sealed class ExpenseService : IExpenseService
         var actor=_sessions.Current?.UserId??throw new InvalidOperationException("A pharmacy user must be signed in.");
         await using var c=await _factory.CreateDbContextAsync(ct); await using var tx=await InventoryWriteTransaction.BeginAsync(c,ct);
         var existing=await ExpenseQuery(c).AsNoTracking().SingleOrDefaultAsync(x=>x.IdempotencyKey==r.IdempotencyKey.Trim(),ct);
-        if(existing is not null){await tx.CommitAsync(ct);return ToDetail(existing);}
+        if(existing is not null){await InventoryWriteTransaction.CommitAsync(c, tx, ct);return ToDetail(existing);}
         var expense=await c.Set<LedgerAccountEntity>().SingleOrDefaultAsync(x=>x.Id==r.ExpenseAccountId&&x.IsActive,ct)??throw new InvalidOperationException("Expense account was not found or is inactive.");
         var payment=await c.Set<LedgerAccountEntity>().SingleOrDefaultAsync(x=>x.Id==r.PaymentAccountId&&x.IsActive,ct)??throw new InvalidOperationException("Payment account was not found or is inactive.");
         if(expense.Type!="expense") throw new InvalidOperationException("Select an expense account.");
@@ -76,7 +76,7 @@ internal sealed class ExpenseService : IExpenseService
         c.Add(row);
         await _ledger.PostAsync(c,new JournalPostDraft(r.BusinessDate,now,currency,"expense",row.Id,"posted",row.ExpenseNumber,$"accounting:expense:{row.Id}",row.Reference,$"Expense {row.ExpenseNumber}{(row.Payee is null?"":$" · {row.Payee}")}",actor),
             [new JournalLineDraft(expense,row.StockLocationId,amount,0m,Memo:row.Notes??"Operating expense"),new JournalLineDraft(payment,row.StockLocationId,0m,amount,Memo:"Expense settlement")],ct);
-        await c.SaveChangesAsync(ct); await tx.CommitAsync(ct);
+        await c.SaveChangesAsync(ct); await InventoryWriteTransaction.CommitAsync(c, tx, ct);
         await using var read=await _factory.CreateDbContextAsync(ct); return ToDetail(await ExpenseQuery(read).AsNoTracking().SingleAsync(x=>x.Id==row.Id,ct));
     }
 
@@ -87,10 +87,10 @@ internal sealed class ExpenseService : IExpenseService
         var actor=_sessions.Current?.UserId??throw new InvalidOperationException("A pharmacy user must be signed in.");
         await using var c=await _factory.CreateDbContextAsync(ct); await using var tx=await InventoryWriteTransaction.BeginAsync(c,ct);
         var row=await ExpenseQuery(c).SingleOrDefaultAsync(x=>x.Id==expenseId,ct)??throw new InvalidOperationException("Expense was not found.");
-        if(row.Status=="reversed"){await tx.CommitAsync(ct);return ToDetail(row);}
+        if(row.Status=="reversed"){await InventoryWriteTransaction.CommitAsync(c, tx, ct);return ToDetail(row);}
         var journal=await c.Set<JournalEntryEntity>().Include(x=>x.Lines).ThenInclude(x=>x.LedgerAccount).SingleAsync(x=>x.SourceType=="expense"&&x.SourceId==row.Id&&x.SourceEvent=="posted"&&x.Status=="posted",ct);
         await _ledger.ReverseAsync(c,journal,reason,actor,ct);
-        row.Status="reversed"; row.ReversedAt=_clock.UtcNow; row.UpdatedAt=_clock.UtcNow; await c.SaveChangesAsync(ct); await tx.CommitAsync(ct);
+        row.Status="reversed"; row.ReversedAt=_clock.UtcNow; row.UpdatedAt=_clock.UtcNow; await c.SaveChangesAsync(ct); await InventoryWriteTransaction.CommitAsync(c, tx, ct);
         return ToDetail(row);
     }
 
@@ -171,7 +171,7 @@ internal sealed class ExpenseService : IExpenseService
             ],ct);
 
         await c.SaveChangesAsync(ct);
-        await tx.CommitAsync(ct);
+        await InventoryWriteTransaction.CommitAsync(c, tx, ct);
 
         await using var read=await _factory.CreateDbContextAsync(ct);
         return ToDetail(await ExpenseQuery(read).AsNoTracking().SingleAsync(x=>x.Id==replacement.Id,ct));

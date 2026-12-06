@@ -34,7 +34,7 @@ internal sealed class DailyClosingService:IDailyClosingService
   await using var c=await _factory.CreateDbContextAsync(ct);await using var tx=await InventoryWriteTransaction.BeginAsync(c,ct);await RequireLocation(c,locationId,ct);
   if(await c.Set<CashierShiftEntity>().AnyAsync(x=>x.UserId==user&&x.Status=="open",ct))throw new InvalidOperationException("You already have an open cashier shift.");
   if(await SalesBlockedAsync(c,locationId,date,ct))throw new InvalidOperationException("This business day is already finalized.");
-  var now=_clock.UtcNow;var row=new CashierShiftEntity{Id=Guid.CreateVersion7().ToString(),StockLocationId=locationId,UserId=user,BusinessDate=date,Status="open",OpeningCash=S(openingCash),OpenedAt=now,CreatedAt=now,UpdatedAt=now};c.Add(row);await c.SaveChangesAsync(ct);await tx.CommitAsync(ct);return Map(row);
+  var now=_clock.UtcNow;var row=new CashierShiftEntity{Id=Guid.CreateVersion7().ToString(),StockLocationId=locationId,UserId=user,BusinessDate=date,Status="open",OpeningCash=S(openingCash),OpenedAt=now,CreatedAt=now,UpdatedAt=now};c.Add(row);await c.SaveChangesAsync(ct);await InventoryWriteTransaction.CommitAsync(c, tx, ct);return Map(row);
  }
 
  public async Task<CashierShiftItem> CloseShiftAsync(string shiftId,decimal countedCash,string? notes,CancellationToken ct=default)
@@ -45,7 +45,7 @@ internal sealed class DailyClosingService:IDailyClosingService
   var cashRows=await c.Set<SalePaymentEntity>().AsNoTracking().Where(p=>p.Method=="cash"&&p.Sale.StockLocationId==row.StockLocationId&&p.Sale.CreatedBy==row.UserId&&p.Sale.BusinessDate==row.BusinessDate&&p.Sale.Status=="completed").Select(p=>new{p.Amount,p.PaidAt}).ToListAsync(ct);
   var changeRows=await c.Set<SaleEntity>().AsNoTracking().Where(s=>s.StockLocationId==row.StockLocationId&&s.CreatedBy==row.UserId&&s.BusinessDate==row.BusinessDate&&s.Status=="completed").Select(s=>new{s.ChangeTotal,s.CompletedAt}).ToListAsync(ct);
   var cashTotal=cashRows.Where(x=>x.PaidAt>=row.OpenedAt).Sum(x=>x.Amount);var changeTotal=changeRows.Where(x=>x.CompletedAt is not null&&x.CompletedAt.Value>=row.OpenedAt).Sum(x=>x.ChangeTotal);
-  var expected=S(row.OpeningCash+cashTotal-changeTotal);var counted=S(countedCash);row.Status="closed";row.ExpectedCash=expected;row.CountedCash=counted;row.Variance=S(counted-expected);row.ClosedAt=_clock.UtcNow;row.ClosingNotes=notes;row.UpdatedAt=_clock.UtcNow;await c.SaveChangesAsync(ct);await tx.CommitAsync(ct);return Map(row);
+  var expected=S(row.OpeningCash+cashTotal-changeTotal);var counted=S(countedCash);row.Status="closed";row.ExpectedCash=expected;row.CountedCash=counted;row.Variance=S(counted-expected);row.ClosedAt=_clock.UtcNow;row.ClosingNotes=notes;row.UpdatedAt=_clock.UtcNow;await c.SaveChangesAsync(ct);await InventoryWriteTransaction.CommitAsync(c, tx, ct);return Map(row);
  }
 
  public async Task<DailyClosingItem> FinalizeAsync(string locationId,decimal? countedCash,string? notes,CancellationToken ct=default)
@@ -57,19 +57,19 @@ internal sealed class DailyClosingService:IDailyClosingService
   var snap=await Snapshot(c,locationId,date,ct);var counted=S(countedCash.Value);var variance=S(counted-snap.ExpectedCash);if(variance!=0m&&string.IsNullOrWhiteSpace(notes))throw new InvalidOperationException("A note is required for this cash variance.");
   var now=_clock.UtcNow;row??=new DailyClosingEntity{Id=Guid.CreateVersion7().ToString(),StockLocationId=locationId,BusinessDate=date,CreatedAt=now};if(c.Entry(row).State==EntityState.Detached)c.Add(row);
   row.Status="finalized";Apply(row,snap);row.CountedCash=counted;row.Variance=variance;row.FinalizedBy=user;row.FinalizedAt=now;row.ApprovedBy=null;row.ApprovedAt=null;row.ClosingNotes=notes;row.UpdatedAt=now;
-  var ev=Event(row,"finalized",user,notes,JsonSerializer.Serialize(snap),now);c.Add(ev);await c.SaveChangesAsync(ct);if(variance!=0m)await PostVariance(c,row,ev,variance,user,ct);await c.SaveChangesAsync(ct);await tx.CommitAsync(ct);
+  var ev=Event(row,"finalized",user,notes,JsonSerializer.Serialize(snap),now);c.Add(ev);await c.SaveChangesAsync(ct);if(variance!=0m)await PostVariance(c,row,ev,variance,user,ct);await c.SaveChangesAsync(ct);await InventoryWriteTransaction.CommitAsync(c, tx, ct);
   await using var read=await _factory.CreateDbContextAsync(ct);return Map(await ClosingQuery(read).AsNoTracking().SingleAsync(x=>x.Id==row.Id,ct));
  }
 
  public async Task<DailyClosingItem> ApproveAsync(string id,CancellationToken ct=default)
  {
-  _permissions.Demand("daily_closing.approve");var user=_sessions.Current?.UserId??throw new InvalidOperationException("A pharmacy user must be signed in.");await using var c=await _factory.CreateDbContextAsync(ct);await using var tx=await InventoryWriteTransaction.BeginAsync(c,ct);var row=await ClosingQuery(c).SingleOrDefaultAsync(x=>x.Id==id,ct)??throw new InvalidOperationException("Daily Closing was not found.");if(row.Status!="finalized")throw new InvalidOperationException("Only a finalized Daily Closing can be approved.");var now=_clock.UtcNow;row.Status="approved";row.ApprovedBy=user;row.ApprovedAt=now;row.UpdatedAt=now;c.Add(Event(row,"approved",user,null,null,now));await c.SaveChangesAsync(ct);await tx.CommitAsync(ct);return Map(row);
+  _permissions.Demand("daily_closing.approve");var user=_sessions.Current?.UserId??throw new InvalidOperationException("A pharmacy user must be signed in.");await using var c=await _factory.CreateDbContextAsync(ct);await using var tx=await InventoryWriteTransaction.BeginAsync(c,ct);var row=await ClosingQuery(c).SingleOrDefaultAsync(x=>x.Id==id,ct)??throw new InvalidOperationException("Daily Closing was not found.");if(row.Status!="finalized")throw new InvalidOperationException("Only a finalized Daily Closing can be approved.");var now=_clock.UtcNow;row.Status="approved";row.ApprovedBy=user;row.ApprovedAt=now;row.UpdatedAt=now;c.Add(Event(row,"approved",user,null,null,now));await c.SaveChangesAsync(ct);await InventoryWriteTransaction.CommitAsync(c, tx, ct);return Map(row);
  }
 
  public async Task<DailyClosingItem> ReopenAsync(string id,string reason,CancellationToken ct=default)
  {
   _permissions.Demand("daily_closing.approve");reason=N(reason,2000)??throw new ArgumentException("Reason is required.");var user=_sessions.Current?.UserId??throw new InvalidOperationException("A pharmacy user must be signed in.");await using var c=await _factory.CreateDbContextAsync(ct);await using var tx=await InventoryWriteTransaction.BeginAsync(c,ct);var row=await ClosingQuery(c).SingleOrDefaultAsync(x=>x.Id==id,ct)??throw new InvalidOperationException("Daily Closing was not found.");if(row.Status!="finalized"&&row.Status!="approved")throw new InvalidOperationException("This Daily Closing is not finalized.");var now=_clock.UtcNow;row.Status="reopened";row.ReopenedBy=user;row.ReopenedAt=now;row.ReopenReason=reason;row.UpdatedAt=now;c.Add(Event(row,"reopened",user,reason,null,now));
-  var journals=await c.Set<JournalEntryEntity>().Include(x=>x.Lines).ThenInclude(x=>x.LedgerAccount).Where(x=>x.SourceType=="daily_closing"&&x.SourceId==row.Id&&x.SourceEvent!=null&&x.SourceEvent.StartsWith("variance:")&&x.Status=="posted").ToListAsync(ct);foreach(var j in journals)await _ledger.ReverseAsync(c,j,$"Daily Closing reopened: {reason}",user,ct);await c.SaveChangesAsync(ct);await tx.CommitAsync(ct);return Map(row);
+  var journals=await c.Set<JournalEntryEntity>().Include(x=>x.Lines).ThenInclude(x=>x.LedgerAccount).Where(x=>x.SourceType=="daily_closing"&&x.SourceId==row.Id&&x.SourceEvent!=null&&x.SourceEvent.StartsWith("variance:")&&x.Status=="posted").ToListAsync(ct);foreach(var j in journals)await _ledger.ReverseAsync(c,j,$"Daily Closing reopened: {reason}",user,ct);await c.SaveChangesAsync(ct);await InventoryWriteTransaction.CommitAsync(c, tx, ct);return Map(row);
  }
 
  public async Task<bool> SalesBlockedAsync(string locationId,DateOnly? date=null,CancellationToken ct=default)

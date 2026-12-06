@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using BusinessOS.Pharmacy.Application.Abstractions.Authentication;
 using BusinessOS.Pharmacy.Application.Abstractions.Backup;
+using BusinessOS.Pharmacy.Application.Abstractions.Licensing;
 using BusinessOS.Pharmacy.Application.Abstractions.Persistence;
 using BusinessOS.Pharmacy.Application.Abstractions.Storage;
 using BusinessOS.Pharmacy.Application.Abstractions.Time;
@@ -16,15 +17,17 @@ public sealed class LocalBackupService : ILocalBackupService
     private readonly IClock _clock;
     private readonly IPermissionAuthorizer _permissions;
     private readonly ILocalDatabaseInitializer _initializer;
+    private readonly IStandaloneWriteGuard? _standaloneGuard;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
 
-    public LocalBackupService(IApplicationPaths paths, IClock clock, IPermissionAuthorizer permissions, ILocalDatabaseInitializer initializer)
+    public LocalBackupService(IApplicationPaths paths, IClock clock, IPermissionAuthorizer permissions, ILocalDatabaseInitializer initializer, IStandaloneWriteGuard? standaloneGuard = null)
     {
         _paths = paths;
         _clock = clock;
         _permissions = permissions;
         _initializer = initializer;
+        _standaloneGuard = standaloneGuard;
     }
 
     public async Task<IReadOnlyList<LocalBackupSnapshot>> ListAsync(CancellationToken cancellationToken = default)
@@ -130,6 +133,7 @@ public sealed class LocalBackupService : ILocalBackupService
         try
         {
             var candidate = await DescribeAsync(backupPath, expectedTenantId, true, cancellationToken);
+            _standaloneGuard?.DemandRestore(candidate.TenantId, candidate.DatabaseInstanceId);
             LocalBackupSnapshot? safety = File.Exists(_paths.DatabasePath)
                 ? await CreateInternalAsync(expectedTenantId, "pre-restore", cancellationToken)
                 : null;
@@ -149,11 +153,18 @@ public sealed class LocalBackupService : ILocalBackupService
                 SqliteConnection.ClearAllPools();
                 DeleteSidecars(_paths.DatabasePath);
 
-                if (hadOriginal)
-                    File.Replace(stage, _paths.DatabasePath, rollback, ignoreMetadataErrors: true);
+                void ReplaceDatabase()
+                {
+                    if (hadOriginal) File.Replace(stage, _paths.DatabasePath, rollback, ignoreMetadataErrors: true);
+                    else File.Move(stage, _paths.DatabasePath);
+                    replaced = true;
+                }
+                if (_standaloneGuard is null) ReplaceDatabase();
                 else
-                    File.Move(stage, _paths.DatabasePath);
-                replaced = true;
+                {
+                    _standaloneGuard.DemandRestore(candidate.TenantId, candidate.DatabaseInstanceId);
+                    _standaloneGuard.Commit(ReplaceDatabase, cancellationToken);
+                }
 
                 await _initializer.InitializeAsync(expectedTenantId, cancellationToken);
                 var restored = await DescribeAsync(_paths.DatabasePath, expectedTenantId, false, cancellationToken);
