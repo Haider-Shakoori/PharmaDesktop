@@ -14,15 +14,8 @@ namespace BusinessOS.Pharmacy.Licensing;
 /// </summary>
 [SupportedOSPlatform("windows")]
 public sealed class StandaloneOwnerSessionService(
-    StandaloneRuntimeLicense runtime, IStandaloneAdminBootstrapStore administrators, IClock clock) : IUserSessionService
+    StandaloneRuntimeLicense runtime, IStandaloneAdminBootstrapStore administrators, StandaloneAccessAuthority access, IClock clock) : IUserSessionService
 {
-    private static readonly IReadOnlySet<string> OwnerPermissions = new HashSet<string>(StringComparer.Ordinal)
-    {
-        "dashboard.view", "pos.sell", "pos.discount", "pos.price_override", "medicines.manage",
-        "inventory.manage", "inventory.status", "inventory.adjust", "purchases.manage",
-        "purchases.approve", "purchases.pay", "customers.manage", "returns.manage",
-        "accounting.manage", "daily_closing.perform", "daily_closing.approve", "reports.view", "settings.manage",
-    };
     private static readonly IReadOnlySet<string> ArchivePermissions = new HashSet<string>(StringComparer.Ordinal)
     {
         "dashboard.view", "reports.view", "archive.backup", "archive.renewal",
@@ -45,7 +38,10 @@ public sealed class StandaloneOwnerSessionService(
                     identity.ActivationId != _session.ActivationId || identity.DeviceId != _session.DeviceId ||
                     Stopwatch.GetElapsedTime(_signedIn) >= TimeSpan.FromHours(8))
                     return null;
-                return _session with { Permissions = runtime.CanWrite ? OwnerPermissions : ArchivePermissions };
+                if (runtime.CanWrite) return _session;
+                var permissions = _session.Roles.Contains("owner") ? ArchivePermissions : _session.Permissions
+                    .Where(x => x is "dashboard.view" or "reports.view").ToHashSet(StringComparer.Ordinal);
+                return _session with { Permissions = permissions };
             }
         }
     }
@@ -62,7 +58,8 @@ public sealed class StandaloneOwnerSessionService(
             var identity = runtime.Identity ?? throw new InvalidOperationException("A confirmed local pharmacy is required.");
             var username = await new WindowsStandaloneV2AdminCredentials(administrators)
                 .VerifyAsync(identity, email, password, cancellationToken);
-            if (username is null)
+            var staff = username is null ? await access.AuthenticateAsync(identity, email, password, cancellationToken) : null;
+            if (username is null && staff is null)
             {
                 _lastFailure = Stopwatch.GetTimestamp();
                 _failures++;
@@ -76,9 +73,12 @@ public sealed class StandaloneOwnerSessionService(
             lock (_gate)
             {
                 _signedIn = Stopwatch.GetTimestamp();
-                _session = new UserSessionSnapshot("standalone-owner", identity.TenantId, identity.ActivationId,
-                    identity.DeviceId, username, username, new HashSet<string>(StringComparer.Ordinal) { "owner" },
-                    ArchivePermissions, now, now.AddHours(8));
+                _session = staff is null
+                    ? new UserSessionSnapshot("standalone-owner", identity.TenantId, identity.ActivationId,
+                        identity.DeviceId, username!, username!, new HashSet<string>(StringComparer.Ordinal) { "owner" },
+                        StandaloneAccessAuthority.OwnerPermissions, now, now.AddHours(8))
+                    : new UserSessionSnapshot(staff.UserId, identity.TenantId, identity.ActivationId,
+                        identity.DeviceId, staff.Name, staff.Login, staff.Roles, staff.Permissions, now, now.AddHours(8));
             }
             return Current ?? throw new InvalidOperationException("Local sign-in did not establish a session.");
         }

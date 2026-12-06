@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using BusinessOS.Pharmacy.Application.Abstractions.Administration;
 using BusinessOS.Pharmacy.Application.Abstractions.Sync;
+using BusinessOS.Pharmacy.Licensing;
 using BusinessOS.Pharmacy.Desktop.Localization;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -102,6 +103,15 @@ public sealed partial class AccessManagementViewModel : ObservableObject
 
             var snapshot = await service.LoadAsync();
             ApplySnapshot(snapshot);
+            if (_services.GetService<StandaloneRuntimeLicense>()?.Identity is { } identity)
+            {
+                var active = snapshot.Users.Count(x => x.IsActive);
+                StatusMessage = T($"Local accounts: {active}/{identity.MaxActiveUsers} active (owner included).",
+                    $"حساب‌های محلی: {active}/{identity.MaxActiveUsers} فعال (با مالک).",
+                    $"ځايي حسابونه: {active}/{identity.MaxActiveUsers} فعال (مالک پکې شامل دی).");
+                if (active > identity.MaxActiveUsers) StatusMessage += " · " + T("Over limit; disable staff before reactivation.", "بیش از حد؛ کارمندان را غیرفعال کنید.", "له حد زیات؛ کارکوونکي غیرفعال کړئ.");
+                return;
+            }
             StatusMessage = T(
                 "Access management data refreshed from the pharmacy cloud.",
                 "اطلاعات مدیریت دسترسی از فضای ابری دواخانه تازه شد.",
@@ -228,7 +238,10 @@ public sealed partial class AccessManagementViewModel : ObservableObject
             ApplySnapshot(snapshot);
             SelectedUser = Users.FirstOrDefault(x =>
                 string.Equals(x.Email, email, StringComparison.OrdinalIgnoreCase));
-            StatusMessage = T("User saved.", "کاربر ذخیره شد.", "کارن خوندي شو.");
+            UserPassword = string.Empty;
+            if (_services.GetService<StandaloneRuntimeLicense>()?.Identity is { } identity)
+                StatusMessage = T($"Local accounts: {snapshot.Users.Count(x => x.IsActive)}/{identity.MaxActiveUsers} active (owner included).", $"حساب‌های محلی: {snapshot.Users.Count(x => x.IsActive)}/{identity.MaxActiveUsers} فعال (با مالک).", $"ځايي حسابونه: {snapshot.Users.Count(x => x.IsActive)}/{identity.MaxActiveUsers} فعال (مالک پکې شامل دی).");
+            else StatusMessage = T("User saved.", "کاربر ذخیره شد.", "کارن خوندي شو.");
         });
     }
 

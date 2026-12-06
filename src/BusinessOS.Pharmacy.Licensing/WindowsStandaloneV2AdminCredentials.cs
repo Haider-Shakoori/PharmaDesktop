@@ -51,6 +51,20 @@ internal sealed class WindowsStandaloneV2AdminCredentials(IStandaloneAdminBootst
         finally { Clear(record); }
     }
 
+    internal async Task<string> OwnerNameAsync(StandaloneEntitlement entitlement, CancellationToken cancellationToken)
+    {
+        var saved = await store.ReadAsync(entitlement.TenantId, cancellationToken)
+            ?? throw new CryptographicException("The confirmed administrator record is missing.");
+        var record = Read(saved, entitlement);
+        try
+        {
+            if (record.DatabaseId != entitlement.DatabaseId)
+                throw new CryptographicException("The administrator database does not match the confirmed installation.");
+            return record.Username;
+        }
+        finally { Clear(record); }
+    }
+
     internal async Task<string?> VerifyAsync(StandaloneEntitlement entitlement, string username, string password,
         CancellationToken cancellationToken)
     {

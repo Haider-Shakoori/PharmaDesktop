@@ -71,6 +71,7 @@ internal static class StandaloneSetupStartup
 
         try
         {
+            _ = services.GetRequiredService<StandaloneInstallGate>();
             var coordinator = services.GetRequiredService<StandaloneActivationCoordinator>();
             var administrators = services.GetRequiredService<IStandaloneAdminBootstrapStore>();
             var activated = Exists(Path.Combine(paths.LicensingDirectory, DetachedProtectedAggregateStore.StandaloneStateName));

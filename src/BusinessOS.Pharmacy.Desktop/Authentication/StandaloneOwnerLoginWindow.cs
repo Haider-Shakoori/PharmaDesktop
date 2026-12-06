@@ -18,7 +18,7 @@ internal sealed class StandaloneOwnerLoginWindow : Window
         FlowDirection = language.IsRightToLeft ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
         var panel = new StackPanel { Margin = new Thickness(28) };
         var heading = new TextBlock { Text = Title, FontSize = 23, Margin = new Thickness(0, 0, 0, 14) };
-        var username = new TextBox { MaxLength = 48, Margin = new Thickness(0, 6, 0, 12) };
+        var username = new TextBox { MaxLength = 255, Margin = new Thickness(0, 6, 0, 12) };
         var password = new PasswordBox { MaxLength = 128, Margin = new Thickness(0, 6, 0, 12) };
         var status = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 10, 0, 0) };
         var signIn = new Button { Content = T("Sign in", "ورود", "ننوتل"), IsDefault = true, Margin = new Thickness(0, 0, 0, 8) };
@@ -35,7 +35,7 @@ internal sealed class StandaloneOwnerLoginWindow : Window
             signIn.IsEnabled = verify.IsEnabled = username.IsEnabled = password.IsEnabled = !value;
         }
         panel.Children.Add(heading);
-        panel.Children.Add(new TextBlock { Text = T("Local username", "نام کاربری محلی", "ځايي کارن نوم") });
+        panel.Children.Add(new TextBlock { Text = T("Local username or staff email", "نام کاربری یا ایمیل کارمند", "ځايي کارن نوم یا د کارکوونکي برېښنالیک") });
         panel.Children.Add(username);
         panel.Children.Add(new TextBlock { Text = T("Password", "رمز عبور", "پټنوم") });
         panel.Children.Add(password);

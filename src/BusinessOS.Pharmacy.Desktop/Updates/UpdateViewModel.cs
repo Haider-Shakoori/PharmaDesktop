@@ -1,5 +1,7 @@
 using System.Collections.ObjectModel;
 using System.Windows;
+using BusinessOS.Pharmacy.Licensing;
+using BusinessOS.Pharmacy.Application.Abstractions.Authentication;
 using BusinessOS.Pharmacy.Desktop.Hosting;
 using BusinessOS.Pharmacy.Application.Abstractions.Backup;
 using BusinessOS.Pharmacy.Application.Abstractions.Licensing;
@@ -47,6 +49,7 @@ public sealed partial class UpdateViewModel : ObservableObject
         CompatibilityText = ModeText();
 
         CheckCommand = new AsyncRelayCommand(CheckAsync, () => !IsBusy);
+        VerifyLicenseCommand = new AsyncRelayCommand(VerifyLicenseAsync, () => !IsBusy && IsStandaloneIsolated);
         DownloadCommand = new AsyncRelayCommand(
             DownloadAsync,
             () => !IsBusy && _check?.Manifest is not null &&
@@ -68,6 +71,9 @@ public sealed partial class UpdateViewModel : ObservableObject
 
     public bool IsStandaloneIsolated => _services.GetService<StandaloneCloudIsolation>() is not null;
     public Visibility SyncControlsVisibility => IsStandaloneIsolated ? Visibility.Collapsed : Visibility.Visible;
+    public Visibility VerifyLicenseVisibility => IsStandaloneIsolated ? Visibility.Visible : Visibility.Collapsed;
+    public IAsyncRelayCommand VerifyLicenseCommand { get; }
+    public string VerifyLicenseLabel => T("Verify / renew license", "بررسی / تمدید جواز", "جواز وګورئ / تمدید کړئ");
 
     public ObservableCollection<SyncConflictItemViewModel> Conflicts { get; } = new();
 
@@ -110,10 +116,25 @@ public sealed partial class UpdateViewModel : ObservableObject
         OnPropertyChanged(nameof(Title));
         OnPropertyChanged(nameof(Subtitle));
         OnPropertyChanged(nameof(CheckLabel));
+        OnPropertyChanged(nameof(VerifyLicenseLabel));
         OnPropertyChanged(nameof(DownloadLabel));
         OnPropertyChanged(nameof(InstallLabel));
         OnPropertyChanged(nameof(SyncNowLabel));
         CompatibilityText = ModeText();
+    }
+
+    private async Task VerifyLicenseAsync()
+    {
+        if (_services.GetService<StandaloneRuntimeLicense>() is not { } runtime) return;
+        var permissions = _services.GetRequiredService<IPermissionAuthorizer>();
+        if (!permissions.HasPermission("settings.manage") && !permissions.HasPermission("archive.renewal")) return;
+        await BusyAsync(async () =>
+        {
+            var active = await runtime.StartAsync();
+            StatusMessage = active is null
+                ? T("License not currently authorized. Renew through Darmaltoon and verify again.", "جواز فعال نیست. آن را تمدید کرده و دوباره بررسی کنید.", "جواز فعال نه دی. تمدید یې کړئ او بیا یې وګورئ.")
+                : T("License verified. Local operation is authorized.", "جواز تأیید شد. عملیات محلی مجاز است.", "جواز تایید شو. ځايي عملیات مجاز دي.");
+        });
     }
 
     private async Task SyncNowAsync()
@@ -345,6 +366,7 @@ public sealed partial class UpdateViewModel : ObservableObject
     private void NotifyCommands()
     {
         CheckCommand.NotifyCanExecuteChanged();
+        VerifyLicenseCommand.NotifyCanExecuteChanged();
         DownloadCommand.NotifyCanExecuteChanged();
         InstallCommand.NotifyCanExecuteChanged();
         RefreshConflictsCommand.NotifyCanExecuteChanged();
