@@ -6,6 +6,7 @@ using BusinessOS.Pharmacy.Persistence;
 using BusinessOS.Pharmacy.Application.Abstractions.Authentication;
 using BusinessOS.Pharmacy.Application.Abstractions.Inventory;
 using BusinessOS.Pharmacy.Domain.Authentication;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
@@ -18,6 +19,7 @@ public sealed class BranchInventoryPendingAdjustmentsTests
     public async Task Branch_pending_acceptance_is_exact_and_retains_the_original_row()
     {
         var root = Path.Combine(Path.GetTempPath(), "darmaltoon-pending-fixture", Guid.NewGuid().ToString("N"));
+        string? fixtureConnection = null;
         try
         {
             var services = new ServiceCollection();
@@ -35,6 +37,7 @@ public sealed class BranchInventoryPendingAdjustmentsTests
             var location = Assert.Single(references.Locations).Id;
             await using (var db = await factory.CreateDbContextAsync())
             {
+                fixtureConnection = db.Database.GetDbConnection().ConnectionString;
                 await db.Database.ExecuteSqlRawAsync("""
                     CREATE TABLE branch_inventory_pending_adjustments (
                       idempotency_key TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, branch_id TEXT NOT NULL,
@@ -94,6 +97,11 @@ public sealed class BranchInventoryPendingAdjustmentsTests
         }
         finally
         {
+            if (fixtureConnection is not null)
+            {
+                using var idleFixture = new SqliteConnection(fixtureConnection);
+                SqliteConnection.ClearPool(idleFixture);
+            }
             if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
         }
     }
