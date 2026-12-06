@@ -10,6 +10,7 @@ using BusinessOS.Pharmacy.Application.Abstractions.Medicines;
 using BusinessOS.Pharmacy.Application.Abstractions.Networking;
 using BusinessOS.Pharmacy.Application.Abstractions.Persistence;
 using BusinessOS.Pharmacy.Application.Abstractions.Time;
+using BusinessOS.Pharmacy.Application.Abstractions.Storage;
 using BusinessOS.Pharmacy.Desktop.Activation;
 using BusinessOS.Pharmacy.Desktop.Authentication;
 using BusinessOS.Pharmacy.Desktop.Localization;
@@ -147,6 +148,8 @@ internal static class RecoveryStartupRehearsal
             await VerifyStandaloneSetupChoicesAsync(directory, entitlement!, restart);
             phase = "standalone-administrator-window";
             await VerifyStandaloneAdministratorWindowAsync(directory, restart);
+            phase = "standalone-v2-startup-selection";
+            VerifyStandaloneV2StartupSelection(directory);
             phase = "staff-sign-in";
             Require(service.Current.Revision == 2 && service.Current.Denial is null && service.Current.Lease == replacement);
             var committedDigest = store.Read()?.EnvelopeSha256;
@@ -278,6 +281,33 @@ internal static class RecoveryStartupRehearsal
             var count = Convert.ToInt64(await sql.ExecuteScalarAsync());
             Require(choice.Import ? count > 0 : count == 0);
         }
+    }
+
+    private static void VerifyStandaloneV2StartupSelection(string directory)
+    {
+        var path = Path.Combine(directory, "standalone-v2-selection-" + Guid.NewGuid().ToString("N"));
+        var paths = new ApplicationPaths(path);
+        paths.EnsureCreated();
+        var standalone = new NetworkConfiguration { Mode = DeploymentMode.Standalone, IsConfigured = true, DiscoveryEnabled = false };
+        using var disabled = new ServiceCollection().AddSingleton<IApplicationPaths>(paths)
+            .AddSingleton<IOptions<LicenseApiOptions>>(Options.Create(new LicenseApiOptions())).BuildServiceProvider();
+        using var enabled = new ServiceCollection().AddSingleton<IApplicationPaths>(paths)
+            .AddSingleton<IOptions<LicenseApiOptions>>(Options.Create(new LicenseApiOptions { EnableStandaloneV2Setup = true })).BuildServiceProvider();
+        Require(!StandaloneSetupStartup.ShouldHandle(disabled, standalone));
+        Require(StandaloneSetupStartup.ShouldHandle(enabled, standalone));
+        Require(!StandaloneSetupStartup.ShouldHandle(enabled, standalone with { Mode = DeploymentMode.Client }));
+        Require(!StandaloneSetupStartup.ShouldHandle(enabled, standalone with { Mode = DeploymentMode.Server }));
+        File.WriteAllText(paths.ActivationStatePath, "synthetic legacy activation");
+        Require(!StandaloneSetupStartup.ShouldHandle(enabled, standalone));
+        File.Delete(paths.ActivationStatePath); // only this disposable fixture
+        File.WriteAllText(paths.DatabasePath, "synthetic legacy database");
+        Require(!StandaloneSetupStartup.ShouldHandle(enabled, standalone));
+        File.Delete(paths.DatabasePath);
+        File.WriteAllText(Path.Combine(paths.LicensingDirectory, "device-key-v2.provider"), "software");
+        Require(StandaloneSetupStartup.ShouldHandle(disabled, standalone));
+        Require(StandaloneSetupStartup.ShouldHandle(disabled, standalone with { Mode = DeploymentMode.Client }));
+        Require(StandaloneSetupStartup.ShouldHandle(enabled, standalone));
+        Require(!File.Exists(paths.DatabasePath) && !File.Exists(paths.ActivationStatePath));
     }
 
     private static async Task VerifyStandaloneAdministratorWindowAsync(string directory, bool restarting)
