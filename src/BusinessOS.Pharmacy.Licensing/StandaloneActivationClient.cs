@@ -142,7 +142,7 @@ public sealed class StandaloneActivationClient
             throw new CryptographicException("The standalone entitlement policy is invalid.");
         var allocation = root.GetProperty("offline_allocation");
         var allocationId = Text(allocation, "id");
-        if (allocationId.Length != 26 || allocationId.Any(c => !"0123456789ABCDEFGHJKMNPQRSTVWXYZ".Contains(c)))
+        if (allocationId.Length != 26 || allocationId.Any(c => !"0123456789ABCDEFGHJKMNPQRSTVWXYZ".Contains(char.ToUpperInvariant(c))))
             throw new CryptographicException("The offline allocation identifier is invalid.");
         foreach (var field in new[] { "max_active_users", "max_branches", "max_lan_terminals" })
         {
