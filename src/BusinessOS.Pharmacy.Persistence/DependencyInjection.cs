@@ -70,6 +70,7 @@ public static class DependencyInjection
         services.AddSingleton<IMedicineSeedService, MedicineSeedService>();
         services.AddSingleton<StockLedger>();
         services.AddSingleton<IInventoryService, InventoryService>();
+        if (enforceStandaloneWrites) services.AddSingleton<IStandaloneBranchService, StandaloneBranchService>();
         services.AddSingleton<IStockAllocationService, StockAllocationService>();
         services.AddSingleton<ISupplierService, SupplierService>();
         services.AddSingleton<CustomerService>();

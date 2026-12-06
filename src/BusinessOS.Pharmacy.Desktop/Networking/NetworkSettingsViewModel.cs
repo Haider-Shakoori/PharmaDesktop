@@ -3,6 +3,7 @@ using System.Windows;
 using BusinessOS.Pharmacy.Desktop.Hosting;
 using System.Collections.ObjectModel;
 using BusinessOS.Pharmacy.Application.Abstractions.Licensing;
+using BusinessOS.Pharmacy.Application.Abstractions.Inventory;
 using BusinessOS.Pharmacy.Application.Abstractions.Networking;
 using BusinessOS.Pharmacy.Application.Abstractions.Storage;
 using BusinessOS.Pharmacy.Application.Abstractions.Sync;
@@ -116,6 +117,10 @@ public sealed partial class NetworkSettingsViewModel : ObservableObject
         RefreshTopSellersCommand = new AsyncRelayCommand(RefreshTopSellersAsync, () => PosShowTopSellers && !IsBusy);
 
         RefreshCommand = new AsyncRelayCommand(LoadAsync, () => !IsBusy);
+        ManageBranchesCommand = new RelayCommand(() => {
+            if (_services.GetService<IStandaloneBranchService>() is { } branches)
+                new StandaloneBranchWindow(branches, _language) { Owner = System.Windows.Application.Current.MainWindow }.ShowDialog();
+        });
         CreatePairingCodeCommand = new AsyncRelayCommand(CreatePairingCodeAsync, () => !IsBusy && CurrentMode == DeploymentMode.Server);
         RevokeTerminalCommand = new AsyncRelayCommand(RevokeTerminalAsync, () => !IsBusy && SelectedTerminal is not null);
         RenameTerminalCommand = new AsyncRelayCommand(RenameTerminalAsync, () => !IsBusy && SelectedTerminal is not null);
@@ -129,6 +134,9 @@ public sealed partial class NetworkSettingsViewModel : ObservableObject
     }
 
     public ObservableCollection<RegisteredTerminal> Terminals { get; } = new();
+    public IRelayCommand ManageBranchesCommand { get; }
+    public string ManageBranchesLabel => T("Manage local branches", "مدیریت شعبات محلی", "محلي څانګې اداره کړئ");
+    public Visibility BranchManagementVisibility => IsStandaloneIsolated ? Visibility.Visible : Visibility.Collapsed;
     public bool IsStandaloneIsolated => _services.GetService<StandaloneCloudIsolation>() is not null;
     public Visibility NetworkControlsVisibility => IsStandaloneIsolated ? Visibility.Collapsed : Visibility.Visible;
     public IReadOnlyList<DeploymentMode> Modes => IsStandaloneIsolated
@@ -1212,6 +1220,7 @@ public sealed partial class NetworkSettingsViewModel : ObservableObject
     private void RaiseLocalizedProperties()
     {
         OnPropertyChanged(nameof(Title));
+        OnPropertyChanged(nameof(ManageBranchesLabel));
         OnPropertyChanged(nameof(Subtitle));
         OnPropertyChanged(nameof(ProfileAppearanceTabLabel));
         OnPropertyChanged(nameof(SalesPrintingTabLabel));

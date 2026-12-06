@@ -56,6 +56,17 @@ var builder = WebApplication.CreateBuilder(new WebApplicationOptions
 #endif
 paths.EnsureCreated();
 
+// A v2 standalone database must never be exposed by the old Windows Service
+// composition, which has neither its device-bound keys nor its runtime fence.
+// Until the same-user licensed LAN host is integrated, fail closed even if
+// someone edits network configuration or leaves a legacy service installed.
+if (File.Exists(Path.Combine(paths.LicensingDirectory, DetachedProtectedAggregateStore.StandaloneStateName)) ||
+    File.Exists(Path.Combine(paths.LicensingDirectory, "device-key-v2.provider")))
+{
+    Console.Error.WriteLine("The installed standalone v2 pharmacy requires its own licensed LAN host. The legacy service cannot open it.");
+    return 78;
+}
+
 var bootstrapConfigurationStore = new NetworkConfigurationStore(paths);
 var networkConfiguration = await bootstrapConfigurationStore.LoadAsync();
 

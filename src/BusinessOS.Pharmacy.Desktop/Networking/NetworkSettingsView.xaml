@@ -17,10 +17,10 @@
     <TextBlock Text="{Binding Title}" Style="{StaticResource PageTitleText}"/>
     <TextBlock Text="{Binding Subtitle}" Style="{StaticResource MutedText}" Margin="0,4,0,0"/>
     </StackPanel>
-    <Button Grid.Column="1"
-    Content="{Binding RefreshLabel}"
-    Command="{Binding RefreshCommand}"
-    Padding="14,8"/>
+    <StackPanel Grid.Column="1" Orientation="Horizontal">
+      <Button Content="{Binding ManageBranchesLabel}" Command="{Binding ManageBranchesCommand}" Visibility="{Binding BranchManagementVisibility}" Margin="0,0,8,0" Padding="14,8"/>
+      <Button Content="{Binding RefreshLabel}" Command="{Binding RefreshCommand}" Padding="14,8"/>
+    </StackPanel>
     </Grid>
 
         <TabControl Grid.Row="1">

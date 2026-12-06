@@ -79,7 +79,8 @@ internal static class StandaloneSetupStartup
             {
                 if (Exists(paths.DatabasePath))
                     throw new InvalidOperationException("An existing database cannot be enrolled as a new installation.");
-                if (!ShowActivation())
+                var installationId = await services.GetRequiredService<IInstallationIdentityProvider>().GetOrCreateAsync(cancellationToken);
+                if (!ShowActivation(installationId))
                     return false;
             }
 
@@ -112,7 +113,7 @@ internal static class StandaloneSetupStartup
             }
             return true;
 
-            bool ShowActivation()
+            bool ShowActivation(string installationId)
             {
                 var window = new Window
                 {
@@ -133,6 +134,8 @@ internal static class StandaloneSetupStartup
                 var button = new Button { Content = Copy("Activate", "فعال‌سازی", "فعالول"), IsDefault = true, Margin = new Thickness(0, 0, 0, 12) };
                 var busy = false;
                 body.Children.Add(heading);
+                body.Children.Add(new TextBlock { Text = Copy("Installation ID (provide to authorized support if required)", "شناسه نصب (در صورت نیاز به پشتیبانی مجاز ارائه کنید)", "د نصب پېژند (که اړتیا وي مجاز ملاتړ ته یې ورکړئ)"), TextWrapping = TextWrapping.Wrap });
+                body.Children.Add(new TextBox { Text = installationId, IsReadOnly = true, Margin = new Thickness(0, 6, 0, 16) });
                 body.Children.Add(new TextBlock { Text = Copy("License key", "کلید جواز", "د جواز کیلي") });
                 body.Children.Add(input);
                 body.Children.Add(button);
