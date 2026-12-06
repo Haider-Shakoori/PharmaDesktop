@@ -28,6 +28,13 @@ public sealed class StartupCoordinator
     public async Task StartAsync(Func<CancellationToken, Task> startHost, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(startHost);
+        if (StandaloneSetupStartup.ShouldHandle(_services, _networkConfiguration))
+        {
+            await StandaloneSetupStartup.RunAsync(_services, _networkConfiguration, cancellationToken);
+            System.Windows.Application.Current.Shutdown();
+            return;
+        }
+
         if (_networkConfiguration.Mode == DeploymentMode.Client)
         {
             await StartClientAsync(startHost, cancellationToken);
