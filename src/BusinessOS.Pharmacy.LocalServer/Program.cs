@@ -47,7 +47,11 @@ var builder = WebApplication.CreateBuilder(new WebApplicationOptions
 });
 fixture.Configure(builder.Configuration);
 #else
+#if DARMALTOON_BRANCH_LAN_PREVIEW
+var paths = new ApplicationPaths(Path.Combine(Path.GetTempPath(), "DarmaltoonBranchLanPreview"));
+#else
 var paths = new ApplicationPaths();
+#endif
 var builder = WebApplication.CreateBuilder(new WebApplicationOptions
 {
     Args = args,
@@ -171,6 +175,14 @@ builder.Services.AddSingleton<IPermissionAuthorizer, RequestPermissionAuthorizer
 builder.Services.AddScoped<TerminalAuthenticationFilter>();
 builder.Services.AddScoped<UserSessionAuthenticationFilter>();
 builder.Services.AddScoped<LanUserAuthenticationService>();
+#if DARMALTOON_BRANCH_LAN_PREVIEW
+var branchLanPreview = builder.Configuration.GetValue<bool>("BusinessOS:BranchManagement:EnableLanScopePreview");
+if (!branchLanPreview) return 78;
+#else
+var branchLanPreview = false;
+#endif
+if (branchLanPreview)
+    builder.Services.AddSingleton<LanBranchScopePreview>();
 
 builder.Services.AddSingleton<LocalServerRuntimeState>();
 builder.Services.AddSingleton(access);
@@ -227,6 +239,19 @@ var app = builder.Build();
 
 app.UseResponseCompression();
 app.UseRateLimiter();
+if (branchLanPreview)
+{
+    app.Use(async (http, next) =>
+    {
+        if (!http.Request.IsHttps || !LanBranchScopePreview.Allows(http.Request.Method, http.Request.Path.Value))
+        {
+            http.Response.StatusCode = StatusCodes.Status403Forbidden;
+            return;
+        }
+
+        await next();
+    });
+}
 
 app.Use(async (context, next) =>
 {
@@ -467,6 +492,24 @@ terminal.MapPost(
 
 var authorized = terminal.MapGroup(string.Empty);
 authorized.AddEndpointFilter<UserSessionAuthenticationFilter>();
+if (branchLanPreview)
+{
+    authorized.MapGet("/access/branch-scope", async (HttpContext http, LanBranchScopePreview branches, CancellationToken ct) =>
+    {
+        if (http.Items[LanRequestKeys.Session] is not LocalLanSessionPrincipal principal)
+            return Results.Unauthorized();
+        try
+        {
+            var catalog = await branches.ReadCurrentAsync(principal, ct);
+            http.Response.Headers["Cache-Control"] = "private, no-store";
+            return Results.Ok(catalog);
+        }
+        catch (Exception error) when (error is UnauthorizedAccessException or InvalidOperationException or HttpRequestException or System.Security.Cryptography.CryptographicException or System.Text.Json.JsonException)
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
+    });
+}
 
 authorized.MapGet(
     "/medicines",
