@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using BusinessOS.Pharmacy.Application.Abstractions.Branches;
 using BusinessOS.Pharmacy.Application.Abstractions.Time;
 using BusinessOS.Pharmacy.Domain.Authentication;
 using BusinessOS.Pharmacy.Licensing;
@@ -149,7 +150,7 @@ public sealed class DesktopOfflineBranchGrantVerifierTests
         var access = Sign(server, new
         {
             v = 1, purpose = "desktop_access", tenant_id = "tenant-a", activation_id = "activation-a", device_id = "device-a",
-            user_id = 12, session_version = 2, permissions = new[] { "inventory.view" },
+            user_id = 12, session_version = 2, permissions = new[] { "inventory.status" },
             issued_at = epoch - 120, expires_at = epoch + 600,
         });
         var grant = Sign(server, new
@@ -158,7 +159,7 @@ public sealed class DesktopOfflineBranchGrantVerifierTests
             activation_id = "activation-a", device_id = "device-a", platform = "windows", license_id = "license-a",
             license_version = 1, subscription_id = "sub-a", session_version = 2, mode = "assigned", revision = new string('a', 64),
             branch_ids = new[] { "branch-a" }, location_ids = new[] { "location-a" },
-            locations = new[] { new { id = "location-a", branch_id = "branch-a" } }, permissions = new[] { "inventory.view" },
+            locations = new[] { new { id = "location-a", branch_id = "branch-a" } }, permissions = new[] { "inventory.status" },
             issued_at = epoch - 1, expires_at = epoch + 120,
             session_sha256 = Digest(access), activation_lease_sha256 = Digest(lease),
         });
@@ -168,6 +169,15 @@ public sealed class DesktopOfflineBranchGrantVerifierTests
         Assert.Null(store.ReadCurrent(lease, access));
         store.SaveOnlineGrant(grant, lease, access);
         Assert.Equal("branch-a", Assert.Single(store.ReadCurrent(lease, access)!.BranchIds));
+        var database = Guid.NewGuid();
+        var workspace = new WindowsBranchReadWorkspace(store);
+        workspace.Start(lease, access, database);
+        var selection = workspace.DemandCurrent(BranchReadResource.Inventory);
+        Assert.Equal("branch-a", selection.BranchId);
+        Assert.Equal(database, selection.DatabaseInstanceId);
+        Assert.Contains("location-a", selection.AllowedLocationIds);
+        Assert.Throws<UnauthorizedAccessException>(() => workspace.SelectBranch("branch-b"));
+        Assert.Throws<UnauthorizedAccessException>(() => workspace.DemandCurrent(BranchReadResource.Sales));
         var ciphertext = File.ReadAllBytes(Path.Combine(paths.LicensingDirectory, DetachedProtectedAggregateStore.OfflineBranchGrantStateName));
         Assert.DoesNotContain(grant, Encoding.UTF8.GetString(ciphertext));
         clock.UtcNow = DateTimeOffset.FromUnixTimeSeconds(epoch + 121);
@@ -178,6 +188,9 @@ public sealed class DesktopOfflineBranchGrantVerifierTests
         var restarted = new WindowsOfflineBranchGrantStore(paths, verifier, clock);
         Assert.Throws<CryptographicException>(() => restarted.ReadCurrent(lease, access));
         Assert.Throws<CryptographicException>(() => restarted.SaveOnlineGrant(grant, lease, access));
+        Assert.Throws<CryptographicException>(() => workspace.DemandCurrent(BranchReadResource.Inventory));
+        workspace.Close();
+        Assert.Throws<UnauthorizedAccessException>(() => workspace.DemandCurrent(BranchReadResource.Inventory));
         Assert.Equal("original activation fixture", File.ReadAllText(paths.ActivationStatePath));
     }
 
