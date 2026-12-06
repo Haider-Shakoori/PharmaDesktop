@@ -49,7 +49,15 @@ internal static class BranchAssignmentPreview
         var branches = new ComboBox { DisplayMemberPath = nameof(DesktopBranchChoice.Name), Margin = new Thickness(0, 0, 0, 8) };
         var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
         var refresh = new Button { Margin = new Thickness(0, 6, 0, 6) };
-        foreach (var item in new UIElement[] { language, heading, notice, branches, refresh, status }) panel.Children.Add(item);
+        var fromLabel = new TextBlock();
+        var from = new DatePicker { SelectedDate = DateTime.Today.AddDays(-6) };
+        var toLabel = new TextBlock();
+        var to = new DatePicker { SelectedDate = DateTime.Today };
+        var loadReports = new Button { Margin = new Thickness(0, 8, 0, 8) };
+        var report = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        var transfers = new ListBox { MaxHeight = 170 };
+        foreach (var item in new UIElement[] { language, heading, notice, branches, refresh, status, fromLabel, from, toLabel, to, loadReports, report, transfers })
+            panel.Children.Add(item);
 
         string T(string en, string fa, string ps) => (language.SelectedItem as UiLanguage)?.Code switch { "fa" => fa, "ps" => ps, _ => en };
         DesktopBranchSelection? active = null;
@@ -61,12 +69,16 @@ internal static class BranchAssignmentPreview
             window.FlowDirection = (language.SelectedItem as UiLanguage)?.IsRightToLeft == true
                 ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
             heading.Text = T("Branch assignments", "شعبه‌های تعیین‌شده", "ټاکل شوې څانګې");
-            notice.Text = T("Preview only. Branch selection does not open pharmacy data or enable operations.",
-                "فقط پیش‌نمایش. انتخاب شعبه معلومات دواخانه یا عملیات را باز نمی‌کند.",
-                "یوازې ازمایښتي بڼه. د څانګې ټاکل د درملتون معلومات یا عملیات نه پرانیزي.");
+            notice.Text = T("Read-only preview. You can request financial totals and transfer statuses for the selected branch. No transactions or sync.",
+                "پیش‌نمایش فقط‌خواندنی. گزارش مالی و وضعیت انتقالات شعبهٔ انتخاب‌شده را ببینید. معامله و همگام‌سازی انجام نمی‌شود.",
+                "یوازې د لوستلو ازمایښتي بڼه. د ټاکلې څانګې مالي ټولګې او د لېږد حالت وګورئ. معاملې او همغږي نشته.");
             refresh.Content = T("Refresh assignments", "تازه‌سازی شعبه‌ها", "څانګې بیا وګورئ");
             branches.IsEnabled = !busy && active?.Catalog.Branches.Count > 1;
             refresh.IsEnabled = !busy;
+            from.IsEnabled = to.IsEnabled = loadReports.IsEnabled = !busy && active?.Selected is not null;
+            fromLabel.Text = T("From", "از", "له");
+            toLabel.Text = T("To", "تا", "تر");
+            loadReports.Content = T("Load branch summaries", "نمایش خلاصهٔ شعبه", "د څانګې لنډیز وګورئ");
             status.Text = busy ? T("Checking assignments…", "در حال بررسی شعبه‌ها…", "څانګې کتل کېږي…")
                 : failure ? T("Assignments could not be verified. Sign in online and try again.",
                     "شعبه‌ها تأیید نشدند. آنلاین وارد شوید و دوباره تلاش کنید.",
@@ -76,12 +88,77 @@ internal static class BranchAssignmentPreview
                 : T("Choose an assigned branch.", "یک شعبهٔ تعیین‌شده را انتخاب کنید.", "یوه ټاکل شوې څانګه وټاکئ.");
         }
 
+        void ClearSummaries()
+        {
+            report.Text = string.Empty;
+            transfers.ItemsSource = null;
+        }
+
+        string Side(string side) => side == "inbound" ? T("Incoming", "ورودی", "راتلونکی") : T("Outgoing", "خروجی", "وتونکی");
+
+        string TransferStatus(string code) => code switch
+        {
+            "requested" => T("Requested", "درخواست‌شده", "غوښتل شوی"),
+            "approved" => T("Approved", "تأییدشده", "تایید شوی"),
+            "dispatched" => T("Dispatched", "ارسال‌شده", "لېږل شوی"),
+            "partially_received" => T("Partially received", "دریافت قسمی", "یوه برخه ترلاسه شوې"),
+            "received" => T("Received", "دریافت‌شده", "ترلاسه شوی"),
+            "cancelled" => T("Cancelled", "لغوشده", "لغوه شوی"),
+            _ => T("Status unavailable", "وضعیت نامعلوم", "حالت نشته"),
+        };
+
+        async Task ReadSummariesAsync()
+        {
+            if (busy || active is not { Selected: not null } choice || from.SelectedDate is not { } start || to.SelectedDate is not { } end)
+                return;
+            var begin = DateOnly.FromDateTime(start);
+            var finish = DateOnly.FromDateTime(end);
+            ClearSummaries();
+            if (finish < begin || finish.DayNumber - begin.DayNumber > 366)
+            {
+                report.Text = T("Choose a valid date range of up to 366 days.", "یک بازهٔ معتبر تا ۳۶۶ روز انتخاب کنید.", "تر ۳۶۶ ورځو پورې سمه موده وټاکئ.");
+                return;
+            }
+            busy = true;
+            Render();
+            try
+            {
+                var accounts = await client.ReadFinancialAsync(choice, begin, finish);
+                accounts.Totals.TryGetValue("revenue", out var revenue);
+                accounts.Totals.TryGetValue("net_income", out var net);
+                var unknown = T("Unavailable", "ناموجود", "نشته");
+                report.Text = T("Revenue: ", "عواید: ", "عاید: ") + (revenue ?? unknown) +
+                    " | " + T("Net income: ", "عاید خالص: ", "خالص عاید: ") + (net ?? unknown);
+            }
+            catch (Exception)
+            {
+                report.Text = T("Financial report unavailable.", "گزارش مالی در دسترس نیست.", "مالي راپور نشته.");
+            }
+            try
+            {
+                var rows = await client.ReadTransfersAsync(choice);
+                transfers.ItemsSource = rows.Count == 0
+                    ? new[] { T("No transfers in this branch.", "در این شعبه انتقالی نیست.", "په دې څانګه کې لېږد نشته.") }
+                    : rows.Select(row => Side(row.Side) + " · " + TransferStatus(row.Status) + " · " + row.Id).ToArray();
+            }
+            catch (Exception)
+            {
+                transfers.ItemsSource = new[] { T("Transfer statuses unavailable.", "وضعیت انتقالات در دسترس نیست.", "د لېږد حالتونه نشته.") };
+            }
+            finally
+            {
+                busy = false;
+                Render();
+            }
+        }
+
         async Task ReadAsync()
         {
             if (busy) return;
             busy = true;
             failure = false;
             active = null;
+            ClearSummaries();
             branches.ItemsSource = null;
             Render();
             try
@@ -107,10 +184,12 @@ internal static class BranchAssignmentPreview
             if (!busy && active is not null && branches.SelectedItem is DesktopBranchChoice selected)
             {
                 active.Select(selected.Id);
+                ClearSummaries();
                 Render();
             }
         };
-        language.SelectionChanged += (_, _) => Render();
+        language.SelectionChanged += (_, _) => { ClearSummaries(); Render(); };
+        loadReports.Click += async (_, _) => await ReadSummariesAsync();
         window.Loaded += async (_, _) => await ReadAsync();
         refresh.Click += async (_, _) => await ReadAsync();
         window.Closing += (_, args) => { if (busy) args.Cancel = true; };
