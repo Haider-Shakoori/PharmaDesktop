@@ -253,6 +253,40 @@ public sealed class DesktopOfflineBranchGrantVerifierTests
         }
     }
 
+    [Theory]
+    [InlineData("ok")]
+    [InlineData("other-id")]
+    [InlineData("other-branch")]
+    [InlineData("over-received")]
+    public async Task Branch_transfer_detail_verifies_record_scope_and_quantity(string outcome)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var signed = new UserSessionSnapshot("12", "tenant-a", "activation-a", "device-a", "Fixture",
+            "fixture@example.test", new HashSet<string>(), new HashSet<string>(), now.AddMinutes(-1), now.AddMinutes(10));
+        var revision = new string('a', 64);
+        var selection = new DesktopBranchSelection(new DesktopBranchCatalog("tenant-a", "12", revision,
+            new[] { new DesktopBranchChoice("branch-a", "A", "Main") }, Array.Empty<DesktopBranchLocation>()));
+        using var http = new HttpClient(new CatalogHandler(request =>
+        {
+            Assert.Equal("https://darmaltoon.com/api/v1/desktop/branches/branch-a/transfers/transfer-a", request.RequestUri!.AbsoluteUri);
+            Assert.Equal(revision, Assert.Single(request.Headers.GetValues("X-Darmaltoon-Branch-Scope")));
+            return new { data = new { id = outcome == "other-id" ? "transfer-b" : "transfer-a",
+                branch_id = outcome == "other-branch" ? "branch-b" : "branch-a", scope_revision = revision,
+                side = "inbound", status = "in_transit", lines = new[] { new { id = "line-a", medicine_name = "Fixture medicine",
+                    quantity = "2.0000", received_quantity = outcome == "over-received" ? "3.0000" : "1.0000" } } } };
+        }));
+        var reader = new DesktopBranchCatalogClient(http,
+            new FixedSessionStore(new DesktopSessionState("fixture-access", signed, now, now, null)), new FixedVerifier(signed));
+        if (outcome == "ok")
+        {
+            var detail = await reader.ReadTransferAsync(selection, "transfer-a");
+            Assert.Equal("Fixture medicine", Assert.Single(detail.Lines).MedicineName);
+            Assert.Equal(1m, Assert.Single(detail.Lines).ReceivedQuantity);
+        }
+        else
+            await Assert.ThrowsAsync<CryptographicException>(() => reader.ReadTransferAsync(selection, "transfer-a"));
+    }
+
     [Fact]
     public async Task Transfer_command_keeps_original_action_key_and_refuses_unassigned_source()
     {

@@ -57,7 +57,9 @@ internal static class BranchAssignmentPreview
         var loadReports = new Button { Margin = new Thickness(0, 8, 0, 8) };
         var report = new TextBlock { TextWrapping = TextWrapping.Wrap };
         var transfers = new ListBox { MaxHeight = 170 };
-        foreach (var item in new UIElement[] { language, heading, notice, branches, refresh, status, fromLabel, from, toLabel, to, loadReports, report, transfers })
+        var loadTransfer = new Button { Margin = new Thickness(0, 8, 0, 8) };
+        var transferLines = new ListBox { MaxHeight = 160 };
+        foreach (var item in new UIElement[] { language, heading, notice, branches, refresh, status, fromLabel, from, toLabel, to, loadReports, report, transfers, loadTransfer, transferLines })
             panel.Children.Add(item);
 
         string T(string en, string fa, string ps) => (language.SelectedItem as UiLanguage)?.Code switch { "fa" => fa, "ps" => ps, _ => en };
@@ -80,6 +82,9 @@ internal static class BranchAssignmentPreview
             fromLabel.Text = T("From", "از", "له");
             toLabel.Text = T("To", "تا", "تر");
             loadReports.Content = T("Load branch summaries", "نمایش خلاصهٔ شعبه", "د څانګې لنډیز وګورئ");
+            loadTransfer.Content = T("View transfer details", "نمایش جزئیات انتقال", "د لېږد جزئیات وګورئ");
+            transfers.IsEnabled = !busy;
+            loadTransfer.IsEnabled = !busy && transfers.SelectedItem is TransferListItem;
             status.Text = busy ? T("Checking assignments…", "در حال بررسی شعبه‌ها…", "څانګې کتل کېږي…")
                 : failure ? T("Assignments could not be verified. Sign in online and try again.",
                     "شعبه‌ها تأیید نشدند. آنلاین وارد شوید و دوباره تلاش کنید.",
@@ -93,6 +98,7 @@ internal static class BranchAssignmentPreview
         {
             report.Text = string.Empty;
             transfers.ItemsSource = null;
+            transferLines.ItemsSource = null;
         }
 
         string Side(string side) => side == "inbound" ? T("Incoming", "ورودی", "راتلونکی") : T("Outgoing", "خروجی", "وتونکی");
@@ -101,7 +107,7 @@ internal static class BranchAssignmentPreview
         {
             "requested" => T("Requested", "درخواست‌شده", "غوښتل شوی"),
             "approved" => T("Approved", "تأییدشده", "تایید شوی"),
-            "dispatched" => T("Dispatched", "ارسال‌شده", "لېږل شوی"),
+            "dispatched" or "in_transit" => T("In transit", "در حال انتقال", "د لېږد په حال کې"),
             "partially_received" => T("Partially received", "دریافت قسمی", "یوه برخه ترلاسه شوې"),
             "received" => T("Received", "دریافت‌شده", "ترلاسه شوی"),
             "cancelled" => T("Cancelled", "لغوشده", "لغوه شوی"),
@@ -159,11 +165,37 @@ internal static class BranchAssignmentPreview
                 var rows = await client.ReadTransfersAsync(choice);
                 transfers.ItemsSource = rows.Count == 0
                     ? new[] { T("No transfers in this branch.", "در این شعبه انتقالی نیست.", "په دې څانګه کې لېږد نشته.") }
-                    : rows.Select(row => Side(row.Side) + " · " + TransferStatus(row.Status) + " · " + row.Id).ToArray();
+                    : rows.Select(row => new TransferListItem(row.Id, Side(row.Side) + " · " + TransferStatus(row.Status) + " · " + row.Id)).ToArray();
             }
             catch (Exception)
             {
                 transfers.ItemsSource = new[] { T("Transfer statuses unavailable.", "وضعیت انتقالات در دسترس نیست.", "د لېږد حالتونه نشته.") };
+            }
+            finally
+            {
+                busy = false;
+                Render();
+            }
+        }
+
+        async Task ReadTransferAsync()
+        {
+            if (busy || active is not { Selected: not null } choice || transfers.SelectedItem is not TransferListItem selected)
+                return;
+            transferLines.ItemsSource = null;
+            busy = true;
+            Render();
+            try
+            {
+                var detail = await client.ReadTransferAsync(choice, selected.Id);
+                transferLines.ItemsSource = detail.Lines.Select(line =>
+                    (line.MedicineName ?? T("Medicine unavailable", "نام دوا موجود نیست", "د درمل نوم نشته")) + " · " +
+                    T("Requested: ", "درخواست: ", "غوښتل شوي: ") + line.Quantity.ToString("0.####") + " · " +
+                    T("Received: ", "دریافت: ", "ترلاسه شوي: ") + line.ReceivedQuantity.ToString("0.####")).ToArray();
+            }
+            catch (Exception)
+            {
+                transferLines.ItemsSource = new[] { T("Transfer detail unavailable.", "جزئیات انتقال در دسترس نیست.", "د لېږد جزئیات نشته.") };
             }
             finally
             {
@@ -212,10 +244,17 @@ internal static class BranchAssignmentPreview
         to.SelectedDateChanged += (_, _) => ClearSummaries();
         language.SelectionChanged += (_, _) => { ClearSummaries(); Render(); };
         loadReports.Click += async (_, _) => await ReadSummariesAsync();
+        transfers.SelectionChanged += (_, _) => { transferLines.ItemsSource = null; Render(); };
+        loadTransfer.Click += async (_, _) => await ReadTransferAsync();
         window.Loaded += async (_, _) => await ReadAsync();
         refresh.Click += async (_, _) => await ReadAsync();
         window.Closing += (_, args) => { if (busy) args.Cancel = true; };
         Render();
         window.ShowDialog();
+    }
+
+    private sealed record TransferListItem(string Id, string Label)
+    {
+        public override string ToString() => Label;
     }
 }

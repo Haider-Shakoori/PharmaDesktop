@@ -128,6 +128,48 @@ public sealed class DesktopBranchCatalogClient(
             }, cancellationToken);
     }
 
+    public Task<DesktopBranchTransferDetail> ReadTransferAsync(
+        DesktopBranchSelection selection, string transferId, CancellationToken cancellationToken = default)
+    {
+        if (!IsIdentifier(transferId))
+            throw new ArgumentException("Select a valid transfer.", nameof(transferId));
+        var branch = DemandSelection(selection);
+        var stamp = selection.SelectionVersion;
+        return ReadAsync(BranchEndpoint(branch, "transfers/" + Uri.EscapeDataString(transferId), ""),
+            selection.Catalog.Revision, selection.Catalog, (data, _user) =>
+            {
+                ConfirmReadScope(data, selection, branch, stamp);
+                var side = Text(data, "side", 12);
+                var status = Text(data, "status", 32);
+                var array = data.GetProperty("lines");
+                if (Id(data.GetProperty("id")) != transferId || side is not ("inbound" or "outbound") ||
+                    array.ValueKind != JsonValueKind.Array || array.GetArrayLength() > 100)
+                    throw new CryptographicException("Invalid scoped transfer detail.");
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                var lines = array.EnumerateArray().Select(row =>
+                {
+                    var id = Id(row.GetProperty("id"));
+                    var name = row.GetProperty("medicine_name");
+                    var label = name.ValueKind == JsonValueKind.Null ? null : Text(row, "medicine_name", 255);
+                    var quantity = ReadTransferQuantity(row, "quantity");
+                    var received = ReadTransferQuantity(row, "received_quantity");
+                    if (!seen.Add(id) || quantity <= 0m || received > quantity)
+                        throw new CryptographicException("Invalid scoped transfer quantity.");
+                    return new DesktopBranchTransferDetailLine(id, label, quantity, received);
+                }).ToArray();
+                return new DesktopBranchTransferDetail(transferId, side, status, Array.AsReadOnly(lines));
+            }, cancellationToken);
+    }
+
+    private static decimal ReadTransferQuantity(JsonElement row, string property)
+    {
+        var text = Text(row, property, 24);
+        if (!decimal.TryParse(text, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var value) ||
+            value < 0m || value >= 1000000000000m || decimal.Round(value, 4) != value)
+            throw new CryptographicException("Invalid scoped transfer quantity.");
+        return value;
+    }
+
     /// <summary>Online only. The caller must retain actionKey until the result is reconciled.</summary>
     public Task<DesktopBranchTransferStatus> RequestTransferAsync(DesktopBranchSelection selection, string actionKey,
         string sourceLocation, string destinationLocation, IReadOnlyList<DesktopBranchTransferLine> lines,
@@ -341,6 +383,8 @@ public interface IOnlineBranchGrantSink
 public sealed record DesktopBranchFinancialRead(string BranchId, DateOnly From, DateOnly To, IReadOnlyDictionary<string, string> Totals);
 public sealed record DesktopBranchTransferRead(string Id, string Side, string Status);
 public sealed record DesktopBranchTransferStatus(string Id, string Status);
+public sealed record DesktopBranchTransferDetail(string Id, string Side, string Status, IReadOnlyList<DesktopBranchTransferDetailLine> Lines);
+public sealed record DesktopBranchTransferDetailLine(string Id, string? MedicineName, decimal Quantity, decimal ReceivedQuantity);
 public sealed record DesktopBranchTransferLine(string Id, decimal Quantity);
 public enum DesktopBranchTransferAction { Approve, Cancel, Dispatch, Receive }
 
