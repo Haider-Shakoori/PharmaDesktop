@@ -9,6 +9,7 @@ using BusinessOS.Pharmacy.Application.Abstractions.Networking;
 using BusinessOS.Pharmacy.Application.Abstractions.Persistence;
 using BusinessOS.Pharmacy.Application.Abstractions.Sync;
 using BusinessOS.Pharmacy.Desktop.Localization;
+using BusinessOS.Pharmacy.Desktop.Hosting;
 using BusinessOS.Pharmacy.Desktop.Notifications;
 using BusinessOS.Pharmacy.Licensing;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -596,6 +597,7 @@ public sealed partial class DashboardViewModel : ObservableObject
 
     private void ApplyLicensePresentation(ActivationState? activation, DeploymentMode mode)
     {
+        var isolated = _services.GetService<StandaloneCloudIsolation>() is not null;
         LicenseFeatures.Clear();
 
         if (activation is null)
@@ -670,7 +672,8 @@ public sealed partial class DashboardViewModel : ObservableObject
             Translate("Secure offline license", "مجوز امن آفلاین", "خوندي افلاین جواز"),
             Translate("Local-first operation", "عملیات محلی", "محلي لومړنی کار"),
             Translate("Automatic entitlement refresh", "تازه‌سازی خودکار مجوز", "اتومات جواز تازه کول"),
-            Translate("Cloud synchronization", "همگام‌سازی ابری", "کلاوډ همغږي"),
+            isolated ? Translate("Standalone (no cloud sync)", "مستقل (بدون همگام‌سازی ابری)", "خپلواک (پرته له کلاوډ همغږۍ)")
+                : Translate("Cloud synchronization", "همگام‌سازی ابری", "کلاوډ همغږي"),
         };
 
         foreach (var item in fallback)
@@ -686,7 +689,9 @@ public sealed partial class DashboardViewModel : ObservableObject
             }
         }
 
-        SyncStatusText = _cloudSync is null
+        SyncStatusText = isolated
+            ? Translate("Standalone · cloud sync disabled", "مستقل · همگام‌سازی ابری غیرفعال", "خپلواک · کلاوډ همغږي بنده ده")
+            : _cloudSync is null
             ? Translate("Sync via Main Server", "همگام‌سازی از سرور اصلی", "همغږي د اصلي سرور له لارې")
             : _cloudSync.LastResult.Message;
     }

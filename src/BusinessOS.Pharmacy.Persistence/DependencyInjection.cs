@@ -20,9 +20,10 @@ namespace BusinessOS.Pharmacy.Persistence;
 
 public static class DependencyInjection
 {
-    public static IServiceCollection AddBusinessOSPersistence(this IServiceCollection services)
+    public static IServiceCollection AddBusinessOSPersistence(this IServiceCollection services, bool isolateCloud = false)
     {
         services.AddSingleton<SqlitePragmaInterceptor>();
+        if (isolateCloud) services.AddSingleton<StandaloneOutboxIsolationInterceptor>();
 
         services.AddPooledDbContextFactory<PharmacyDbContext>((serviceProvider, options) =>
         {
@@ -41,6 +42,7 @@ public static class DependencyInjection
 
             options.UseSqlite(connectionString);
             options.AddInterceptors(serviceProvider.GetRequiredService<SqlitePragmaInterceptor>());
+            if (isolateCloud) options.AddInterceptors(serviceProvider.GetRequiredService<StandaloneOutboxIsolationInterceptor>());
         }, poolSize: 16);
 
         services.AddSingleton<LocalDatabaseInitializer>();
@@ -48,7 +50,7 @@ public static class DependencyInjection
         services.AddSingleton<IStandalonePharmacyProfile>(sp => sp.GetRequiredService<LocalDatabaseInitializer>());
         services.AddSingleton<LocalBackupService>();
         services.AddSingleton<ILocalBackupService>(sp => sp.GetRequiredService<LocalBackupService>());
-        services.AddSingleton<ICloudSyncStore, CloudSyncStore>();
+        if (!isolateCloud) services.AddSingleton<ICloudSyncStore, CloudSyncStore>();
         services.AddSingleton<ILocalSettingsStore, LocalSettingsStore>();
         services.AddSingleton<ILocalSequenceService, LocalSequenceService>();
         services.AddSingleton<ILocalDashboardQueryService, LocalDashboardQueryService>();

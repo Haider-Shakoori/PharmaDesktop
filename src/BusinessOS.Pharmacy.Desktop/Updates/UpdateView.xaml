@@ -45,10 +45,10 @@
                 <Button Content="{Binding CheckLabel}" Command="{Binding CheckCommand}" Padding="14,8" Margin="0,0,8,0"/>
                 <Button Content="{Binding DownloadLabel}" Command="{Binding DownloadCommand}" Padding="14,8" Margin="0,0,8,0"/>
                 <Button Content="{Binding InstallLabel}" Command="{Binding InstallCommand}" Padding="14,8"/>
-                <Button Content="{Binding SyncNowLabel}" Command="{Binding SyncNowCommand}" Padding="14,8" Margin="8,0,0,0"/>
+                <Button Content="{Binding SyncNowLabel}" Command="{Binding SyncNowCommand}" Visibility="{Binding SyncControlsVisibility}" Padding="14,8" Margin="8,0,0,0"/>
             </StackPanel>
 
-            <Border Grid.Row="4" Margin="0,24,0,0"
+            <Border Grid.Row="4" Visibility="{Binding SyncControlsVisibility}" Margin="0,24,0,0"
                     BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
                     CornerRadius="8" Padding="16">
                 <StackPanel>

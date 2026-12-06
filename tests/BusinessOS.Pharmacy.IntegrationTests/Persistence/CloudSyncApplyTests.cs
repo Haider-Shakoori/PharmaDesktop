@@ -18,6 +18,51 @@ namespace BusinessOS.Pharmacy.IntegrationTests.Persistence;
 public sealed class CloudSyncApplyTests
 {
     [Fact]
+    public async Task Standalone_customer_writes_do_not_queue_or_modify_existing_cloud_records()
+    {
+        var root = CreateTemporaryRoot();
+        try
+        {
+            await using (var legacy = BuildProvider(root))
+            {
+                await legacy.GetRequiredService<ILocalDatabaseInitializer>().InitializeAsync("tenant-sync-apply");
+                await legacy.GetRequiredService<ICustomerService>().CreateAsync(new SaveCustomerRequest("Existing queued customer", null, null, 0, true, null));
+            }
+            var paths = new ApplicationPaths(root);
+            await using var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = paths.DatabasePath }.ToString());
+            await db.OpenAsync();
+            async Task<string> ReadQueue()
+            {
+                await using var cmd = db.CreateCommand();
+                cmd.CommandText = "SELECT id || ':' || status || ':' || payload_json FROM cloud_sync_outbox ORDER BY id";
+                await using var rows = await cmd.ExecuteReaderAsync();
+                var values = new List<string>();
+                while (await rows.ReadAsync()) values.Add(rows.GetString(0));
+                return string.Join("\n", values);
+            }
+            var before = await ReadQueue();
+            Assert.NotEmpty(before);
+            var services = new ServiceCollection();
+            services.AddBusinessOSInfrastructure(paths);
+            services.AddSingleton<IPermissionAuthorizer>(new AllowAllPermissionAuthorizer());
+            services.AddSingleton<IUserSessionService>(new TestUserSessionService());
+            services.AddBusinessOSPersistence(isolateCloud: true);
+            await using (var standalone = services.BuildServiceProvider(validateScopes: true))
+            {
+                Assert.Null(standalone.GetService<ICloudSyncStore>());
+                var customers = standalone.GetRequiredService<ICustomerService>();
+                var id = await customers.CreateAsync(new SaveCustomerRequest("Local only customer", null, null, 0, true, null));
+                await customers.UpdateAsync(id, new SaveCustomerRequest("Local only updated", null, null, 0, true, null));
+                Assert.Equal("Local only updated", (await customers.GetAsync(id))!.Name);
+                Assert.Equal(before, await ReadQueue());
+            }
+            await db.CloseAsync();
+            SqliteConnection.ClearAllPools();
+        }
+        finally { DeleteTemporaryRoot(root); }
+    }
+
+    [Fact]
     public async Task Pulled_master_data_is_applied_to_live_local_tables_in_dependency_order()
     {
         var root = CreateTemporaryRoot();

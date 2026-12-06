@@ -1,4 +1,6 @@
 using System.Collections.ObjectModel;
+using System.Windows;
+using BusinessOS.Pharmacy.Desktop.Hosting;
 using BusinessOS.Pharmacy.Application.Abstractions.Backup;
 using BusinessOS.Pharmacy.Application.Abstractions.Licensing;
 using BusinessOS.Pharmacy.Application.Abstractions.Networking;
@@ -54,15 +56,18 @@ public sealed partial class UpdateViewModel : ObservableObject
             () => !IsBusy && _prepared is not null);
         RefreshConflictsCommand = new AsyncRelayCommand(
             RefreshConflictsAsync,
-            () => !IsBusy);
+            () => !IsBusy && !IsStandaloneIsolated);
         RetryConflictCommand = new AsyncRelayCommand<string>(
             RetryConflictAsync,
-            _ => !IsBusy);
+            _ => !IsBusy && !IsStandaloneIsolated);
         DismissConflictCommand = new AsyncRelayCommand<string>(
             DismissConflictAsync,
-            _ => !IsBusy);
-        SyncNowCommand = new AsyncRelayCommand(SyncNowAsync, () => !IsBusy);
+            _ => !IsBusy && !IsStandaloneIsolated);
+        SyncNowCommand = new AsyncRelayCommand(SyncNowAsync, () => !IsBusy && !IsStandaloneIsolated);
     }
+
+    public bool IsStandaloneIsolated => _services.GetService<StandaloneCloudIsolation>() is not null;
+    public Visibility SyncControlsVisibility => IsStandaloneIsolated ? Visibility.Collapsed : Visibility.Visible;
 
     public ObservableCollection<SyncConflictItemViewModel> Conflicts { get; } = new();
 

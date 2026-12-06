@@ -1,4 +1,5 @@
 using System.Net;
+using System.IO;
 using System.Net.Http;
 using System.Security.Authentication;
 using BusinessOS.Pharmacy.Application.Abstractions.Networking;
@@ -73,16 +74,24 @@ public static class DesktopHost
             {
                 services.AddBusinessOSInfrastructure(paths);
 
-                if (networkConfiguration.Mode == DeploymentMode.Client &&
+                var isolated = StandaloneSetupStartup.HasV2State(paths) ||
+                    (context.Configuration.GetValue<bool>(LicenseApiOptions.SectionName + ":EnableStandaloneV2Setup") &&
+                     networkConfiguration.Mode == DeploymentMode.Standalone &&
+                     !File.Exists(paths.ActivationStatePath) && !File.Exists(paths.DatabasePath));
+                if (isolated) services.AddSingleton<StandaloneCloudIsolation>();
+
+                if (!isolated && networkConfiguration.Mode == DeploymentMode.Client &&
                     networkConfiguration.IsConfigured)
                 {
                     services.AddBusinessOSLocalClient();
                 }
                 else
                 {
-                    services.AddBusinessOSPersistence();
+                    services.AddBusinessOSPersistence(isolateCloud: isolated);
                     services.AddBusinessOSLicensing(context.Configuration);
 
+                    if (!isolated)
+                    {
                     var syncSection =
                         context.Configuration.GetSection("BusinessOS:Sync");
                     var syncOptions = new CloudSyncOptions(
@@ -126,6 +135,7 @@ public static class DesktopHost
                     services.AddSingleton<ICloudSyncChangeSignal, CloudSyncChangeSignal>();
                     services.AddSingleton<ICloudSyncService, CloudSyncService>();
                     services.AddHostedService<CloudSyncWorker>();
+                    }
                     services.AddHostedService<AutomaticBackupWorker>();
                 }
 
@@ -174,7 +184,7 @@ public static class DesktopHost
                 services.AddSingleton<Notifications.NotificationDashboardExportService>();
                 services.AddSingleton<Notifications.NotificationService>();
                 services.AddSingleton<Notifications.NotificationCenterViewModel>();
-                services.AddHostedService<Notifications.CloudSyncNotificationBridge>();
+                if (!isolated) services.AddHostedService<Notifications.CloudSyncNotificationBridge>();
                 services.AddSingleton<Profile.UserProfileStore>();
                 services.AddSingleton<Printing.ReceiptSettingsStore>();
                 services.AddSingleton<Pos.PosSettingsStore>();

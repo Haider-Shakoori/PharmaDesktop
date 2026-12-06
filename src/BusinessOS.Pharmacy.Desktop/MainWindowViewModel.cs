@@ -445,7 +445,9 @@ public sealed partial class MainWindowViewModel : ObservableObject
             AddNavigationItem("backup", Translate("Backup", "پشتیبان‌گیری", "بیک اپ"), administration);
         }
 
-        AddIfAllowed("settings.manage", "updates", Translate("Sync & Updates", "همگام‌سازی و به‌روزرسانی", "همغږي او تازه کول"), system);
+        AddIfAllowed("settings.manage", "updates", Updates.IsStandaloneIsolated
+            ? Translate("Updates", "به‌روزرسانی", "تازه کول")
+            : Translate("Sync & Updates", "همگام‌سازی و به‌روزرسانی", "همغږي او تازه کول"), system);
 
         if (_networkConfiguration.Mode == DeploymentMode.Server &&
             (_permissions.HasPermission("users.manage") ||
@@ -575,7 +577,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
                 RefreshLanStatusText();
                 break;
 
-            case "sync" when _permissions.HasPermission("dashboard.view"):
+            case "sync" when !Updates.IsStandaloneIsolated && _permissions.HasPermission("dashboard.view"):
                 await Dashboard.SyncNowAsync();
                 break;
 
