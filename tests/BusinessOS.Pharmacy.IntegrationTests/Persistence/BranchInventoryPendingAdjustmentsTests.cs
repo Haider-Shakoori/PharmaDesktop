@@ -66,6 +66,39 @@ public sealed class BranchInventoryPendingAdjustmentsTests
             Assert.True(item.RequiresExactServerBatchMapping);
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() => queue.ReadAsync("location-b", 10));
 
+            // Older rows have no verifiable history. Never invent authorization for them.
+            Assert.Null(await queue.ReadProtectedStagingEvidenceAsync(item));
+            byte[] opaque = [14, 98, 21];
+            await using (var db = await factory.CreateDbContextAsync())
+            {
+                await db.Database.ExecuteSqlRawAsync("""
+                    CREATE TABLE branch_inventory_adjustment_staging_evidence (
+                      idempotency_key TEXT PRIMARY KEY, original_payload_sha256 TEXT NOT NULL,
+                      protected_evidence BLOB NOT NULL);
+                    """);
+                await db.Database.ExecuteSqlInterpolatedAsync($"""
+                    INSERT INTO branch_inventory_adjustment_staging_evidence VALUES
+                      ({{item.IdempotencyKey}}, {{item.PayloadSha256}}, {{opaque}});
+                    """);
+            }
+            Assert.Equal(opaque, Assert.IsType<byte[]>(await queue.ReadProtectedStagingEvidenceAsync(item)));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+                queue.ReadProtectedStagingEvidenceAsync(item with { DatabaseInstanceId = Guid.NewGuid() }));
+            var substituted = "{\"local_id\":\"changed\"}";
+            var substitutedDigest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(substituted)));
+            Assert.Null(await queue.ReadProtectedStagingEvidenceAsync(item with
+            {
+                Payload = substituted,
+                PayloadSha256 = substitutedDigest,
+            }));
+            gate.BeforeCommit = () => gate.Scope = originalScope with
+            {
+                Branch = originalScope.Branch with { AccessStamp = Guid.NewGuid() },
+            };
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => queue.ReadProtectedStagingEvidenceAsync(item));
+            gate.BeforeCommit = null;
+            gate.Scope = originalScope;
+
             verifier.Response = new(item.TenantId, item.DatabaseInstanceId, item.UserId, item.BranchId,
                 item.StockLocationId, item.IdempotencyKey, item.PayloadSha256, "server-batch-exact", "receipt-1");
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() => queue.AcknowledgeAsync(item, "not-authenticated"));

@@ -71,6 +71,46 @@ public sealed class BranchInventoryPendingAdjustments(
         return rows.AsReadOnly();
     }
 
+    // Opaque storage read only. The caller must independently unprotect and authenticate
+    // the original staging binding and grant before treating these bytes as authority.
+    public async Task<byte[]?> ReadProtectedStagingEvidenceAsync(
+        BranchInventoryPendingAdjustment captured, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(captured);
+        var scope = Capture(captured.StockLocationId);
+        if (captured.TenantId != scope.Branch.TenantId || captured.DatabaseInstanceId != scope.Branch.DatabaseInstanceId ||
+            captured.UserId != scope.UserId || captured.BranchId != scope.Branch.BranchId ||
+            captured.AccessStamp != scope.Branch.AccessStamp || captured.Payload is not { Length: > 0 and <= 8192 } ||
+            Digest(captured.Payload) != captured.PayloadSha256)
+            throw Denied();
+
+        await using var db = await factory.CreateDbContextAsync(ct);
+        await using var tx = await InventoryWriteTransaction.BeginAsync(db, ct);
+        await DemandLocalAsync(db, scope, captured.StockLocationId, ct);
+
+        byte[]? envelope = null;
+        if (TableExists(tx, "branch_inventory_pending_adjustments") &&
+            TableExists(tx, "branch_inventory_adjustment_staging_evidence"))
+        {
+            using var read = Command(tx, """
+                SELECT e.protected_evidence
+                  FROM branch_inventory_pending_adjustments p
+                  JOIN branch_inventory_adjustment_staging_evidence e ON e.idempotency_key = p.idempotency_key
+                 WHERE p.idempotency_key = $key AND p.tenant_id = $tenant AND p.branch_id = $branch
+                   AND p.stock_location_id = $location AND p.user_id = $user AND p.payload = $payload
+                   AND e.original_payload_sha256 = $digest
+                   AND typeof(e.protected_evidence) = 'blob' AND length(e.protected_evidence) BETWEEN 1 AND 65536;
+                """);
+            BindScope(read, scope, captured.StockLocationId);
+            read.Parameters.AddWithValue("$key", captured.IdempotencyKey);
+            read.Parameters.AddWithValue("$payload", captured.Payload);
+            read.Parameters.AddWithValue("$digest", captured.PayloadSha256);
+            envelope = await read.ExecuteScalarAsync(ct) as byte[];
+        }
+        Fence(scope, captured.StockLocationId, () => InventoryWriteTransaction.Commit(db, tx, ct), ct);
+        return envelope;
+    }
+
     public async Task<BranchInventoryPendingAckResult> AcknowledgeAsync(
         BranchInventoryPendingAdjustment captured, string evidence, CancellationToken ct = default)
     {
