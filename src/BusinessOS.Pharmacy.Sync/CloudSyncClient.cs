@@ -104,15 +104,30 @@ public sealed class CloudSyncClient : ICloudSyncTransport, IBranchCloudSyncTrans
         if (events.Count == 0)
             return [];
 
+        var scopedAdjustments = new Dictionary<string, string>(StringComparer.Ordinal);
         var payloadEvents = new List<PushEvent>(events.Count);
         foreach (var item in events)
         {
             using var document = JsonDocument.Parse(item.PayloadJson);
+            if (IsBranchAdjustment(item.EventType, document.RootElement))
+            {
+                if (revision is null)
+                    throw new CloudSyncAuthorizationException("A scoped inventory adjustment cannot use legacy sync.");
+                RequireUniqueFields(document.RootElement);
+                if (ReadIdentity(document.RootElement, "protocol", 64) != "branch_inventory_adjustment_v1" ||
+                    ReadIdentity(document.RootElement, "idempotency_key", 191) != item.IdempotencyKey ||
+                    !scopedAdjustments.TryAdd(item.IdempotencyKey, ReadIdentity(document.RootElement, "local_id", 128)))
+                    throw InvalidPushResponse();
+            }
             payloadEvents.Add(new PushEvent(
                 item.IdempotencyKey,
                 item.EventType,
                 document.RootElement.Clone()));
         }
+
+        if (scopedAdjustments.Count > 0 &&
+            payloadEvents.Select(item => item.IdempotencyKey).Distinct(StringComparer.Ordinal).Count() != payloadEvents.Count)
+            throw InvalidPushResponse();
 
         using var request = CreateRequest(
             HttpMethod.Post,
@@ -123,6 +138,20 @@ public sealed class CloudSyncClient : ICloudSyncTransport, IBranchCloudSyncTrans
             options: JsonOptions);
 
         using var response = await SendAsync(request, cancellationToken);
+        if (revision is not null)
+        {
+            using var responseStream = await response.Content.ReadAsStreamAsync(cancellationToken);
+            try
+            {
+                using var document = await JsonDocument.ParseAsync(responseStream, cancellationToken: cancellationToken);
+                return ReadBranchPushResults(document.RootElement, payloadEvents, scopedAdjustments);
+            }
+            catch (JsonException ex)
+            {
+                throw new CloudSyncTransportException("Darmaltoon returned an invalid branch acknowledgement.", false, ex);
+            }
+        }
+
         var envelope = await response.Content.ReadFromJsonAsync<PushEnvelope>(
             JsonOptions,
             cancellationToken)
@@ -130,17 +159,87 @@ public sealed class CloudSyncClient : ICloudSyncTransport, IBranchCloudSyncTrans
                 "The Darmaltoon cloud sync server returned an empty push response.",
                 retryable: true);
 
-        return envelope.Data.Results
-            .Select(x => new CloudSyncPushAcknowledgement(
-                x.IdempotencyKey,
-                x.Status,
-                x.Code,
-                x.Message,
-                x.Retryable,
-                x.ServerId,
-                x.ServerUpdatedAt) { RequiresReconciliation = x.RequiresReconciliation })
-            .ToList();
+        return envelope.Data.Results.Select(ToPushAcknowledgement).ToList();
     }
+
+    private static IReadOnlyList<CloudSyncPushAcknowledgement> ReadBranchPushResults(
+        JsonElement envelope, IReadOnlyList<PushEvent> sent, IReadOnlyDictionary<string, string> scopedAdjustments)
+    {
+        RequireUniqueFields(envelope);
+        if (!envelope.TryGetProperty("data", out var data)) throw InvalidPushResponse();
+        RequireUniqueFields(data);
+        if (!data.TryGetProperty("results", out var results) || results.ValueKind != JsonValueKind.Array)
+            throw InvalidPushResponse();
+
+        var parsed = new List<CloudSyncPushAcknowledgement>();
+        var remaining = sent.Select(item => item.IdempotencyKey).ToHashSet(StringComparer.Ordinal);
+        foreach (var row in results.EnumerateArray())
+        {
+            RequireUniqueFields(row);
+            var response = row.Deserialize<PushResult>(JsonOptions) ?? throw InvalidPushResponse();
+            var properties = row.EnumerateObject().Select(property => property.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var hasReceiptFields = properties.Contains("acceptance_id") || properties.Contains("acceptance_receipt");
+            if (scopedAdjustments.Count > 0 && !remaining.Remove(ReadIdentity(row, "idempotency_key", 191)))
+                throw InvalidPushResponse();
+            var acknowledgement = ToPushAcknowledgement(response);
+            if (scopedAdjustments.Count > 0 && scopedAdjustments.TryGetValue(response.IdempotencyKey, out var localId))
+            {
+                var status = ReadIdentity(row, "status", 32);
+                if (status == "accepted")
+                {
+                    if (response.Retryable || response.RequiresReconciliation ||
+                        ReadIdentity(row, "local_id", 128) != localId ||
+                        ReadIdentity(row, "aggregate_type", 64) != "inventory_adjustment")
+                        throw InvalidPushResponse();
+                    var serverId = ReadIdentity(row, "server_id", 128);
+                    acknowledgement = acknowledgement with
+                    {
+                        BranchAdjustmentReceipt = new CloudSyncBranchAdjustmentReceipt(localId, serverId,
+                            response.IdempotencyKey, ReadIdentity(row, "acceptance_id", 128),
+                            ReadIdentity(row, "acceptance_receipt", 8192)),
+                    };
+                }
+                else if (hasReceiptFields || string.Equals(status, "accepted", StringComparison.OrdinalIgnoreCase))
+                    throw InvalidPushResponse();
+            }
+            else if (hasReceiptFields)
+                throw InvalidPushResponse();
+
+            parsed.Add(acknowledgement);
+        }
+
+        if (scopedAdjustments.Count > 0 && remaining.Count != 0) throw InvalidPushResponse();
+        return parsed;
+    }
+
+    private static bool IsBranchAdjustment(string eventType, JsonElement payload) =>
+        eventType == "inventory.adjusted" && payload.ValueKind == JsonValueKind.Object &&
+        payload.EnumerateObject().Any(field => field.NameEquals("branch_id") || field.NameEquals("server_product_batch_id") ||
+            (field.NameEquals("protocol") && field.Value.ValueKind == JsonValueKind.String &&
+                field.Value.GetString() == "branch_inventory_adjustment_v1"));
+
+    private static void RequireUniqueFields(JsonElement node)
+    {
+        if (node.ValueKind != JsonValueKind.Object) throw InvalidPushResponse();
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (node.EnumerateObject().Any(field => !names.Add(field.Name))) throw InvalidPushResponse();
+    }
+
+    private static string ReadIdentity(JsonElement node, string key, int maxLength)
+    {
+        if (node.TryGetProperty(key, out var field) && field.ValueKind == JsonValueKind.String &&
+            field.GetString() is { Length: > 0 } value && value.Length <= maxLength &&
+            value.All(c => !char.IsWhiteSpace(c) && !char.IsControl(c)))
+            return value;
+        throw InvalidPushResponse();
+    }
+
+    private static CloudSyncTransportException InvalidPushResponse() =>
+        new("Darmaltoon branch inventory adjustment acknowledgement is incomplete or ambiguous.", false);
+
+    private static CloudSyncPushAcknowledgement ToPushAcknowledgement(PushResult x) =>
+        new(x.IdempotencyKey, x.Status, x.Code, x.Message, x.Retryable, x.ServerId, x.ServerUpdatedAt)
+        { RequiresReconciliation = x.RequiresReconciliation };
 
     public Task<CloudSyncPullPage> PullAsync(
         string accessToken, string stream, string? cursor, int limit, CancellationToken cancellationToken = default) =>
