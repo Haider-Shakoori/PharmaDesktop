@@ -10,6 +10,46 @@ public sealed partial class StandaloneActivationClient
     // This is not a standalone activation or a legacy desktop session. The
     // caller must supply an already enrolled key and retain the exact signed
     // connected entitlement separately from any standalone database authority.
+    public async Task<string> ActivateConnectedAsync(
+        string licenseKey, IStandaloneDeviceKey key, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(licenseKey);
+        const string mode = "connected";
+        var request = new
+        {
+            license_key = licenseKey.Trim(),
+            device_id = key.DeviceId,
+            key_algorithm = "ecdsa-p256-sha256",
+            public_key = key.PublicKeyPem,
+            mode,
+        };
+        using var challenge = await PostAsync("/challenge", request, cancellationToken);
+        var (challengeToken, signature) = ReadProof(
+            challenge.RootElement.GetProperty("data"), key, "register_device_key", null, activationMode: mode);
+        using var envelope = VerifyEnvelope(challengeToken);
+        var signed = envelope.RootElement;
+        var scope = signed.GetProperty("challenge");
+
+        using var response = await PostAsync("/complete", new
+        {
+            request.license_key, request.device_id, request.key_algorithm, request.public_key, mode,
+            challenge_token = challengeToken, signature,
+        }, cancellationToken);
+        var data = response.RootElement.GetProperty("data");
+        var token = Text(data, "entitlement_token");
+        var lease = ReadConnectedLease(token, key);
+        if (data.TryGetProperty("setup_grant_id", out _) || data.TryGetProperty("setup_grant", out _) ||
+            data.TryGetProperty("setup_confirmation", out _) || Text(data, "activation_id") != lease.ActivationId ||
+            data.GetProperty("expires_at").GetInt64() != lease.ExpiresAt ||
+            Text(scope, "tenant_id") != lease.TenantId || Text(scope, "activation_id") != lease.ActivationId ||
+            Text(signed, "license_id") != lease.LicenseId ||
+            signed.GetProperty("license_version").GetInt32() != lease.LicenseVersion ||
+            signed.GetProperty("entitlement_version").GetInt32() != lease.Revision)
+            throw new CryptographicException("The connected entitlement response does not match its signed activation scope.");
+
+        return token;
+    }
+
     public async Task<ConnectedWindowsSession> SignInConnectedAsync(
         string entitlementToken, IStandaloneDeviceKey key, string email, string password,
         CancellationToken cancellationToken = default)

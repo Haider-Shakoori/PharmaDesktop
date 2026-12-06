@@ -65,7 +65,7 @@ public sealed partial class StandaloneActivationClient
         return ReadEntitlement(response.RootElement.GetProperty("data"), key, verified);
     }
 
-    private (string Token, string Signature) ReadProof(JsonElement response, IStandaloneDeviceKey key, string intent, StandaloneEntitlement? current)
+    private (string Token, string Signature) ReadProof(JsonElement response, IStandaloneDeviceKey key, string intent, StandaloneEntitlement? current, string? activationMode = null)
     {
         var token = Text(response, "challenge_token");
         using var signed = VerifyEnvelope(token);
@@ -79,6 +79,7 @@ public sealed partial class StandaloneActivationClient
         var fingerprint = Fingerprint(key);
         // PHP OpenSSL canonicalizes SPKI PEM with a trailing newline.
         if (Text(root, "purpose") != expectedPurpose || root.GetProperty("v").GetInt32() != 1 ||
+            (activationMode is not null && Text(root, "activation_mode") != activationMode) ||
             Text(challenge, "domain") != "darmaltoon.device-proof" || challenge.GetProperty("v").GetInt32() != 1 ||
             Text(challenge, "intent") != intent || Text(challenge, "platform") != "windows" ||
             Text(challenge, "device_id") != key.DeviceId ||

@@ -200,6 +200,66 @@ public sealed class StandaloneActivationClientTests
         Assert.Equal(expectedCalls, calls);
     }
 
+    [Theory]
+    [InlineData("valid", 2)]
+    [InlineData("wrong_mode", 1)]
+    [InlineData("wrong_scope", 2)]
+    public async Task Connected_activation_requires_a_signed_connected_mode_and_matching_scope(string scenario, int expectedCalls)
+    {
+        using var server = Key.Create(SignatureAlgorithm.Ed25519);
+        using var device = new FixtureDevice();
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var fingerprint = Hash("ecdsa-p256-sha256\0" + device.PublicKeyPem.Trim() + "\n");
+        var proof = new
+        {
+            domain = "darmaltoon.device-proof", v = 1, challenge_id = "synthetic", nonce = "synthetic",
+            intent = "register_device_key", platform = "windows", tenant_id = "tenant-a", activation_id = "activation-a",
+            device_id = device.DeviceId, key_algorithm = "ecdsa-p256-sha256", key_fingerprint = fingerprint,
+            issued_at = now, expires_at = now + 90,
+        };
+        var payload = JsonSerializer.Serialize(proof);
+        var challenge = Sign(server, new
+        {
+            v = 1, purpose = "standalone_device_activation_challenge", challenge = proof,
+            activation_mode = scenario == "wrong_mode" ? "standalone" : "connected",
+            license_id = "license-a", license_version = 1, entitlement_version = 1,
+            issued_at = now, expires_at = now + 90,
+        });
+        var lease = Sign(server, new
+        {
+            v = 1, purpose = "license_entitlements", tenant_id = "tenant-a", subscription_id = "subscription-a",
+            activation_id = "activation-a", device_id = device.DeviceId,
+            license_id = scenario == "wrong_scope" ? "license-b" : "license-a",
+            device_key_fingerprint = fingerprint, platform = "windows", license_version = 1, entitlement_version = 1,
+            subscription_status = "active", published_at = now - 60, issued_at = now,
+            expires_at = now + 360, subscription_expires_at = now + 3600,
+            policy = new { schema_version = 1, entitlement_version = 1, edition = "all_in_one", desktop = true,
+                web = true, mobile = true, desktop_cloud_sync = true, max_windows_devices = 1, offline_verification_seconds = 3600 },
+        });
+        var calls = 0;
+        using var http = new HttpClient(new Handler(async request =>
+        {
+            calls++;
+            using var doc = JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
+            var data = doc.RootElement;
+            Assert.Equal("connected", data.GetProperty("mode").GetString());
+            if (calls == 1)
+            {
+                Assert.Equal("https://darmaltoon.com/api/v2/desktop/activation/challenge", request.RequestUri!.AbsoluteUri);
+                return new { data = new { challenge_token = challenge, signing_payload = payload, expires_at = now + 90 } };
+            }
+            Assert.Equal("https://darmaltoon.com/api/v2/desktop/activation/complete", request.RequestUri!.AbsoluteUri);
+            Assert.True(device.Verify(payload, Convert.FromBase64String(data.GetProperty("signature").GetString()!)));
+            return new { data = new { activation_id = "activation-a", entitlement_token = lease, expires_at = now + 360 } };
+        }));
+        var client = new StandaloneActivationClient(http, Convert.ToBase64String(server.PublicKey.Export(KeyBlobFormat.RawPublicKey)));
+        if (scenario == "valid")
+            Assert.Equal(lease, await client.ActivateConnectedAsync("fixture-license", device));
+        else
+            await Assert.ThrowsAsync<CryptographicException>(() => client.ActivateConnectedAsync("fixture-license", device));
+        Assert.Equal(expectedCalls, calls);
+    }
+
     private static string Hash(string value) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
 
     private static string Sign(Key server, object claims)
