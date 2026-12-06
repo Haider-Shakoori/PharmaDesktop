@@ -80,7 +80,7 @@ public sealed class DesktopBranchCatalogClient(
         var stamp = selection.SelectionVersion;
         var target = BranchEndpoint(branch, "financial-report",
             FormattableString.Invariant($"?from={from:yyyy-MM-dd}&to={to:yyyy-MM-dd}"));
-        return ReadAsync(target, selection.Catalog.Revision, selection.Catalog, (data, _) =>
+        return ReadAsync(target, selection.Catalog.Revision, selection.Catalog, (data, _user) =>
         {
             ConfirmReadScope(data, selection, branch, stamp);
             if (Text(data, "from", 10) != from.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ||
