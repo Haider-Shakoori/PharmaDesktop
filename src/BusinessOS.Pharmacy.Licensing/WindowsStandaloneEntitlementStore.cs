@@ -20,7 +20,7 @@ public sealed class WindowsStandaloneEntitlementStore
         _verifier = verifier;
     }
 
-    public sealed record State(string EnvelopeDigest, StandaloneEntitlement Entitlement, long LastTrustedTime);
+    public sealed record State(string EnvelopeDigest, StandaloneEntitlement Entitlement, long LastTrustedTime, bool Denied = false);
 
     public State? Load(IStandaloneDeviceKey key)
     {
@@ -31,18 +31,18 @@ public sealed class WindowsStandaloneEntitlementStore
             var persisted = JsonSerializer.Deserialize<Persisted>(snapshot.Plaintext)
                 ?? throw new CryptographicException("Invalid standalone activation state.");
             var entitlement = _verifier.VerifyEntitlement(persisted.Token, key);
-            if (persisted.LastTrustedTime < entitlement.IssuedAt || persisted.LastTrustedTime >= entitlement.ExpiresAt ||
+            if (persisted.LastTrustedTime < entitlement.IssuedAt ||
                 string.IsNullOrWhiteSpace(persisted.GrantId))
                 throw new CryptographicException("Invalid standalone trusted time or enrollment identity.");
             var database = persisted.Confirmation is null ? null : _verifier.VerifySetup(persisted.Confirmation, entitlement, key,
-                persisted.GrantId, true, persisted.LastTrustedTime);
+                persisted.GrantId, true, Math.Min(persisted.LastTrustedTime, entitlement.ExpiresAt - 1));
             entitlement = entitlement with { SetupGrantId = persisted.GrantId, SetupConfirmation = persisted.Confirmation, DatabaseId = database };
-            return new State(snapshot.EnvelopeSha256, entitlement, persisted.LastTrustedTime);
+            return new State(snapshot.EnvelopeSha256, entitlement, persisted.LastTrustedTime, persisted.Denied);
         }
         finally { CryptographicOperations.ZeroMemory(snapshot.Plaintext); }
     }
 
-    public State Save(StandaloneEntitlement received, IStandaloneDeviceKey key, long trustedTime, State? previous)
+    public State Save(StandaloneEntitlement received, IStandaloneDeviceKey key, long trustedTime, State? previous, bool onlineVerified = false)
     {
         var entitlement = _verifier.VerifyEntitlement(received.Token, key);
         var grantId = received.SetupGrantId;
@@ -69,16 +69,26 @@ public sealed class WindowsStandaloneEntitlementStore
              entitlement.LicenseVersion != previous.Entitlement.LicenseVersion ||
              entitlement.Revision != previous.Entitlement.Revision)))
             throw new CryptographicException("Invalid standalone entitlement transition.");
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(new Persisted(entitlement.Token, trustedTime, grantId, entitlement.SetupConfirmation));
+        return Persist(entitlement, trustedTime, previous, previous?.Denied == true && !onlineVerified);
+    }
+
+    // Record time even after expiration so winding back the wall clock cannot
+    // revive a lease merely by restarting the app. A denial survives restart.
+    public State Observe(State previous, long observedTime, bool denied = false) =>
+        Persist(previous.Entitlement, Math.Max(previous.LastTrustedTime, observedTime), previous, previous.Denied || denied);
+
+    private State Persist(StandaloneEntitlement entitlement, long trustedTime, State? previous, bool denied)
+    {
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(new Persisted(entitlement.Token, trustedTime, entitlement.SetupGrantId!, entitlement.SetupConfirmation, denied));
         try
         {
             var digest = previous is null ? _store.Initialize(bytes) : _store.ReplaceExpected(previous.EnvelopeDigest, bytes);
-            return new State(digest, entitlement, trustedTime);
+            return new State(digest, entitlement, trustedTime, denied);
         }
         finally { CryptographicOperations.ZeroMemory(bytes); }
     }
 
-    private sealed record Persisted(string Token, long LastTrustedTime, string GrantId, string? Confirmation);
+    private sealed record Persisted(string Token, long LastTrustedTime, string GrantId, string? Confirmation, bool Denied = false);
 
     private sealed class DeviceBoundDpapi : IProtectedAggregateCodec
     {

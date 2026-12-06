@@ -45,9 +45,7 @@ public sealed class StandaloneActivationCoordinator(
         {
             using var key = await OpenExistingAsync(cancellationToken);
             var previous = store.Load(key) ?? throw new InvalidOperationException("No standalone activation exists.");
-            var received = await client.RefreshAsync(previous.Entitlement, key, cancellationToken);
-            var trusted = Math.Max(previous.LastTrustedTime, Math.Max(clock.UtcNow.ToUnixTimeSeconds(), received.IssuedAt));
-            return store.Save(received, key, trusted, previous).Entitlement;
+            return (await RefreshLockedAsync(previous, key, cancellationToken)).Entitlement;
         }
         finally { _gate.Release(); }
     }
@@ -61,11 +59,10 @@ public sealed class StandaloneActivationCoordinator(
             var saved = store.Load(key) ?? throw new InvalidOperationException("No standalone activation exists.");
             var now = clock.UtcNow.ToUnixTimeSeconds();
             // A local clock moving backwards cannot extend a cached lease.
-            if (saved.Entitlement.DatabaseId is null || saved.Entitlement.SetupConfirmation is null ||
-                now < saved.LastTrustedTime || now >= saved.Entitlement.ExpiresAt)
-                return null;
-            if (now > saved.LastTrustedTime)
-                saved = store.Save(saved.Entitlement, key, now, saved);
+            if (now < saved.LastTrustedTime) return null;
+            if (now > saved.LastTrustedTime) saved = store.Observe(saved, now);
+            if (saved.Denied || saved.Entitlement.DatabaseId is null || saved.Entitlement.SetupConfirmation is null ||
+                now >= saved.Entitlement.ExpiresAt) return null;
             return saved.Entitlement;
         }
         finally { _gate.Release(); }
@@ -99,9 +96,8 @@ public sealed class StandaloneActivationCoordinator(
             using var key = await OpenExistingAsync(cancellationToken);
             var previous = store.Load(key) ?? throw new InvalidOperationException("No standalone activation exists.");
             // Obtain a fresh short-lived setup grant without asking for the license key again.
-            var refreshed = await client.RefreshAsync(previous.Entitlement, key, cancellationToken);
-            var now = Math.Max(previous.LastTrustedTime, Math.Max(clock.UtcNow.ToUnixTimeSeconds(), refreshed.IssuedAt));
-            var current = store.Save(refreshed, key, now, previous);
+            var current = await RefreshLockedAsync(previous, key, cancellationToken);
+            var now = current.LastTrustedTime;
             if (current.Entitlement.SetupGrant is null || current.Entitlement.SetupGrantId is null ||
                 current.Entitlement.DatabaseId is not null)
                 throw new CryptographicException("Initial administrator enrollment is no longer available.");
@@ -127,9 +123,8 @@ public sealed class StandaloneActivationCoordinator(
         {
             using var key = await OpenExistingAsync(cancellationToken);
             var previous = store.Load(key) ?? throw new InvalidOperationException("No standalone activation exists.");
-            var refreshed = await client.RefreshAsync(previous.Entitlement, key, cancellationToken);
-            var now = Math.Max(previous.LastTrustedTime, Math.Max(clock.UtcNow.ToUnixTimeSeconds(), refreshed.IssuedAt));
-            var current = store.Save(refreshed, key, now, previous);
+            var current = await RefreshLockedAsync(previous, key, cancellationToken);
+            var now = current.LastTrustedTime;
             var bootstrap = new WindowsStandaloneV2AdminCredentials(administrators);
             var committed = await bootstrap.ReadIdentityAsync(current.Entitlement, cancellationToken)
                 ?? throw new CryptographicException("The existing database has no matching local administrator enrollment.");
@@ -143,6 +138,40 @@ public sealed class StandaloneActivationCoordinator(
             return store.Save(result, key, Math.Max(now, clock.UtcNow.ToUnixTimeSeconds()), current).Entitlement;
         }
         finally { _gate.Release(); }
+    }
+
+    // This is identity evidence for read-only archive access, never operational
+    // authority. It still requires the registered key and committed confirmation.
+    public async Task<StandaloneEntitlement?> ReadConfirmedIdentityAsync(CancellationToken cancellationToken = default)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            using var key = await OpenExistingAsync(cancellationToken);
+            var saved = store.Load(key);
+            return saved?.Entitlement.DatabaseId is not null && saved.Entitlement.SetupConfirmation is not null
+                ? saved.Entitlement : null;
+        }
+        finally { _gate.Release(); }
+    }
+
+    private async Task<WindowsStandaloneEntitlementStore.State> RefreshLockedAsync(
+        WindowsStandaloneEntitlementStore.State previous, IStandaloneDeviceKey key, CancellationToken ct)
+    {
+        try
+        {
+            var received = await client.RefreshAsync(previous.Entitlement, key, ct);
+            var trusted = Math.Max(previous.LastTrustedTime, Math.Max(clock.UtcNow.ToUnixTimeSeconds(), received.IssuedAt));
+            return store.Save(received, key, trusted, previous, onlineVerified: true);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception error) when (!StandaloneVerificationFailure.IsTemporary(error, ct))
+        {
+            // Never fall back to the former entitlement after an explicit denial
+            // or invalid authority response. Persist the fence before returning.
+            store.Observe(previous, clock.UtcNow.ToUnixTimeSeconds(), denied: true);
+            throw;
+        }
     }
 
     private async Task<WindowsStandaloneDeviceKey> OpenExistingAsync(CancellationToken cancellationToken)

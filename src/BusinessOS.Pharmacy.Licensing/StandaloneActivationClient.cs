@@ -140,7 +140,16 @@ public sealed class StandaloneActivationClient
             allowance is < 1 or > 604800 || expires - issued > Math.Min(cap, allowance))
             throw new CryptographicException("The standalone entitlement policy is invalid.");
         return new StandaloneEntitlement(token, Text(root, "tenant_id"), Text(root, "subscription_id"),
-            Text(root, "license_id"), version, Text(root, "activation_id"), deviceId, revision, issued, expires, end);
+            Text(root, "license_id"), version, Text(root, "activation_id"), deviceId, revision, issued, expires, end)
+        {
+            Status = status,
+            MaxActiveUsers = policy.GetProperty("max_active_users").GetInt32(),
+            MaxBranches = policy.GetProperty("max_branches").GetInt32(),
+            MaxLanTerminals = policy.GetProperty("max_lan_terminals").GetInt32(),
+            Features = policy.GetProperty("features").EnumerateArray()
+                .Select(x => x.GetString() ?? throw new CryptographicException("Invalid signed feature."))
+                .ToHashSet(StringComparer.Ordinal),
+        };
     }
 
     public async Task<StandaloneEntitlement> ConfirmSetupAsync(
@@ -235,7 +244,8 @@ public sealed class StandaloneActivationClient
         using var response = await _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         if (response.RequestMessage?.RequestUri?.AbsoluteUri != Base + suffix)
             throw new CryptographicException("Unexpected licensing endpoint.");
-        response.EnsureSuccessStatusCode();
+        if (!response.IsSuccessStatusCode)
+            throw new StandaloneAuthorityException(response.StatusCode);
         if (response.Content.Headers.ContentLength > MaxResponseBytes)
             throw new CryptographicException("Licensing response is too large.");
         await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
@@ -267,6 +277,11 @@ public sealed record StandaloneEntitlement(string Token, string TenantId, string
     string LicenseId, int LicenseVersion, string ActivationId, string DeviceId, int Revision,
     long IssuedAt, long ExpiresAt, long SubscriptionExpiresAt)
 {
+    public string Status { get; init; } = "active";
+    public int MaxActiveUsers { get; init; }
+    public int MaxBranches { get; init; }
+    public int MaxLanTerminals { get; init; }
+    public IReadOnlySet<string> Features { get; init; } = new HashSet<string>(StringComparer.Ordinal);
     public string? SetupGrantId { get; init; }
     public string? SetupGrant { get; init; }
     public string? SetupConfirmation { get; init; }
