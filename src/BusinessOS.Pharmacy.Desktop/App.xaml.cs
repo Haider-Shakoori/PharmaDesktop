@@ -30,6 +30,19 @@ public partial class App : System.Windows.Application
         Shutdown(await Hosting.RecoveryStartupRehearsal.RunAsync(e.Args));
 #else
 
+        if (e.Args.Contains("--connected-licensing-preview", StringComparer.Ordinal))
+        {
+#if DARMALTOON_CONNECTED_LICENSING_PREVIEW
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            try { ConnectedLicensingPreview.Show(); Shutdown(0); }
+            catch { Shutdown(70); }
+#else
+            // This command must never fall through into the operational host.
+            Shutdown(64);
+#endif
+            return;
+        }
+
         ApplyStoredAppearance();
 
         if (TryHandleInstallVerification(e.Args))

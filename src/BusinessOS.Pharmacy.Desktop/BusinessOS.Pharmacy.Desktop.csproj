@@ -18,6 +18,13 @@
     <DefineConstants>$(DefineConstants);DARMALTOON_RECOVERY_REHEARSAL</DefineConstants>
     <Description>Darmaltoon disposable Windows licensing rehearsal (not for distribution)</Description>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'ConnectedLicensingPreview'">
+    <DefineConstants>$(DefineConstants);DARMALTOON_CONNECTED_LICENSING_PREVIEW</DefineConstants>
+    <Description>Darmaltoon connected activation preview (not for distribution)</Description>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(Configuration)' != 'ConnectedLicensingPreview'">
+    <Compile Remove="Hosting\ConnectedLicensingPreview.cs" />
+  </ItemGroup>
   <ItemGroup Condition="'$(Configuration)' != 'RecoveryRehearsal'">
     <Compile Remove="Hosting\RecoveryStartupRehearsal.cs" />
   </ItemGroup>
