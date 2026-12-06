@@ -15,7 +15,7 @@ public sealed class LanBranchScopePreview(ISignedDesktopSessionVerifier verifier
     private readonly Dictionary<string, Session> _entries = new(StringComparer.Ordinal);
 
     public static bool Allows(string method, string? path) => (method, path) is
-        ("GET", "/api/local/v1/health" or "/api/local/v1/server-info" or "/api/local/v1/access/branch-scope") or
+        ("GET", "/api/local/v1/health" or "/api/local/v1/server-info" or "/api/local/v1/access/branch-scope" or "/api/local/v1/branches/stock") or
         ("POST", "/api/local/v1/pairing/complete" or "/api/local/v1/auth/login" or "/api/local/v1/terminals/heartbeat");
 
     public async Task VerifyAsync(DesktopSessionState state, CancellationToken ct)
@@ -52,6 +52,28 @@ public sealed class LanBranchScopePreview(ISignedDesktopSessionVerifier verifier
                 throw new UnauthorizedAccessException("The terminal branch session changed during verification.");
         }
         return catalog;
+    }
+
+    internal async Task<LanBranchStockAuthority> ReadInventoryAccessAsync(LocalLanSessionPrincipal local, CancellationToken ct)
+    {
+        Session scope;
+        lock (_gate) scope = Demand(local);
+        var access = await new DesktopBranchCatalogClient(_http, new SessionReader(scope.Cloud), verifier)
+            .ReadInventoryAccessAsync(ct);
+        lock (_gate)
+        {
+            if (!ReferenceEquals(scope, Demand(local)) || access.Catalog.TenantId != local.TenantId ||
+                access.Catalog.UserId != local.UserId || access.ActivationId != scope.Cloud.User.ActivationId ||
+                access.DeviceId != scope.Cloud.User.DeviceId)
+                throw new UnauthorizedAccessException("The terminal branch session changed during verification.");
+        }
+
+        return new LanBranchStockAuthority(access, scope);
+    }
+
+    internal bool IsCurrent(LocalLanSessionPrincipal principal, object stamp)
+    {
+        lock (_gate) return ReferenceEquals(stamp, Demand(principal));
     }
 
     private Task<DesktopBranchCatalog> FetchAsync(DesktopSessionState state, CancellationToken ct) =>

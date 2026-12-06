@@ -19,6 +19,24 @@ public sealed class DesktopBranchCatalogClient(
     public Task<DesktopBranchCatalog> ReadAsync(CancellationToken cancellationToken = default) =>
         ReadAsync(Endpoint, null, null, (data, user) => Parse(data, user.TenantId, user.UserId), cancellationToken);
 
+    /// <summary>Fresh online assignment and current role permission for a single LAN read; never an offline grant.</summary>
+    public Task<DesktopBranchInventoryAccess> ReadInventoryAccessAsync(CancellationToken cancellationToken = default) =>
+        ReadAsync(Endpoint, null, null, (data, user) =>
+        {
+            var catalog = Parse(data, user.TenantId, user.UserId);
+            var allowed = false;
+            var permissions = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var value in data.GetProperty("permissions").EnumerateArray())
+            {
+                var permission = Id(value);
+                if (!permissions.Add(permission))
+                    throw new CryptographicException("Duplicate role permission in branch scope.");
+                allowed |= permission == "inventory.status";
+            }
+            return new DesktopBranchInventoryAccess(catalog, allowed && user.Permissions.Contains("inventory.status"),
+                user.ActivationId, user.DeviceId);
+        }, cancellationToken, requireFreshResponse: true);
+
     /// <summary>Explicit online acquisition. Ordinary catalog reads never send the activation lease.</summary>
     public async Task<DesktopBranchCatalog> RefreshOfflineGrantAsync(
         IActivationStore activations, IOnlineBranchGrantSink sink, CancellationToken cancellationToken = default)
@@ -179,7 +197,8 @@ public sealed class DesktopBranchCatalogClient(
 
     private async Task<T> ReadAsync<T>(Uri endpoint, string? revision, DesktopBranchCatalog? expected,
         Func<JsonElement, BusinessOS.Pharmacy.Domain.Authentication.UserSessionSnapshot, T> parse, CancellationToken cancellationToken, object? payload = null,
-        ActivationState? grantActivation = null, Func<JsonElement, DesktopSessionState, T, CancellationToken, Task>? afterVerified = null)
+        ActivationState? grantActivation = null, Func<JsonElement, DesktopSessionState, T, CancellationToken, Task>? afterVerified = null,
+        bool requireFreshResponse = false)
     {
         var cached = await sessions.LoadAsync(cancellationToken)
             ?? throw new InvalidOperationException("An online pharmacy sign-in is required.");
@@ -197,6 +216,7 @@ public sealed class DesktopBranchCatalogClient(
             throw new CryptographicException("The branch selection no longer matches the signed-in user.");
         using var request = new HttpRequestMessage(payload is null ? HttpMethod.Get : HttpMethod.Post, endpoint);
         if (payload is not null) request.Content = JsonContent.Create(payload);
+        if (requireFreshResponse) request.Headers.CacheControl = new CacheControlHeaderValue { NoCache = true, NoStore = true };
         if (revision is not null)
         {
             if (revision.Length != 64 || revision.Any(ch => ch is not (>= 'a' and <= 'f' or >= '0' and <= '9')))
@@ -302,6 +322,8 @@ public sealed record DesktopBranchTransferRead(string Id, string Side, string St
 public sealed record DesktopBranchTransferStatus(string Id, string Status);
 public sealed record DesktopBranchTransferLine(string Id, decimal Quantity);
 public enum DesktopBranchTransferAction { Approve, Cancel, Dispatch, Receive }
+
+public sealed record DesktopBranchInventoryAccess(DesktopBranchCatalog Catalog, bool CanReadInventory, string ActivationId, string DeviceId);
 
 public sealed record DesktopBranchChoice(string Id, string Code, string Name);
 public sealed record DesktopBranchLocation(string Id, string BranchId);

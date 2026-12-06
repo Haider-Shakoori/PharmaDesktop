@@ -11,13 +11,15 @@ public sealed class LanBranchScopePreviewTests
 {
     [Theory]
     [InlineData("GET", "/api/local/v1/access/branch-scope", true)]
+    [InlineData("GET", "/api/local/v1/branches/stock", true)]
+    [InlineData("POST", "/api/local/v1/branches/stock", false)]
     [InlineData("POST", "/api/local/v1/auth/login", true)]
     [InlineData("POST", "/api/local/v1/pos/checkout", false)]
     [InlineData("GET", "/api/local/v1/inventory/references", false)]
     [InlineData("POST", "/api/local/v1/reports/workspace", false)]
     [InlineData("GET", "/api/local/v1/access/branch-scope/", false)]
     [InlineData("POST", "/api/local/v1/access/branch-scope", false)]
-    public void Lan_preview_allows_only_explicit_metadata_routes(string method, string route, bool allowed) =>
+    public void Lan_preview_allows_only_explicit_read_and_enrollment_routes(string method, string route, bool allowed) =>
         Assert.Equal(allowed, LanBranchScopePreview.Allows(method, route));
 
     [Fact]

@@ -182,7 +182,13 @@ if (!branchLanPreview) return 78;
 var branchLanPreview = false;
 #endif
 if (branchLanPreview)
+{
     builder.Services.AddSingleton<LanBranchScopePreview>();
+#if DARMALTOON_BRANCH_LAN_PREVIEW
+    builder.Services.AddSingleton(sp => new LanBranchStockPreview(
+        sp.GetRequiredService<Microsoft.EntityFrameworkCore.IDbContextFactory<PharmacyDbContext>>()));
+#endif
+}
 
 builder.Services.AddSingleton<LocalServerRuntimeState>();
 builder.Services.AddSingleton(access);
@@ -334,6 +340,9 @@ app.Use(async (context, next) =>
     }
 });
 
+#if DARMALTOON_BRANCH_LAN_PREVIEW
+var localDatabase =
+#endif
 await app.Services
     .GetRequiredService<ILocalDatabaseInitializer>()
     .InitializeAsync(entitlement.TenantId);
@@ -494,6 +503,51 @@ var authorized = terminal.MapGroup(string.Empty);
 authorized.AddEndpointFilter<UserSessionAuthenticationFilter>();
 if (branchLanPreview)
 {
+#if DARMALTOON_BRANCH_LAN_PREVIEW
+    authorized.MapGet("/branches/stock", async (HttpContext http, string? branch, string? revision,
+        LanBranchScopePreview branches, LanBranchStockPreview stock, ILocalLanCredentialStore sessions, CancellationToken ct) =>
+    {
+        if (http.Items[LanRequestKeys.Session] is not LocalLanSessionPrincipal principal ||
+            http.Items[LanRequestKeys.Terminal] is not RegisteredTerminal terminalRegistration ||
+            terminalRegistration.TerminalId != principal.TerminalId ||
+            !System.Net.Http.Headers.AuthenticationHeaderValue.TryParse(http.Request.Headers.Authorization, out var authorization) ||
+            !string.Equals(authorization.Scheme, "Bearer", StringComparison.OrdinalIgnoreCase) ||
+            string.IsNullOrWhiteSpace(authorization.Parameter))
+            return Results.Unauthorized();
+
+        var sessionToken = authorization.Parameter;
+        var terminalSecret = http.Request.Headers["X-BusinessOS-Terminal-Secret"].FirstOrDefault();
+        if (string.IsNullOrWhiteSpace(terminalSecret)) return Results.Unauthorized();
+
+        try
+        {
+            async Task<bool> Authenticate(CancellationToken token)
+            {
+                var current = await sessions.AuthenticateSessionAsync(principal.TerminalId, terminalSecret, sessionToken, token);
+                return current is not null && current.SessionId == principal.SessionId &&
+                    current.UserId == principal.UserId && current.TenantId == principal.TenantId &&
+                    current.ExpiresAt == principal.ExpiresAt && current.Permissions.Contains("inventory.status");
+            }
+
+            var result = await stock.ReadAsync(principal, branch, revision, localDatabase, entitlement.ActivationId,
+                entitlement.DeviceId, token => branches.ReadInventoryAccessAsync(principal, token),
+                Authenticate, stamp => branches.IsCurrent(principal, stamp),
+                () => access.CurrentDecision == LanAccessDecision.Allowed, ct);
+            http.Response.Headers["Cache-Control"] = "private, no-store";
+            return Results.Ok(result);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
+        catch (Exception error) when (error is UnauthorizedAccessException or InvalidOperationException or HttpRequestException or
+                                      System.Security.Cryptography.CryptographicException or System.Text.Json.JsonException or
+                                      KeyNotFoundException or FormatException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
+    });
+#endif
     authorized.MapGet("/access/branch-scope", async (HttpContext http, LanBranchScopePreview branches, CancellationToken ct) =>
     {
         if (http.Items[LanRequestKeys.Session] is not LocalLanSessionPrincipal principal)
