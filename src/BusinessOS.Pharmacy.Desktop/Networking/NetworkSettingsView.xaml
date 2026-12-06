@@ -236,7 +236,7 @@
                                             <CheckBox Content="{Binding NotificationErrorLabel}"
                                                       IsChecked="{Binding NotificationErrorToasts}"
                                                       Margin="0,5,18,5" />
-                                            <CheckBox Content="{Binding NotificationSyncLabel}"
+                                            <CheckBox Content="{Binding NotificationSyncLabel}" Visibility="{Binding NetworkControlsVisibility}"
                                                       IsChecked="{Binding NotificationSyncToasts}"
                                                       Margin="0,5,18,5" />
                                             <CheckBox Content="{Binding NotificationConnectivityLabel}"
@@ -299,7 +299,7 @@
                 </ScrollViewer>
             </TabItem>
 
-            <TabItem Header="{Binding NetworkTerminalsTabLabel}">
+            <TabItem Header="{Binding NetworkTerminalsTabLabel}" Visibility="{Binding NetworkControlsVisibility}">
                 <ScrollViewer VerticalScrollBarVisibility="Auto"
                               HorizontalScrollBarVisibility="Disabled">
                     <StackPanel Margin="4,16,4,6">

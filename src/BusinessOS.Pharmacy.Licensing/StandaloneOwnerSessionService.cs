@@ -25,7 +25,7 @@ public sealed class StandaloneOwnerSessionService(
     };
     private static readonly IReadOnlySet<string> ArchivePermissions = new HashSet<string>(StringComparer.Ordinal)
     {
-        "dashboard.view", "reports.view", "settings.manage",
+        "dashboard.view", "reports.view", "archive.backup", "archive.renewal",
     };
     private readonly object _gate = new();
     private readonly SemaphoreSlim _loginGate = new(1, 1);

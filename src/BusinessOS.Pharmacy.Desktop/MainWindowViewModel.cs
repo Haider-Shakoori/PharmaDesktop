@@ -440,12 +440,14 @@ public sealed partial class MainWindowViewModel : ObservableObject
         AddIfAllowed("roles.manage", "roles", Translate("Roles & Permissions", "نقش‌ها و مجوزها", "رولونه او اجازې"), administration);
 
         if (_networkConfiguration.Mode != DeploymentMode.Client &&
-            _permissions.HasPermission("settings.manage"))
+            (_permissions.HasPermission("settings.manage") || (Updates.IsStandaloneIsolated && _permissions.HasPermission("archive.backup"))))
         {
             AddNavigationItem("backup", Translate("Backup", "پشتیبان‌گیری", "بیک اپ"), administration);
         }
 
-        AddIfAllowed("settings.manage", "updates", Updates.IsStandaloneIsolated
+        if (Updates.IsStandaloneIsolated && _permissions.HasPermission("archive.renewal"))
+            AddIfAllowed("archive.renewal", "updates", Translate("License & Updates", "جواز و به‌روزرسانی", "جواز او تازه کول"), system);
+        else AddIfAllowed("settings.manage", "updates", Updates.IsStandaloneIsolated
             ? Translate("Updates", "به‌روزرسانی", "تازه کول")
             : Translate("Sync & Updates", "همگام‌سازی و به‌روزرسانی", "همغږي او تازه کول"), system);
 
@@ -555,13 +557,13 @@ public sealed partial class MainWindowViewModel : ObservableObject
                 await Reports.LoadAsync();
                 break;
 
-            case "backup" when _networkConfiguration.Mode != DeploymentMode.Client && _permissions.HasPermission("settings.manage"):
+            case "backup" when _networkConfiguration.Mode != DeploymentMode.Client && (_permissions.HasPermission("settings.manage") || (Updates.IsStandaloneIsolated && _permissions.HasPermission("archive.backup"))):
                 CurrentSectionKey = "backup";
                 CurrentPage = BackupRestore;
                 await BackupRestore.LoadAsync();
                 break;
 
-            case "updates" when _permissions.HasPermission("settings.manage"):
+            case "updates" when _permissions.HasPermission("settings.manage") || (Updates.IsStandaloneIsolated && _permissions.HasPermission("archive.renewal")):
                 CurrentSectionKey = "updates";
                 CurrentPage = Updates;
                 await Updates.LoadAsync();

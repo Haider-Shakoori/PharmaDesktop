@@ -1,4 +1,6 @@
 using System.IO;
+using System.Windows;
+using BusinessOS.Pharmacy.Desktop.Hosting;
 using System.Collections.ObjectModel;
 using BusinessOS.Pharmacy.Application.Abstractions.Licensing;
 using BusinessOS.Pharmacy.Application.Abstractions.Networking;
@@ -121,14 +123,16 @@ public sealed partial class NetworkSettingsViewModel : ObservableObject
         ConfigureFirewallCommand = new AsyncRelayCommand(ConfigureFirewallAsync, () => !IsBusy && CurrentMode == DeploymentMode.Server);
         TestConnectionCommand = new AsyncRelayCommand(TestConnectionAsync, () => !IsBusy && CurrentMode == DeploymentMode.Client);
         RediscoverCommand = new AsyncRelayCommand(RediscoverAsync, () => !IsBusy && CurrentMode == DeploymentMode.Client);
-        ApplyModeCommand = new AsyncRelayCommand(ApplyModeAsync, () => !IsBusy);
-        SaveConnectionCommand = new AsyncRelayCommand(SaveConnectionAsync, () => !IsBusy);
-        RunDiagnosticsCommand = new AsyncRelayCommand(RunDiagnosticsAsync, () => !IsBusy);
+        ApplyModeCommand = new AsyncRelayCommand(ApplyModeAsync, () => !IsBusy && !IsStandaloneIsolated);
+        SaveConnectionCommand = new AsyncRelayCommand(SaveConnectionAsync, () => !IsBusy && !IsStandaloneIsolated);
+        RunDiagnosticsCommand = new AsyncRelayCommand(RunDiagnosticsAsync, () => !IsBusy && !IsStandaloneIsolated);
     }
 
     public ObservableCollection<RegisteredTerminal> Terminals { get; } = new();
-    public IReadOnlyList<DeploymentMode> Modes { get; } =
-        [DeploymentMode.Standalone, DeploymentMode.Server, DeploymentMode.Client];
+    public bool IsStandaloneIsolated => _services.GetService<StandaloneCloudIsolation>() is not null;
+    public Visibility NetworkControlsVisibility => IsStandaloneIsolated ? Visibility.Collapsed : Visibility.Visible;
+    public IReadOnlyList<DeploymentMode> Modes => IsStandaloneIsolated
+        ? [DeploymentMode.Standalone] : [DeploymentMode.Standalone, DeploymentMode.Server, DeploymentMode.Client];
 
     public IAsyncRelayCommand RefreshCommand { get; }
     public IAsyncRelayCommand CreatePairingCodeCommand { get; }
@@ -639,10 +643,11 @@ public sealed partial class NetworkSettingsViewModel : ObservableObject
             LoadAppearance();
             LoadNotificationSettings();
             await LoadAutoBackupSettingsAsync();
-            await LoadPlatformSyncPolicyAsync();
+            if (!IsStandaloneIsolated) await LoadPlatformSyncPolicyAsync();
 
             var configuration = await _configurationStore.LoadAsync();
             ApplyConfiguration(configuration);
+            if (IsStandaloneIsolated) return;
 
             var service = await _serviceController.GetStatusAsync();
             ServiceStatus = service.Message;
@@ -839,6 +844,7 @@ public sealed partial class NetworkSettingsViewModel : ObservableObject
 
     private async Task TestConnectionCoreAsync()
     {
+        if (IsStandaloneIsolated) return;
         if (CurrentMode != DeploymentMode.Client)
         {
             return;
@@ -864,6 +870,7 @@ public sealed partial class NetworkSettingsViewModel : ObservableObject
 
     private async Task RediscoverAsync()
     {
+        if (IsStandaloneIsolated) return;
         await BusyAsync(async () =>
         {
             if (CurrentMode != DeploymentMode.Client)
@@ -907,6 +914,7 @@ public sealed partial class NetworkSettingsViewModel : ObservableObject
 
     private async Task ApplyModeAsync()
     {
+        if (IsStandaloneIsolated) return;
         await BusyAsync(async () =>
         {
             var current = await _configurationStore.LoadAsync();
@@ -953,6 +961,7 @@ public sealed partial class NetworkSettingsViewModel : ObservableObject
 
     private async Task SaveConnectionAsync()
     {
+        if (IsStandaloneIsolated) return;
         await BusyAsync(async () =>
         {
             var current = await _configurationStore.LoadAsync();
@@ -1017,7 +1026,7 @@ public sealed partial class NetworkSettingsViewModel : ObservableObject
 
     private void EnsureServerMode()
     {
-        if (CurrentMode != DeploymentMode.Server)
+        if (IsStandaloneIsolated || CurrentMode != DeploymentMode.Server)
         {
             throw new InvalidOperationException("This action is available only on the Main Pharmacy Server.");
         }
@@ -1026,6 +1035,7 @@ public sealed partial class NetworkSettingsViewModel : ObservableObject
 
     private async Task RunDiagnosticsAsync()
     {
+        if (IsStandaloneIsolated) return;
         await BusyAsync(async () =>
         {
             var configuration = await _configurationStore.LoadAsync();

@@ -32,7 +32,7 @@ public sealed class LocalBackupService : ILocalBackupService
 
     public async Task<IReadOnlyList<LocalBackupSnapshot>> ListAsync(CancellationToken cancellationToken = default)
     {
-        _permissions.Demand("settings.manage");
+        DemandBackupRead();
         _paths.EnsureCreated();
         var rows = new List<LocalBackupSnapshot>();
         foreach (var path in Directory.EnumerateFiles(_paths.BackupsDirectory, "darmaltoon-*.db", SearchOption.TopDirectoryOnly))
@@ -46,7 +46,7 @@ public sealed class LocalBackupService : ILocalBackupService
 
     public async Task<LocalBackupSnapshot> CreateAsync(string expectedTenantId, CancellationToken cancellationToken = default)
     {
-        _permissions.Demand("settings.manage");
+        DemandBackupRead();
         ValidateTenant(expectedTenantId);
         await _gate.WaitAsync(cancellationToken);
         try { return await CreateInternalAsync(expectedTenantId, "manual", cancellationToken); }
@@ -112,7 +112,7 @@ public sealed class LocalBackupService : ILocalBackupService
 
     public async Task<LocalBackupVerification> VerifyAsync(string backupPath, string expectedTenantId, CancellationToken cancellationToken = default)
     {
-        _permissions.Demand("settings.manage");
+        DemandBackupRead();
         ValidateTenant(expectedTenantId);
         try
         {
@@ -191,6 +191,12 @@ public sealed class LocalBackupService : ILocalBackupService
             }
         }
         finally { _gate.Release(); }
+    }
+
+    private void DemandBackupRead()
+    {
+        if (_standaloneGuard is not null && _permissions.HasPermission("archive.backup")) return;
+        _permissions.Demand("settings.manage");
     }
 
     private async Task<LocalBackupSnapshot> CreateInternalAsync(string expectedTenantId, string kind, CancellationToken ct)

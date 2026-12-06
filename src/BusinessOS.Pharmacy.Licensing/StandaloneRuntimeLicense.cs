@@ -23,8 +23,10 @@ public sealed class StandaloneRuntimeLicense(
     private long _observedStamp;
     private long _lastOnlineStamp;
     private bool _onlineObserved;
+    private bool _onlineAttempted;
     private static readonly TimeSpan LocalInterval = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan OnlineInterval = TimeSpan.FromHours(6);
+    private static readonly TimeSpan RetryInterval = TimeSpan.FromMinutes(5);
 
     public StandaloneEntitlement? Identity { get { lock (_gate) return _identity; } }
     public bool CanWrite { get { lock (_gate) return IsCurrentLocked(); } }
@@ -33,6 +35,7 @@ public sealed class StandaloneRuntimeLicense(
     {
         await _verification.WaitAsync(ct);
         try { return await CheckAsync(online: true, ct); }
+        catch { lock (_gate) { _identity = null; _allowed = false; } throw; }
         finally { _verification.Release(); }
     }
 
@@ -41,9 +44,10 @@ public sealed class StandaloneRuntimeLicense(
         await _verification.WaitAsync(ct);
         try
         {
-            var due = !_onlineObserved || Stopwatch.GetElapsedTime(_lastOnlineStamp) >= OnlineInterval;
+            var due = !_onlineAttempted || Stopwatch.GetElapsedTime(_lastOnlineStamp) >= (_onlineObserved ? OnlineInterval : RetryInterval);
             await CheckAsync(due, ct);
         }
+        catch { lock (_gate) { _identity = null; _allowed = false; } throw; }
         finally { _verification.Release(); }
     }
 
@@ -55,6 +59,8 @@ public sealed class StandaloneRuntimeLicense(
         StandaloneEntitlement? valid = null;
         if (online)
         {
+            _onlineAttempted = true;
+            _lastOnlineStamp = Stopwatch.GetTimestamp();
             try
             {
                 await coordinator.VerifyOnlineAsync(ct);

@@ -64,18 +64,25 @@ public sealed class StartupCoordinator
                 // The identity has already been checked against the committed DB.
                 await _services.GetRequiredService<ILocalDatabaseInitializer>().InitializeAsync(entitlement.TenantId, ct);
             }
+            // Only the isolated license and local backup workers are registered.
+            // Start polling before waiting for local credentials.
+            await startHost(ct);
             if (!ShowLogin())
             {
                 System.Windows.Application.Current.Shutdown();
                 return;
             }
-            await startHost(ct);
             await ShowMainWindowForCurrentUserAsync();
             var writable = runtime.CanWrite;
             _standaloneUiTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
             _standaloneUiTimer.Tick += async (_, _) =>
             {
                 if (_handlingLogout || _mainWindow is null || !_mainWindow.IsVisible) return;
+                if (_services.GetRequiredService<StandaloneOwnerSessionService>().Current is null)
+                {
+                    OnLogoutRequested(this, EventArgs.Empty);
+                    return;
+                }
                 if (runtime.CanWrite == writable) return;
                 writable = runtime.CanWrite;
                 _services.GetRequiredService<MainWindowViewModel>().ApplyCurrentUser();
