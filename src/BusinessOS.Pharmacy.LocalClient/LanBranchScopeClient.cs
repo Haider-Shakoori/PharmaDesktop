@@ -7,8 +7,7 @@ public sealed class LanBranchScopeClient(LanApiClient api, LanClientSessionState
     {
         var before = sessions.Get() ?? throw new UnauthorizedAccessException("Sign in to the paired pharmacy terminal.");
         var result = await api.GetAsync<LanBranchAssignments>("api/local/v1/access/branch-scope", cancellationToken);
-        var current = sessions.Get();
-        if (current is null || current.AccessToken != before.AccessToken ||
+        if (sessions.Get() is not { } current || current.AccessToken != before.AccessToken ||
             result.TenantId != current.User.TenantId || result.UserId != current.User.UserId ||
             current.User.ExpiresAt <= DateTimeOffset.UtcNow ||
             result.Revision is not { Length: 64 } ||
