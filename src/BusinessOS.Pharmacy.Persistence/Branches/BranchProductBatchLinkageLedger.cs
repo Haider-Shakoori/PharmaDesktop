@@ -6,6 +6,11 @@ using System.Text.Json;
 
 namespace BusinessOS.Pharmacy.Persistence.Branches;
 
+public sealed class ScopedBatchReconciliationPendingException : InvalidOperationException
+{
+    public ScopedBatchReconciliationPendingException() : base("Local work requires explicit stock reconciliation.") { }
+}
+
 public enum BranchProductBatchEvidenceKind
 {
     VerifiedOriginalLineage = 1,
@@ -106,7 +111,8 @@ public sealed class BranchProductBatchLinkageLedger(
             entry.State is EntityState.Added or EntityState.Modified or EntityState.Deleted).ToArray();
         if (changed.Length != 1 || changed[0].State != EntityState.Added ||
             changed[0].Entity is not ProductBatchEntity batch || batch.Id != local.LocalBatchId ||
-            batch.BranchId != local.BranchId || batch.StockLocationId != local.StockLocationId)
+            batch.BranchId != local.BranchId || batch.StockLocationId != local.StockLocationId ||
+            batch.ReceivedQuantity < 0 || batch.AvailableQuantity < 0 || batch.AvailableQuantity > batch.ReceivedQuantity)
             throw Rejected();
 
         await using var tx = await InventoryWriteTransaction.BeginAsync(db, ct);
@@ -122,10 +128,54 @@ public sealed class BranchProductBatchLinkageLedger(
                  row.BatchKey == batch.BatchKey), ct))
             throw Rejected();
 
+        if (batch.ReceivedQuantity != 0m || batch.AvailableQuantity != 0m)
+        {
+            // Legacy pending payloads may lack trustworthy ownership. Do not guess which
+            // medicine/batch they affect. Block the baseline while any unresolved work exists.
+            if (await db.Set<CloudSyncOutboxEntity>().AsNoTracking().AnyAsync(
+                    row => row.Status != "synced" && row.Status != "dismissed", ct))
+                throw new ScopedBatchReconciliationPendingException();
+            using var pending = tx.Connection!.CreateCommand();
+            pending.Transaction = tx;
+            pending.CommandText = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='branch_inventory_pending_adjustments'";
+            if (await pending.ExecuteScalarAsync(ct) is not null)
+            {
+                pending.CommandText = "SELECT 1 FROM branch_inventory_pending_adjustments LIMIT 1";
+                if (await pending.ExecuteScalarAsync(ct) is not null)
+                    throw new ScopedBatchReconciliationPendingException();
+            }
+        }
+
         var digest = BatchContentDigest(batch);
         origin.DemandVerifiedOrigin(grant, mapping, evidence, digest);
         // Existing linkage for a not-yet-materialized batch is inconsistent. Never adopt it.
         if (await PersistLinkAsync(tx, mapping, evidence, ct)) throw Rejected();
+        // A remote baseline is evidence, not a locally generated stock movement. Preserve
+        // its exact quantities and origin atomically without enqueuing a duplicate receipt.
+        using (var baseline = tx.Connection!.CreateCommand())
+        {
+            baseline.Transaction = tx;
+            baseline.CommandText = """
+                CREATE TABLE IF NOT EXISTS branch_batch_import_baselines (
+                    database_instance_id TEXT NOT NULL, local_batch_id TEXT NOT NULL,
+                    server_batch_id TEXT NOT NULL, audit_reference TEXT NOT NULL,
+                    actor_id TEXT NOT NULL, scope_revision TEXT NOT NULL, content_sha256 TEXT NOT NULL,
+                    received_quantity TEXT NOT NULL, available_quantity TEXT NOT NULL,
+                    PRIMARY KEY(database_instance_id,local_batch_id));
+                INSERT INTO branch_batch_import_baselines VALUES
+                    ($db,$local,$server,$audit,$actor,$revision,$digest,$received,$available);
+                """;
+            baseline.Parameters.AddWithValue("$db", local.DatabaseInstanceId.ToString("D"));
+            baseline.Parameters.AddWithValue("$local", local.LocalBatchId);
+            baseline.Parameters.AddWithValue("$server", mapping.ServerProductBatchId);
+            baseline.Parameters.AddWithValue("$audit", evidence.LocalAuditReference);
+            baseline.Parameters.AddWithValue("$actor", grant.Scope.UserId);
+            baseline.Parameters.AddWithValue("$revision", grant.Scope.Revision);
+            baseline.Parameters.AddWithValue("$digest", digest);
+            baseline.Parameters.AddWithValue("$received", batch.ReceivedQuantity.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            baseline.Parameters.AddWithValue("$available", batch.AvailableQuantity.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            await baseline.ExecuteNonQueryAsync(ct);
+        }
         if (await db.SaveChangesAsync(acceptAllChangesOnSuccess: false, cancellationToken: ct) != 1)
             throw Rejected();
 

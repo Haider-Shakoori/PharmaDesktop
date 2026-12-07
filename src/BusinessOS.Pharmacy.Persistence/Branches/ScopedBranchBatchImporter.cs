@@ -20,11 +20,11 @@ public sealed record ScopedBranchBatchImport(
 
 public enum ScopedBranchBatchImportOutcome { Unavailable, AlreadyPresent, Imported, RequiresStockReconciliation }
 
-// Opt-in scope only. A missing link is not permission to adopt an existing batch. Positive-stock
-// snapshots cannot be inserted until the scoped stock ledger and pending operations are reconciled.
+// Opt-in scope only. A missing link is not permission to adopt an existing batch.
+// Nonzero baselines additionally require explicit reconciliation opt-in and a quiescent database.
 public sealed class ScopedBranchBatchImporter(
     IDbContextFactory<PharmacyDbContext> factory, BranchProductBatchLinkageLedger ledger,
-    IScopedBranchBatchImportSource source, bool enabled = false)
+    IScopedBranchBatchImportSource source, bool enabled = false, bool reconcileNewBalances = false)
 {
     public async Task<ScopedBranchBatchImportOutcome> ImportInactiveBalanceAsync(
         BranchStockMetadataGrant grant, string serverBatchId, CancellationToken ct = default)
@@ -50,7 +50,7 @@ public sealed class ScopedBranchBatchImporter(
             origin.PurchaseCost < 0 || origin.SalePrice is < 0)
             throw new UnauthorizedAccessException("The exact scoped inventory creation evidence did not match.");
 
-        if (origin.ReceivedQuantity != 0m || origin.AvailableQuantity != 0m)
+        if (!reconcileNewBalances && (origin.ReceivedQuantity != 0m || origin.AvailableQuantity != 0m))
             return ScopedBranchBatchImportOutcome.RequiresStockReconciliation;
 
         await using var db = await factory.CreateDbContextAsync(ct).ConfigureAwait(false);
@@ -75,14 +75,21 @@ public sealed class ScopedBranchBatchImporter(
             ManufacturedAt = origin.ManufacturedAt,
             ExpiresAt = origin.ExpiresAt,
             Status = origin.Status,
-            ReceivedQuantity = 0,
-            AvailableQuantity = 0,
+            ReceivedQuantity = origin.ReceivedQuantity,
+            AvailableQuantity = origin.AvailableQuantity,
             PurchaseCost = origin.PurchaseCost,
             SalePrice = origin.SalePrice,
             CreatedAt = origin.ServerCreatedAt,
             UpdatedAt = origin.ServerUpdatedAt,
         });
-        await ledger.CommitNewTrackedBatchAsync(db, grant, link, origin.Evidence, ct).ConfigureAwait(false);
+        try
+        {
+            await ledger.CommitNewTrackedBatchAsync(db, grant, link, origin.Evidence, ct).ConfigureAwait(false);
+        }
+        catch (ScopedBatchReconciliationPendingException)
+        {
+            return ScopedBranchBatchImportOutcome.RequiresStockReconciliation;
+        }
         return ScopedBranchBatchImportOutcome.Imported;
     }
 

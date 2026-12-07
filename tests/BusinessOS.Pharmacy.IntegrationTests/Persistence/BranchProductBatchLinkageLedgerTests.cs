@@ -23,6 +23,8 @@ public sealed class BranchProductBatchLinkageLedgerTests
     [InlineData("default-off")]
     [InlineData("scoped-import")]
     [InlineData("scoped-import-positive-balance")]
+    [InlineData("scoped-import-positive-clean")]
+    [InlineData("scoped-import-positive-pending")]
     [InlineData("scoped-import-existing-unlinked")]
     [InlineData("new-batch-origin")]
     [InlineData("new-batch-origin-rollback")]
@@ -98,14 +100,22 @@ public sealed class BranchProductBatchLinkageLedgerTests
 
             if (scenario.StartsWith("scoped-import", StringComparison.Ordinal))
             {
+                if (scenario == "scoped-import-positive-clean")
+                {
+                    await using var clean = new SqliteConnection(connectionString);
+                    await clean.OpenAsync();
+                    await using var command = clean.CreateCommand();
+                    command.CommandText = "UPDATE cloud_sync_outbox SET status='synced'";
+                    await command.ExecuteNonQueryAsync();
+                }
                 var expected = scenario switch
                 {
-                    "scoped-import-positive-balance" => ScopedBranchBatchImportOutcome.RequiresStockReconciliation,
+                    "scoped-import-positive-balance" or "scoped-import-positive-pending" => ScopedBranchBatchImportOutcome.RequiresStockReconciliation,
                     "scoped-import-existing-unlinked" => ScopedBranchBatchImportOutcome.Unavailable,
                     _ => ScopedBranchBatchImportOutcome.Imported,
                 };
                 var created = expected == ScopedBranchBatchImportOutcome.Imported;
-                var positive = expected == ScopedBranchBatchImportOutcome.RequiresStockReconciliation;
+                var positive = scenario.Contains("positive", StringComparison.Ordinal);
                 var id = scenario == "scoped-import-existing-unlinked" ? "batch" : "scoped-import";
                 var candidate = new ScopedBranchBatchImport(
                     mapping with { Local = local with { LocalBatchId = id } },
@@ -113,7 +123,8 @@ public sealed class BranchProductBatchLinkageLedgerTests
                     "med", "scoped-new", null, null, null, "active",
                     positive ? 5m : 0m, positive ? 5m : 0m, 1m, null, initial, initial);
                 var importer = new ScopedBranchBatchImporter(new FixtureDbFactory(guarded), ledger,
-                    new FixtureImportSource(candidate), enabled: true);
+                    new FixtureImportSource(candidate), enabled: true,
+                    reconcileNewBalances: scenario is "scoped-import-positive-clean" or "scoped-import-positive-pending");
 
                 Assert.Equal(expected, await importer.ImportInactiveBalanceAsync(grant, mapping.ServerProductBatchId));
                 if (created)
@@ -128,7 +139,17 @@ public sealed class BranchProductBatchLinkageLedgerTests
                 checkImport.CommandText = "SELECT available_quantity FROM product_batches WHERE id='batch'";
                 Assert.Equal("7", (await checkImport.ExecuteScalarAsync())?.ToString());
                 checkImport.CommandText = "SELECT status || ':' || idempotency_key FROM cloud_sync_outbox";
-                Assert.Equal("pending:original-key", await checkImport.ExecuteScalarAsync());
+                Assert.Equal(scenario == "scoped-import-positive-clean" ? "synced:original-key" : "pending:original-key",
+                    await checkImport.ExecuteScalarAsync());
+                if (created)
+                {
+                    checkImport.CommandText = "SELECT available_quantity FROM product_batches WHERE id='scoped-import'";
+                    Assert.Equal(positive ? 5m : 0m, Convert.ToDecimal(await checkImport.ExecuteScalarAsync()));
+                    checkImport.CommandText = "SELECT available_quantity FROM branch_batch_import_baselines WHERE local_batch_id='scoped-import'";
+                    Assert.Equal(positive ? 5m : 0m, Convert.ToDecimal(await checkImport.ExecuteScalarAsync()));
+                    checkImport.CommandText = "SELECT COUNT(*) FROM stock_movements";
+                    Assert.Equal(0L, await checkImport.ExecuteScalarAsync());
+                }
                 return;
             }
 
