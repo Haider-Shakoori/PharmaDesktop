@@ -41,7 +41,7 @@ jobs:
         run: dotnet build src/BusinessOS.Pharmacy.Desktop/BusinessOS.Pharmacy.Desktop.csproj --configuration BranchAssignmentPreview
       - name: Build LAN branch-scope preview
         run: dotnet build src/BusinessOS.Pharmacy.LocalServer/BusinessOS.Pharmacy.LocalServer.csproj --configuration BranchLanPreview
-      - name: Run multi-branch unit regressions
-        run: dotnet test tests/BusinessOS.Pharmacy.UnitTests/BusinessOS.Pharmacy.UnitTests.csproj --configuration Release --filter "FullyQualifiedName~Branch"
-      - name: Run multi-branch persistence regressions
-        run: dotnet test tests/BusinessOS.Pharmacy.IntegrationTests/BusinessOS.Pharmacy.IntegrationTests.csproj --configuration Release --filter "FullyQualifiedName~Branch"
+      - name: Run complete Windows unit regressions
+        run: dotnet test tests/BusinessOS.Pharmacy.UnitTests/BusinessOS.Pharmacy.UnitTests.csproj --configuration Release
+      - name: Run complete Windows integration regressions
+        run: dotnet test tests/BusinessOS.Pharmacy.IntegrationTests/BusinessOS.Pharmacy.IntegrationTests.csproj --configuration Release
