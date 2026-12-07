@@ -119,7 +119,7 @@
                                 Background="{TemplateBinding Background}"
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="{TemplateBinding BorderThickness}"
-                                Padding="{TemplateBinding Padding}">
+                                Padding="{TemplateBinding Padding}" CornerRadius="10">
                             <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
                                               VerticalAlignment="Center" />
                         </Border>
@@ -606,6 +606,81 @@
                               VerticalScrollBarVisibility="Auto"
                               HorizontalScrollBarVisibility="Disabled">
                     <StackPanel Margin="14">
+                        <Border Style="{StaticResource PosCard}"
+                                Margin="0,0,0,12"
+                                Visibility="{Binding ShowAvailableMedicines, Converter={StaticResource BoolToVisibility}}">
+                            <StackPanel>
+                                <DockPanel Margin="0,0,0,10">
+                                    <TextBlock DockPanel.Dock="Right"
+                                               Text="{Binding SearchResults.Count}"
+                                               Foreground="{DynamicResource TextMutedBrush}"
+                                               VerticalAlignment="Center" />
+                                    <TextBlock Text="{Binding AvailableMedicinesTitle}"
+                                               Style="{StaticResource PosSectionTitle}" />
+                                </DockPanel>
+                                <ScrollViewer MaxHeight="310"
+                                              VerticalScrollBarVisibility="Auto"
+                                              HorizontalScrollBarVisibility="Disabled">
+                                    <ItemsControl ItemsSource="{Binding SearchResults}">
+                                        <ItemsControl.ItemsPanel>
+                                            <ItemsPanelTemplate>
+                                                <WrapPanel />
+                                            </ItemsPanelTemplate>
+                                        </ItemsControl.ItemsPanel>
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Button Command="{Binding DataContext.AddSearchResultCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                        CommandParameter="{Binding}"
+                                                        Width="172" MinHeight="140"
+                                                        Margin="0,0,8,8"
+                                                        Padding="10"
+                                                        ToolTip="{Binding BrandName}"
+                                                        Style="{StaticResource PosSearchResultButton}"
+                                                        Background="{DynamicResource SurfaceMutedBrush}"
+                                                        BorderBrush="{DynamicResource BorderBrush}"
+                                                        BorderThickness="1">
+                                                    <StackPanel>
+                                                        <DockPanel Margin="0,0,0,7">
+                                                            <Border DockPanel.Dock="Right"
+                                                                    Background="{DynamicResource PosPrimarySoftBrush}"
+                                                                    CornerRadius="8" Padding="6,3">
+                                                                <TextBlock Text="+" FontSize="16" FontWeight="Bold"
+                                                                           Foreground="{DynamicResource PosPrimaryBrush}" />
+                                                            </Border>
+                                                            <TextBlock Text="{Binding MedicineCode}" FontSize="10"
+                                                                       TextTrimming="CharacterEllipsis"
+                                                                       Foreground="{DynamicResource TextMutedBrush}"
+                                                                       VerticalAlignment="Center" />
+                                                        </DockPanel>
+                                                        <TextBlock Text="{Binding BrandName}"
+                                                                   FontSize="13" FontWeight="Bold"
+                                                                   TextTrimming="CharacterEllipsis"
+                                                                   Foreground="{DynamicResource TextPrimaryBrush}" />
+                                                        <TextBlock Text="{Binding Strength}" FontSize="11"
+                                                                   TextTrimming="CharacterEllipsis"
+                                                                   Foreground="{DynamicResource TextSecondaryBrush}" />
+                                                        <TextBlock Text="{Binding GenericName}" FontSize="10"
+                                                                   TextTrimming="CharacterEllipsis"
+                                                                   Foreground="{DynamicResource TextMutedBrush}" />
+                                                        <Border Background="{DynamicResource PosPrimarySoftBrush}"
+                                                                CornerRadius="6" Padding="6,3" Margin="0,7,0,5">
+                                                            <TextBlock Foreground="{DynamicResource PosPrimaryBrush}"
+                                                                       FontSize="10" TextTrimming="CharacterEllipsis">
+                                                                <Run Text="{Binding AvailableQuantity, StringFormat={}{0:0.####}}" />
+                                                                <Run Text="{Binding SaleUnit}" />
+                                                            </TextBlock>
+                                                        </Border>
+                                                        <TextBlock Text="{Binding FefoPrice, StringFormat=AFN {0:N2}}"
+                                                                   FontSize="14" FontWeight="Bold"
+                                                                   Foreground="{DynamicResource BrandPrimaryBrush}" />
+                                                    </StackPanel>
+                                                </Button>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </ScrollViewer>
+                            </StackPanel>
+                        </Border>
                         <Border Style="{StaticResource PosCard}">
                             <StackPanel>
                                 <Grid Margin="0,0,0,8">
