@@ -112,6 +112,7 @@ public static class DesktopHost
                         services.AddSingleton<StandaloneInstallGate>();
                         services.AddSingleton<StandaloneOwnerSessionService>();
                         services.AddSingleton<IUserSessionService>(sp => sp.GetRequiredService<StandaloneOwnerSessionService>());
+                        services.AddSingleton<StandaloneMigrationPreparation>();
                         services.AddHostedService<StandaloneRuntimeWorker>();
                     }
 
