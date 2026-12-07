@@ -114,6 +114,8 @@ public sealed class LocalLanCredentialStore : ILocalLanCredentialStore
             await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
 
             await using var transaction = await InventoryWriteTransaction.BeginAsync(context, cancellationToken);
+            var guard = context.StandaloneWriteGuard;
+            var initialLimit = guard?.LanTerminalLimit;
             if (!await IsCurrentTerminalAsync(context, session.TerminalId, terminalSecret, session.TenantId, cancellationToken))
                 throw new UnauthorizedAccessException("Terminal registration is no longer valid.");
 
@@ -134,7 +136,15 @@ public sealed class LocalLanCredentialStore : ILocalLanCredentialStore
             });
 
             await context.SaveChangesAsync(cancellationToken);
-            await InventoryWriteTransaction.CommitAsync(context, transaction, cancellationToken);
+            if (guard is null)
+                await InventoryWriteTransaction.CommitAsync(context, transaction, cancellationToken);
+            else
+                guard.Commit(() =>
+                {
+                    if (guard.LanTerminalLimit != initialLimit)
+                        throw new UnauthorizedAccessException("The licensed LAN allowance changed during session admission.");
+                    transaction.Commit();
+                }, cancellationToken);
             return new LocalLanSessionCredential(token, session);
         }
         finally
