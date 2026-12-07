@@ -16,7 +16,7 @@ namespace BusinessOS.Pharmacy.Desktop.Hosting;
 internal sealed class ConnectedBranchAdjustmentSession(
     IDbContextFactory<PharmacyDbContext> factory, IBranchCloudSyncTransport transport,
     IBranchBatchIdentitySource serverIdentity, IBranchProductBatchEvidenceVerifier linkProof, ISignedDesktopSessionVerifier signedSessions,
-    IScopedBranchBatchImportSource importSource,
+    IScopedBatchOriginTicketStore originTickets,
     IClock clock, Func<Guid> verifiedDatabase, string signingPublicKey)
 {
     private readonly ConnectedBranchAdjustmentAuthority _authority = new(signedSessions,
@@ -37,12 +37,14 @@ internal sealed class ConnectedBranchAdjustmentSession(
     {
         var metadata = new MetadataAuthority(_authority);
         var ledger = new BranchProductBatchLinkageLedger(factory, metadata, linkProof, enabled: true);
-        var importer = new ScopedBranchBatchImporter(factory, ledger, importSource, enabled: true);
+        var source = new AuthenticatedScopedBatchImportSource(originTickets, ReadInventoryPageAsync);
+        var importer = new ScopedBranchBatchImporter(factory, ledger, source, enabled: true);
         try
         {
             return await importer.ImportInactiveBalanceAsync(metadata.Capture(), exactServerBatchId, ct).ConfigureAwait(false);
         }
-        catch (UnauthorizedAccessException) { return ScopedBranchBatchImportOutcome.Unavailable; }
+        catch (Exception e) when (e is CloudSyncAuthorizationException or CloudSyncTransportException or UnauthorizedAccessException)
+        { return ScopedBranchBatchImportOutcome.Unavailable; }
     }
 
     public async Task<BranchInventoryAdjustmentResult> ProcessAsync(
@@ -60,6 +62,32 @@ internal sealed class ConnectedBranchAdjustmentSession(
             return await runner.ProcessAsync(pending, grant, ct).ConfigureAwait(false);
         }
         catch (UnauthorizedAccessException) { return BranchInventoryAdjustmentResult.Deferred; }
+    }
+
+    private async Task<IReadOnlyList<CloudSyncRemoteRecord>> ReadInventoryPageAsync(BranchStockMetadataGrant expected,
+        string? cursor, CancellationToken ct)
+    {
+        var metadata = new MetadataAuthority(_authority);
+        void ConfirmCurrent()
+        {
+            var current = metadata.Capture();
+            if (current.DatabaseInstanceId != expected.DatabaseInstanceId ||
+                current.AuthorityGeneration != expected.AuthorityGeneration || !current.Scope.Matches(expected.Scope))
+                throw new UnauthorizedAccessException("The scoped inventory import authority changed.");
+        }
+
+        var fetching = _authority.WithCurrent(context =>
+        {
+            ct.ThrowIfCancellationRequested();
+            ConfirmCurrent();
+            return transport.PullBranchAsync(_authority.DemandTransientBearer(context), expected.Scope.Revision,
+                "inventory", cursor, AuthenticatedScopedBatchImportSource.PageSize, ct);
+        });
+        var page = await fetching.ConfigureAwait(false);
+        ConfirmCurrent();
+        if (page.Stream != "inventory" || page.Records.Count > AuthenticatedScopedBatchImportSource.PageSize)
+            throw new UnauthorizedAccessException("The server did not return a bounded scoped inventory page.");
+        return page.Records;
     }
 
     private sealed class MetadataAuthority(ConnectedBranchAdjustmentAuthority authority) : IBranchStockMetadataAuthority

@@ -310,9 +310,9 @@ public sealed class CloudSyncClient : ICloudSyncTransport, IBranchCloudSyncTrans
             accessToken, revision);
 
         using var response = await SendAsync(request, cancellationToken);
-        var envelope = await response.Content.ReadFromJsonAsync<PullEnvelope>(
-            JsonOptions,
-            cancellationToken)
+        var envelope = (revision is not null
+            ? await ReadBoundedBranchPullAsync(response.Content, cancellationToken)
+            : await response.Content.ReadFromJsonAsync<PullEnvelope>(JsonOptions, cancellationToken))
             ?? throw new CloudSyncTransportException(
                 "The Darmaltoon cloud sync server returned an empty pull response.",
                 retryable: true);
@@ -368,6 +368,41 @@ public sealed class CloudSyncClient : ICloudSyncTransport, IBranchCloudSyncTrans
             envelope.Data.NextCursor,
             envelope.Data.HasMore,
             envelope.ServerTime);
+    }
+
+    private async Task<PullEnvelope?> ReadBoundedBranchPullAsync(HttpContent content, CancellationToken ct)
+    {
+        const int limit = 1024 * 1024;
+        if (content.Headers.ContentLength > limit) throw TooLarge();
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(_options.TimeoutSeconds));
+        var bytes = System.Buffers.ArrayPool<byte>.Shared.Rent(limit + 1);
+        try
+        {
+            await using var stream = await content.ReadAsStreamAsync(deadline.Token);
+            var total = 0;
+            while (true)
+            {
+                var read = await stream.ReadAsync(bytes.AsMemory(total, limit + 1 - total), deadline.Token);
+                if (read == 0) break;
+                total += read;
+                if (total > limit) throw TooLarge();
+            }
+            deadline.Token.ThrowIfCancellationRequested();
+            return JsonSerializer.Deserialize<PullEnvelope>(bytes.AsSpan(0, total), JsonOptions);
+        }
+        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested && deadline.IsCancellationRequested)
+        {
+            throw new CloudSyncTransportException("The scoped inventory response timed out.", true, ex);
+        }
+        catch (JsonException ex)
+        {
+            throw new CloudSyncTransportException("The scoped inventory response was invalid.", false, ex);
+        }
+        finally { System.Buffers.ArrayPool<byte>.Shared.Return(bytes, clearArray: true); }
+
+        static CloudSyncTransportException TooLarge() =>
+            new("The scoped inventory response exceeded its size limit.", false);
     }
 
     // Authenticated server identity only. This does not establish local batch lineage.
