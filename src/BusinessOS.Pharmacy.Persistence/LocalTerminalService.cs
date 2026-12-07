@@ -169,8 +169,10 @@ public sealed class LocalTerminalService : ILocalTerminalService
 
         await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
         await using var transaction = await InventoryWriteTransaction.BeginAsync(context, cancellationToken);
-        if (context.StandaloneWriteGuard is { } guard &&
-            await context.Set<RegisteredTerminalEntity>().CountAsync(x => x.IsActive, cancellationToken) >= guard.LanTerminalLimit)
+        var guard = context.StandaloneWriteGuard;
+        var activeCount = guard is null ? 0 : await context.Set<RegisteredTerminalEntity>()
+            .CountAsync(x => x.IsActive, cancellationToken);
+        if (guard is not null && activeCount >= guard.LanTerminalLimit)
             throw new InvalidOperationException("The licensed LAN terminal allowance has been reached.");
 
         var now = _clock.UtcNow;
@@ -302,7 +304,18 @@ public sealed class LocalTerminalService : ILocalTerminalService
             cancellationToken);
 
         await context.SaveChangesAsync(cancellationToken);
-        await InventoryWriteTransaction.CommitAsync(context, transaction, cancellationToken);
+        // The SQLite immediate transaction serializes competing admissions.
+        // Recheck signed capacity inside the runtime commit fence as a new
+        // entitlement could have reduced the allowance during this write.
+        if (guard is null)
+            await InventoryWriteTransaction.CommitAsync(context, transaction, cancellationToken);
+        else
+            guard.Commit(() =>
+            {
+                if (activeCount >= guard.LanTerminalLimit)
+                    throw new InvalidOperationException("The licensed LAN terminal allowance has been reached.");
+                transaction.Commit();
+            }, cancellationToken);
 
         CryptographicOperations.ZeroMemory(terminalSecretBytes);
         CryptographicOperations.ZeroMemory(secretHashBytes);
