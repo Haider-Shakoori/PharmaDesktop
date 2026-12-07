@@ -1,5 +1,4 @@
 using System.IO;
-using Microsoft.Data.Sqlite;
 using BusinessOS.Pharmacy.Application.Abstractions.Persistence;
 using System.Windows;
 using System.Windows.Controls;
@@ -26,20 +25,8 @@ internal static class StandaloneSetupStartup
         Exists(Path.Combine(paths.LicensingDirectory, DetachedProtectedAggregateStore.StandaloneStateName)) ||
         Exists(Path.Combine(paths.LicensingDirectory, "device-key-v2.provider")) || HasBootstrapRecord(paths);
 
-    private static bool HasBootstrapRecord(IApplicationPaths paths)
-    {
-        if (!File.Exists(paths.DatabasePath)) return false;
-        try
-        {
-            using var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = paths.DatabasePath,
-                Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString());
-            db.Open();
-            using var cmd = db.CreateCommand();
-            cmd.CommandText = "SELECT 1 FROM local_settings WHERE Key = 'standalone.admin.credential.v1' LIMIT 1";
-            return cmd.ExecuteScalar() is not null;
-        }
-        catch (SqliteException) { return false; }
-    }
+    private static bool HasBootstrapRecord(IApplicationPaths paths) =>
+        StandaloneDatabaseBoundary.RequiresIsolatedHost(paths.DatabasePath);
 
     private static bool Exists(string path) => File.Exists(path) || Directory.Exists(path);
 
