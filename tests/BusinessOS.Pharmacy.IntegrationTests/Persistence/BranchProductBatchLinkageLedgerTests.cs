@@ -21,6 +21,10 @@ public sealed class BranchProductBatchLinkageLedgerTests
     [InlineData("scope-generation")]
     [InlineData("guard-commit")]
     [InlineData("default-off")]
+    [InlineData("new-batch-origin")]
+    [InlineData("new-batch-origin-rollback")]
+    [InlineData("new-batch-origin-collision")]
+    [InlineData("new-batch-origin-unverified")]
     public async Task Immutable_linkage_requires_independent_evidence_and_preserves_stock_and_outbox(string scenario)
     {
         var dir = Directory.CreateTempSubdirectory("darmaltoon-branch-materializer-");
@@ -78,7 +82,7 @@ public sealed class BranchProductBatchLinkageLedgerTests
                 new Func<IStandaloneWriteGuard>(() => guard))!;
             var guarded = new DbContextOptionsBuilder<PharmacyDbContext>().UseSqlite(connectionString)
                 .AddInterceptors(interceptor).Options;
-            var authority = new FixtureAuthority(grant, scenario == "scope-generation");
+            var authority = new FixtureAuthority(grant, scenario is "scope-generation" or "new-batch-origin-rollback");
             var evidenceVerifier = new FixtureVerifier(scenario != "unverified");
             var ledger = new BranchProductBatchLinkageLedger(new FixtureDbFactory(guarded), authority, evidenceVerifier,
                 enabled: scenario != "default-off");
@@ -88,6 +92,50 @@ public sealed class BranchProductBatchLinkageLedgerTests
             var proof = new BranchProductBatchEvidence(
                 scenario == "original-lineage" ? BranchProductBatchEvidenceKind.VerifiedOriginalLineage :
                 BranchProductBatchEvidenceKind.AuditedExplicitReconciliation, "backend-456", "audit-123");
+
+            if (scenario.StartsWith("new-batch-origin", StringComparison.Ordinal))
+            {
+                var created = scenario == "new-batch-origin";
+                await using (var import = new PharmacyDbContext(guarded))
+                {
+                    var type = typeof(PharmacyDbContext).Assembly.GetType(
+                        "BusinessOS.Pharmacy.Persistence.Entities.ProductBatchEntity", throwOnError: true)!;
+                    var batch = Activator.CreateInstance(type, nonPublic: true)!;
+                    void Set(string key, object value) => type.GetProperty(key)!.SetValue(batch, value);
+                    Set("Id", "new-batch");
+                    Set("MedicineId", "med");
+                    Set("BranchId", "branch-a");
+                    Set("StockLocationId", "stock-a");
+                    Set("BatchKey", scenario == "new-batch-origin-collision" ? "fixture" : "new-distinct-batch");
+                    Set("CreatedAt", initial);
+                    Set("UpdatedAt", initial);
+                    import.Add(batch);
+                    var newLink = mapping with { Local = local with { LocalBatchId = "new-batch" } };
+                    evidenceVerifier.Revoked = scenario == "new-batch-origin-unverified";
+                    var originalProof = proof with { Kind = BranchProductBatchEvidenceKind.VerifiedOriginalLineage };
+                    if (created)
+                        await ledger.CommitNewTrackedBatchAsync(import, grant, newLink, originalProof);
+                    else
+                        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                            ledger.CommitNewTrackedBatchAsync(import, grant, newLink, originalProof));
+                }
+                await using var db = new SqliteConnection(connectionString);
+                await db.OpenAsync();
+                await using var query = db.CreateCommand();
+                query.CommandText = "SELECT count(*) FROM product_batches WHERE id='new-batch'";
+                Assert.Equal(created ? 1L : 0L, Assert.IsType<long>(await query.ExecuteScalarAsync()));
+                query.CommandText = "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='branch_product_batch_linkage'";
+                Assert.Equal(created ? 1L : 0L, Assert.IsType<long>(await query.ExecuteScalarAsync()));
+                if (created)
+                {
+                    query.CommandText = "SELECT server_batch_ulid FROM branch_product_batch_linkage WHERE local_batch_id='new-batch'";
+                    Assert.Equal(mapping.ServerProductBatchId, await query.ExecuteScalarAsync());
+                    Assert.Equal(2, evidenceVerifier.OriginChecks);
+                }
+                query.CommandText = "SELECT available_quantity FROM product_batches WHERE id='batch'";
+                Assert.Equal("7", (await query.ExecuteScalarAsync())?.ToString());
+                return;
+            }
 
             var accepted = scenario is "valid" or "original-lineage" or "local-remap" or "server-collision";
             if (accepted)
@@ -138,9 +186,21 @@ public sealed class BranchProductBatchLinkageLedgerTests
         finally { dir.Delete(recursive: true); }
     }
 
-    private sealed class FixtureVerifier(bool authorized) : IBranchProductBatchEvidenceVerifier
+    private sealed class FixtureVerifier(bool authorized) : IBranchProductBatchOriginVerifier
     {
         public bool Revoked { get; set; }
+        public int OriginChecks { get; private set; }
+        private string? _originalDigest;
+
+        public void DemandVerifiedOrigin(BranchStockMetadataGrant grant, BranchProductBatchMapping mapping,
+            BranchProductBatchEvidence evidence, string batchContentSha256)
+        {
+            DemandVerified(grant, mapping, evidence);
+            Assert.Matches("[0-9A-F]{64}", batchContentSha256);
+            _originalDigest ??= batchContentSha256;
+            Assert.Equal(_originalDigest, batchContentSha256);
+            OriginChecks++;
+        }
         public void DemandVerified(BranchStockMetadataGrant grant, BranchProductBatchMapping mapping, BranchProductBatchEvidence evidence)
         {
             if (!authorized || Revoked || evidence.BackendIdentityReference != "backend-456" || evidence.LocalAuditReference != "audit-123")

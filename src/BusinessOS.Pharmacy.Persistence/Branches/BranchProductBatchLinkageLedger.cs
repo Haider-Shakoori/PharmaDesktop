@@ -1,5 +1,8 @@
 using BusinessOS.Pharmacy.Persistence.Entities;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Data.Sqlite;
+using System.Security.Cryptography;
+using System.Text.Json;
 
 namespace BusinessOS.Pharmacy.Persistence.Branches;
 
@@ -21,6 +24,14 @@ public interface IBranchProductBatchEvidenceVerifier
     // Must independently resolve both references; throw for missing, revoked, ambiguous or differently
     // scoped evidence. Equality of ID strings, medicine code or batch display attributes is not evidence.
     void DemandVerified(BranchStockMetadataGrant grant, BranchProductBatchMapping mapping, BranchProductBatchEvidence evidence);
+}
+
+// Scoped import adapters must verify the exact normalized batch contents against trusted server
+// evidence and original local creation facts, not just the caller's IDs or claimed evidence type.
+public interface IBranchProductBatchOriginVerifier : IBranchProductBatchEvidenceVerifier
+{
+    void DemandVerifiedOrigin(BranchStockMetadataGrant grant, BranchProductBatchMapping mapping,
+        BranchProductBatchEvidence evidence, string batchContentSha256);
 }
 
 /// <summary>
@@ -59,6 +70,90 @@ public sealed class BranchProductBatchLinkageLedger(
 
         verifier.DemandVerified(grant, mapping, evidence);
 
+        var existed = await PersistLinkAsync(tx, mapping, evidence, ct);
+
+        var committed = false;
+        authority.CommitMetadata(grant, () =>
+        {
+            ct.ThrowIfCancellationRequested();
+            if (committed) throw Rejected();
+            verifier.DemandVerified(grant, mapping, evidence);
+            InventoryWriteTransaction.Commit(db, tx, ct);
+            committed = true;
+        }, ct);
+        if (!committed) throw Rejected();
+        return !existed;
+    }
+
+    // For an authenticated scoped importer, not for the legacy natural-key materializer.
+    // Local batch creation and its exact lineage either both commit or both roll back.
+    public async Task CommitNewTrackedBatchAsync(PharmacyDbContext db, BranchStockMetadataGrant grant,
+        BranchProductBatchMapping mapping, BranchProductBatchEvidence evidence, CancellationToken ct = default)
+    {
+        var local = mapping.Local;
+        if (!enabled || verifier is not IBranchProductBatchOriginVerifier origin || db.Database.CurrentTransaction is not null ||
+            grant.DatabaseInstanceId == Guid.Empty || grant.AuthorityGeneration == Guid.Empty ||
+            local.DatabaseInstanceId != grant.DatabaseInstanceId || local.TenantId != grant.Scope.TenantId ||
+            local.BranchId != grant.Scope.BranchId || !grant.Scope.IncludesLocation(local.StockLocationId) ||
+            !SafeReference(local.LocalBatchId, 36) || !SafeReference(evidence.LocalAuditReference, 128) ||
+            !SafeReference(evidence.BackendIdentityReference, 128) ||
+            mapping.ReconciliationReference != evidence.LocalAuditReference ||
+            evidence.Kind != BranchProductBatchEvidenceKind.VerifiedOriginalLineage ||
+            !ValidUlid(mapping.ServerProductBatchId))
+            throw Rejected();
+
+        var changed = db.ChangeTracker.Entries().Where(entry =>
+            entry.State is EntityState.Added or EntityState.Modified or EntityState.Deleted).ToArray();
+        if (changed.Length != 1 || changed[0].State != EntityState.Added ||
+            changed[0].Entity is not ProductBatchEntity batch || batch.Id != local.LocalBatchId ||
+            batch.BranchId != local.BranchId || batch.StockLocationId != local.StockLocationId)
+            throw Rejected();
+
+        await using var tx = await InventoryWriteTransaction.BeginAsync(db, ct);
+        if (!await db.Set<LocalDatabaseIdentityEntity>().AsNoTracking().AnyAsync(row =>
+                row.Id == 1 && row.TenantId == local.TenantId && row.DatabaseInstanceId == local.DatabaseInstanceId, ct) ||
+            !await db.Set<StockLocationEntity>().AsNoTracking().AnyAsync(row =>
+                row.Id == local.StockLocationId && row.BranchId == local.BranchId && row.IsActive && row.Branch.IsActive, ct) ||
+            await db.Set<ProductBatchEntity>().AsNoTracking().AnyAsync(row =>
+                EF.Functions.Collate(row.Id, "NOCASE") == local.LocalBatchId ||
+                (row.MedicineId == batch.MedicineId && row.StockLocationId == batch.StockLocationId &&
+                 row.BatchKey == batch.BatchKey), ct))
+            throw Rejected();
+
+        var digest = BatchContentDigest(batch);
+        origin.DemandVerifiedOrigin(grant, mapping, evidence, digest);
+        // Existing linkage for a not-yet-materialized batch is inconsistent. Never adopt it.
+        if (await PersistLinkAsync(tx, mapping, evidence, ct)) throw Rejected();
+        if (await db.SaveChangesAsync(acceptAllChangesOnSuccess: false, cancellationToken: ct) != 1)
+            throw Rejected();
+
+        var committed = false;
+        authority.CommitMetadata(grant, () =>
+        {
+            ct.ThrowIfCancellationRequested();
+            if (committed) throw Rejected();
+            if (BatchContentDigest(batch) != digest) throw Rejected();
+            origin.DemandVerifiedOrigin(grant, mapping, evidence, digest);
+            InventoryWriteTransaction.Commit(db, tx, ct);
+            committed = true;
+        }, ct);
+        if (!committed) throw Rejected();
+        db.ChangeTracker.AcceptAllChanges();
+    }
+
+    private static string BatchContentDigest(ProductBatchEntity batch) =>
+        Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            batch.Id, batch.MedicineId, batch.SupplierId, batch.PurchaseOrderId, batch.GoodsReceiptId,
+            batch.BranchId, batch.StockLocationId, batch.BatchNumber, batch.BatchKey, batch.ManufacturedAt,
+            batch.ExpiresAt, batch.Status, batch.ReceivedQuantity, batch.AvailableQuantity, batch.PurchaseCost,
+            batch.SalePrice, batch.LastMovementAt, batch.CreatedAt, batch.UpdatedAt,
+        })));
+
+    private static async Task<bool> PersistLinkAsync(SqliteTransaction tx, BranchProductBatchMapping mapping,
+        BranchProductBatchEvidence evidence, CancellationToken ct)
+    {
+        var local = mapping.Local;
         await using (var provision = tx.Connection!.CreateCommand())
         {
             provision.Transaction = tx;
@@ -106,17 +201,7 @@ public sealed class BranchProductBatchLinkageLedger(
             if (await command.ExecuteNonQueryAsync(ct) != 1) throw Rejected();
         }
 
-        var committed = false;
-        authority.CommitMetadata(grant, () =>
-        {
-            ct.ThrowIfCancellationRequested();
-            if (committed) throw Rejected();
-            verifier.DemandVerified(grant, mapping, evidence);
-            InventoryWriteTransaction.Commit(db, tx, ct);
-            committed = true;
-        }, ct);
-        if (!committed) throw Rejected();
-        return !exists;
+        return exists;
     }
 
     // Recheck proof and live authority before using the stored link. A database row is not authority.
