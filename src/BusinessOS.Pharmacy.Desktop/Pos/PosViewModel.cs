@@ -107,6 +107,8 @@ public sealed partial class PosViewModel : ObservableObject
         CheckoutCommand = new AsyncRelayCommand(CheckoutAsync, CanCheckout);
         RefreshSalesCommand = new AsyncRelayCommand(RefreshSalesAsync, () => !IsBusy);
 
+        HoldInvoiceCommand = new AsyncRelayCommand(HoldInvoiceAsync, () => !IsBusy && Cart.Count > 0 && !HasInvalidCartLines);
+        ResumeInvoiceCommand = new AsyncRelayCommand<HeldPosDraft>(ResumeInvoiceAsync, draft => !IsBusy && Cart.Count == 0 && draft is not null);
         ResetPaymentsToCash();
     }
 
@@ -138,6 +140,11 @@ public sealed partial class PosViewModel : ObservableObject
     public ObservableCollection<PosStockLocationItem> StockLocations { get; } = new();
     public ObservableCollection<PosCustomerItem> Customers { get; } = new();
     public ObservableCollection<PosProductSearchItem> SearchResults { get; } = new();
+    public ObservableCollection<HeldPosDraft> HeldInvoices { get; } = new();
+    public IAsyncRelayCommand HoldInvoiceCommand { get; }
+    public IAsyncRelayCommand<HeldPosDraft> ResumeInvoiceCommand { get; }
+    public string HeldInvoicesTitle => Translate("Held invoices", "فاکتورهای معلق", "ځنډول شوي بلونه");
+    public string HoldInvoiceLabel => Translate("Hold (F7)", "تعلیق (F7)", "ځنډول (F7)");
     public ObservableCollection<PosCartLineViewModel> Cart { get; } = new();
     public ObservableCollection<PosPaymentDraftViewModel> Payments { get; } = new();
     public ObservableCollection<SaleListItem> RecentSales { get; } = new();
@@ -234,6 +241,8 @@ public sealed partial class PosViewModel : ObservableObject
         OnPropertyChanged(nameof(WorkspaceSubtitle));
         OnPropertyChanged(nameof(SearchLabel));
         OnPropertyChanged(nameof(CartTitle));
+        OnPropertyChanged(nameof(HeldInvoicesTitle));
+        OnPropertyChanged(nameof(HoldInvoiceLabel));
         OnPropertyChanged(nameof(PaymentTitle));
         OnPropertyChanged(nameof(RecentSalesTitle));
         OnPropertyChanged(nameof(LocationLabel));
@@ -279,6 +288,7 @@ public sealed partial class PosViewModel : ObservableObject
                 ?? StockLocations.FirstOrDefault();
 
             ApplyPosSettings(_posSettings.Load());
+            ReloadHeldInvoices();
             await LoadTopSellersAsync();
 
             await RefreshSalesCoreAsync();
@@ -747,6 +757,81 @@ public sealed partial class PosViewModel : ObservableObject
             "د خرڅلاو ټوکرۍ پاکه شوه.");
         RequestSearchFocus();
     }
+
+    private void ReloadHeldInvoices()
+    {
+        HeldInvoices.Clear();
+        var session = _session.Current;
+        if (session is null) return;
+        foreach (var draft in HeldPosDraftStore.Read(session.TenantId, session.UserId).OrderByDescending(x => x.HeldAt))
+            HeldInvoices.Add(draft);
+    }
+
+    private Task HoldInvoiceAsync() => ExecuteBusyAsync(() =>
+    {
+        _permissions.Demand("pos.sell");
+        var session = _session.Current ?? throw new InvalidOperationException("Sign in required.");
+        if (SelectedLocation is null || Cart.Count == 0 || HasInvalidCartLines) return Task.CompletedTask;
+        if (Payments.Any(x => x.Method != "cash" && x.Amount > 0m))
+            throw new InvalidOperationException("Remove non-cash payment entries before holding an unpaid invoice.");
+        var drafts = HeldPosDraftStore.Read(session.TenantId, session.UserId);
+        drafts.Add(new HeldPosDraft(Guid.NewGuid().ToString("N"), SelectedLocation.Id, SelectedCustomer?.Id,
+            SelectedCustomer?.Name ?? WalkInCustomerText, _clock.UtcNow, EstimatedGrandTotal, SaleNotes,
+            PrescriptionReference, PrescriberName, PrescriptionDateText,
+            Cart.Select(x => new HeldPosLine(x.Product.Id, x.Product.MedicineCode, x.Quantity,
+                x.UnitPrice, x.OverridePrice, x.DiscountAmount)).ToList()));
+        HeldPosDraftStore.Write(session.TenantId, session.UserId, drafts);
+        ClearCartCore(resetPayments: true);
+        SelectedCustomer = null;
+        ReloadHeldInvoices();
+        StatusMessage = HeldInvoicesTitle;
+        return Task.CompletedTask;
+    });
+
+    private Task ResumeInvoiceAsync(HeldPosDraft? selected) => ExecuteBusyAsync(async () =>
+    {
+        _permissions.Demand("pos.sell");
+        if (selected is null || Cart.Count != 0) return;
+        var session = _session.Current ?? throw new InvalidOperationException("Sign in required.");
+        var drafts = HeldPosDraftStore.Read(session.TenantId, session.UserId);
+        var draft = drafts.SingleOrDefault(x => x.Id == selected.Id)
+            ?? throw new InvalidOperationException("Held invoice no longer exists.");
+        var location = StockLocations.SingleOrDefault(x => x.Id == draft.LocationId)
+            ?? throw new InvalidOperationException("Held stock location is unavailable.");
+        var customer = draft.CustomerId is null ? null :
+            Customers.SingleOrDefault(x => x.Id == draft.CustomerId)
+            ?? throw new InvalidOperationException("Held customer is unavailable.");
+        var restored = new List<PosCartLineViewModel>();
+        foreach (var group in draft.Lines.GroupBy(x => x.MedicineId))
+        {
+            var products = await _pos.SearchProductsAsync(new PosProductSearchFilter(group.First().MedicineCode, location.Id, 100));
+            var product = products.SingleOrDefault(x => x.Id == group.Key)
+                ?? throw new InvalidOperationException("Held medicine is no longer sellable.");
+            if (group.Sum(x => x.Quantity) > product.AvailableQuantity)
+                throw new InvalidOperationException("Held quantity exceeds currently available stock.");
+            foreach (var line in group)
+            {
+                if (line.OverridePrice && !CanOverridePrice || line.Discount > 0m && !CanDiscount)
+                    throw new InvalidOperationException("Held invoice requires price or discount permission.");
+                restored.Add(new PosCartLineViewModel(product, line.Quantity, line.UnitPrice, line.OverridePrice, line.Discount));
+            }
+        }
+        if (_session.Current?.UserId != session.UserId || _session.Current?.TenantId != session.TenantId || Cart.Count != 0)
+            throw new InvalidOperationException("Session or cart changed.");
+        drafts.Remove(draft);
+        HeldPosDraftStore.Write(session.TenantId, session.UserId, drafts);
+        SelectedLocation = location;
+        SelectedCustomer = customer;
+        SaleNotes = draft.Notes;
+        PrescriptionReference = draft.PrescriptionReference;
+        PrescriberName = draft.PrescriberName;
+        PrescriptionDateText = draft.PrescriptionDate;
+        foreach (var line in restored) { TrackCartLine(line); Cart.Add(line); }
+        RecalculateFefoPlans();
+        ResetPaymentsToCash();
+        RaiseCartState(autoFillSingleCash: true);
+        ReloadHeldInvoices();
+    });
 
     private void ClearCartCore(bool resetPayments)
     {
@@ -1366,6 +1451,8 @@ public sealed partial class PosViewModel : ObservableObject
         OpenPaymentCommand.NotifyCanExecuteChanged();
         CheckoutCommand.NotifyCanExecuteChanged();
         RefreshSalesCommand.NotifyCanExecuteChanged();
+        HoldInvoiceCommand.NotifyCanExecuteChanged();
+        ResumeInvoiceCommand.NotifyCanExecuteChanged();
     }
 
     private void RequestSearchFocus() =>
