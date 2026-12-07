@@ -23,6 +23,8 @@ public sealed partial class PosViewModel : ObservableObject
     private readonly PosSettingsStore _posSettings;
     private UiLanguage _language = UiLanguageCatalog.All[0];
     private bool _suppressSearchTextChanged;
+    private bool _showAvailableMedicines;
+    private long _searchGeneration;
 
     [ObservableProperty] private bool isBusy;
     [ObservableProperty] private bool isSearching;
@@ -78,7 +80,7 @@ public sealed partial class PosViewModel : ObservableObject
             SearchAsync,
             () => !IsBusy &&
                   SelectedLocation is not null &&
-                  !string.IsNullOrWhiteSpace(SearchText));
+                  (_showAvailableMedicines || !string.IsNullOrWhiteSpace(SearchText)));
         AddSearchResultCommand = new RelayCommand<PosProductSearchItem>(
             AddSearchResult,
             item => !IsBusy && item is not null);
@@ -318,6 +320,13 @@ public sealed partial class PosViewModel : ObservableObject
 
     private void ApplyPosSettings(PosSettings settings)
     {
+        _showAvailableMedicines = settings.ShowAvailableMedicines;
+        SearchCommand.NotifyCanExecuteChanged();
+        if (SelectedLocation is not null && string.IsNullOrWhiteSpace(SearchText))
+        {
+            if (_showAvailableMedicines) _ = SearchProductsCoreAsync(string.Empty, false);
+            else { ++_searchGeneration; SearchResults.Clear(); IsSearchDropdownOpen = false; IsSearching = false; }
+        }
         IsTopSellersVisible = settings.ShowTopSellers;
         TopSellerCount = settings.TopSellerCount;
         TopSellerDays = settings.TopSellerDays;
@@ -438,6 +447,9 @@ public sealed partial class PosViewModel : ObservableObject
         var query = value.Trim();
         if (query.Length == 0)
         {
+            ++_searchGeneration;
+            if (_showAvailableMedicines && SelectedLocation is not null) { _ = SearchProductsCoreAsync(string.Empty, false); return; }
+            IsSearching = false;
             SearchResults.Clear();
             IsSearchDropdownOpen = false;
             return;
@@ -480,7 +492,7 @@ public sealed partial class PosViewModel : ObservableObject
     private async Task SearchAsync()
     {
         var query = SearchText.Trim();
-        if (query.Length == 0 || SelectedLocation is null)
+        if ((query.Length == 0 && !_showAvailableMedicines) || SelectedLocation is null)
         {
             return;
         }
@@ -492,12 +504,13 @@ public sealed partial class PosViewModel : ObservableObject
         string query,
         bool autoAddExactBarcode)
     {
-        if (SelectedLocation is null || string.IsNullOrWhiteSpace(query))
+        if (SelectedLocation is null || (string.IsNullOrWhiteSpace(query) && !_showAvailableMedicines))
         {
             return;
         }
 
         var locationId = SelectedLocation.Id;
+        var generation = ++_searchGeneration;
         IsSearching = true;
 
         try
@@ -506,9 +519,10 @@ public sealed partial class PosViewModel : ObservableObject
                 new PosProductSearchFilter(
                     query,
                     locationId,
-                    20));
+                    _showAvailableMedicines ? 30 : 20,
+                    _showAvailableMedicines));
 
-            if (SelectedLocation?.Id != locationId)
+            if (generation != _searchGeneration || SelectedLocation?.Id != locationId)
             {
                 return;
             }
@@ -525,7 +539,7 @@ public sealed partial class PosViewModel : ObservableObject
                 !string.IsNullOrWhiteSpace(item.Barcode) &&
                 string.Equals(item.Barcode.Trim(), query, StringComparison.OrdinalIgnoreCase));
 
-            if (autoAddExactBarcode && exactBarcode is not null)
+            if (autoAddExactBarcode && query.Length > 0 && exactBarcode is not null)
             {
                 SearchResults.Clear();
                 IsSearchDropdownOpen = false;
@@ -1292,9 +1306,11 @@ public sealed partial class PosViewModel : ObservableObject
             _suppressSearchTextChanged = false;
         }
 
+        ++_searchGeneration;
         SearchResults.Clear();
         IsSearchDropdownOpen = false;
         SelectedProduct = null;
+        if (_showAvailableMedicines && SelectedLocation is not null) _ = SearchProductsCoreAsync(string.Empty, false);
     }
 
     private void RaiseCartState(bool autoFillSingleCash)
