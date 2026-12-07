@@ -55,6 +55,7 @@ public sealed partial class UpdateViewModel : ObservableObject
         CheckCommand = new AsyncRelayCommand(CheckAsync, () => !IsBusy);
         VerifyReleaseFileCommand = new AsyncRelayCommand(VerifyReleaseFileAsync, () => !IsBusy && HasReleaseTrust);
         VerifyLicenseCommand = new AsyncRelayCommand(VerifyLicenseAsync, () => !IsBusy && IsStandaloneIsolated);
+        MigrationConsentCommand = new AsyncRelayCommand(MigrationConsentAsync, () => !IsBusy && CanReviewMigration);
         DownloadCommand = new AsyncRelayCommand(
             DownloadAsync,
             () => !IsBusy && _check?.Manifest is not null &&
@@ -78,6 +79,11 @@ public sealed partial class UpdateViewModel : ObservableObject
     public Visibility SyncControlsVisibility => IsStandaloneIsolated ? Visibility.Collapsed : Visibility.Visible;
     public Visibility VerifyLicenseVisibility => IsStandaloneIsolated ? Visibility.Visible : Visibility.Collapsed;
     public IAsyncRelayCommand VerifyLicenseCommand { get; }
+    public IAsyncRelayCommand MigrationConsentCommand { get; }
+    public bool CanReviewMigration => IsStandaloneIsolated &&
+        _services.GetService<IUserSessionService>()?.Current is { UserId: "standalone-owner" } session && session.Roles.Contains("owner");
+    public Visibility MigrationConsentVisibility => CanReviewMigration ? Visibility.Visible : Visibility.Collapsed;
+    public string MigrationConsentLabel => T("Review subscription change", "بررسی تغییر اشتراک", "د ګډون بدلون وڅېړئ");
     public string VerifyLicenseLabel => T("Verify / renew license", "بررسی / تمدید جواز", "جواز وګورئ / تمدید کړئ");
 
     public ObservableCollection<SyncConflictItemViewModel> Conflicts { get; } = new();
@@ -127,10 +133,51 @@ public sealed partial class UpdateViewModel : ObservableObject
         OnPropertyChanged(nameof(CheckLabel));
         OnPropertyChanged(nameof(VerifyReleaseFileLabel));
         OnPropertyChanged(nameof(VerifyLicenseLabel));
+        OnPropertyChanged(nameof(MigrationConsentLabel));
+        OnPropertyChanged(nameof(MigrationConsentVisibility));
         OnPropertyChanged(nameof(DownloadLabel));
         OnPropertyChanged(nameof(InstallLabel));
         OnPropertyChanged(nameof(SyncNowLabel));
         CompatibilityText = ModeText();
+    }
+
+    private async Task MigrationConsentAsync()
+    {
+        if (!CanReviewMigration || _services.GetService<StandaloneMigrationPreparation>() is not { } preparation)
+            return;
+        var confirmed = MessageBox.Show(T(
+            "Prepare a local verified backup and contact Darmaltoon to review your proposed subscription? Only identity and snapshot digests are sent, not pharmacy records.",
+            "نسخه پشتیبان محلی تأییدشده تهیه و برای بررسی اشتراک پیشنهادی با درملتون ارتباط برقرار شود؟ فقط شناسه‌ها ارسال می‌شوند، نه اطلاعات دواخانه.",
+            "ځايي تایید شوی بیک اپ جوړ او د وړاندیز شوي ګډون لپاره له درملتون سره اړیکه ونیول شي؟ یوازې پېژندونه لېږل کېږي، نه د درملتون معلومات."),
+            Title, MessageBoxButton.YesNo, MessageBoxImage.Question);
+        if (confirmed != MessageBoxResult.Yes) return;
+        await BusyAsync(async () =>
+        {
+            try
+            {
+                var first = MigrationConsentDialog.Credentials(T);
+                if (first is not { } credentials) return;
+                var review = await preparation.PrepareReviewAsync(credentials.Username, credentials.Password);
+                first = null;
+                if (!CanReviewMigration) return;
+                var decision = MigrationConsentDialog.Decide(review, T);
+                if (decision is null) return;
+                var second = MigrationConsentDialog.Credentials(T);
+                if (second is not { } reconfirmed) return;
+                await preparation.SubmitReviewAsync(reconfirmed.Username, reconfirmed.Password, review, decision.Value);
+                StatusMessage = T("Decision recorded. No data transfer or edition change was authorized.",
+                    "تصمیم ثبت شد. انتقال داده یا تغییر نوع اشتراک مجاز نشد.",
+                    "پرېکړه ثبت شوه. د معلوماتو لېږد یا د ګډون بدلون ته اجازه نه ده ورکړل شوې.");
+            }
+            catch (Exception)
+            {
+                // A lost response may follow a committed receipt. Do not
+                // report a definite failure or automatically resubmit.
+                StatusMessage = T("Decision could not be confirmed. Contact support before preparing a new review.",
+                    "تصمیم تأیید نشد. پیش از بررسی جدید با پشتیبانی تماس بگیرید.",
+                    "پرېکړه تایید نه شوه. له نوې کتنې مخکې له ملاتړ سره اړیکه ونیسئ.");
+            }
+        });
     }
 
     private async Task VerifyLicenseAsync()
@@ -449,6 +496,8 @@ public sealed partial class UpdateViewModel : ObservableObject
         CheckCommand.NotifyCanExecuteChanged();
         VerifyReleaseFileCommand.NotifyCanExecuteChanged();
         VerifyLicenseCommand.NotifyCanExecuteChanged();
+        MigrationConsentCommand.NotifyCanExecuteChanged();
+        OnPropertyChanged(nameof(MigrationConsentVisibility));
         DownloadCommand.NotifyCanExecuteChanged();
         InstallCommand.NotifyCanExecuteChanged();
         RefreshConflictsCommand.NotifyCanExecuteChanged();
