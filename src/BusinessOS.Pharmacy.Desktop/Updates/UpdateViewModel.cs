@@ -1,4 +1,8 @@
 using System.Collections.ObjectModel;
+using System.IO;
+using System.Reflection;
+using System.Text.Json;
+using Microsoft.Win32;
 using System.Windows;
 using BusinessOS.Pharmacy.Licensing;
 using BusinessOS.Pharmacy.Application.Abstractions.Authentication;
@@ -49,6 +53,7 @@ public sealed partial class UpdateViewModel : ObservableObject
         CompatibilityText = ModeText();
 
         CheckCommand = new AsyncRelayCommand(CheckAsync, () => !IsBusy);
+        VerifyReleaseFileCommand = new AsyncRelayCommand(VerifyReleaseFileAsync, () => !IsBusy && HasReleaseTrust);
         VerifyLicenseCommand = new AsyncRelayCommand(VerifyLicenseAsync, () => !IsBusy && IsStandaloneIsolated);
         DownloadCommand = new AsyncRelayCommand(
             DownloadAsync,
@@ -78,6 +83,10 @@ public sealed partial class UpdateViewModel : ObservableObject
     public ObservableCollection<SyncConflictItemViewModel> Conflicts { get; } = new();
 
     public IAsyncRelayCommand CheckCommand { get; }
+    public IAsyncRelayCommand VerifyReleaseFileCommand { get; }
+    public string VerifyReleaseFileLabel => T("Verify local installer", "تأیید نصب‌کنندهٔ محلی", "ځايي نصبوونکی تایید کړئ");
+    public bool HasReleaseTrust => !string.IsNullOrWhiteSpace(ReleasePin("DarmaltoonReleasePublicKey")) &&
+        !string.IsNullOrWhiteSpace(ReleasePin("DarmaltoonReleaseMinimumVersion"));
     public IAsyncRelayCommand DownloadCommand { get; }
     public IAsyncRelayCommand InstallCommand { get; }
     public IAsyncRelayCommand RefreshConflictsCommand { get; }
@@ -116,6 +125,7 @@ public sealed partial class UpdateViewModel : ObservableObject
         OnPropertyChanged(nameof(Title));
         OnPropertyChanged(nameof(Subtitle));
         OnPropertyChanged(nameof(CheckLabel));
+        OnPropertyChanged(nameof(VerifyReleaseFileLabel));
         OnPropertyChanged(nameof(VerifyLicenseLabel));
         OnPropertyChanged(nameof(DownloadLabel));
         OnPropertyChanged(nameof(InstallLabel));
@@ -264,6 +274,69 @@ public sealed partial class UpdateViewModel : ObservableObject
         NotifyCommands();
     }
 
+    private static string? ReleasePin(string name) =>
+        typeof(UpdateViewModel).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
+            .SingleOrDefault(attribute => attribute.Key == name)?.Value;
+
+    private static async Task<byte[]> ReadReleaseMetadataAsync(string path, int maximum)
+    {
+        await using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (file.Length < 1 || file.Length > maximum)
+            throw new InvalidOperationException("Invalid release metadata size.");
+        var bytes = new byte[(int)file.Length];
+        await file.ReadExactlyAsync(bytes);
+        if (file.ReadByte() != -1)
+            throw new InvalidOperationException("Release metadata changed while reading.");
+        return bytes;
+    }
+
+    private async Task VerifyReleaseFileAsync()
+    {
+        if (!HasReleaseTrust) return;
+        var permissions = _services.GetRequiredService<IPermissionAuthorizer>();
+        if (!permissions.HasPermission("settings.manage") && !permissions.HasPermission("archive.renewal")) return;
+        await BusyAsync(async () =>
+        {
+            var manifestDialog = new OpenFileDialog { Filter = "Release manifest (*.json)|*.json", CheckFileExists = true };
+            if (manifestDialog.ShowDialog() != true) return;
+            var signatureDialog = new OpenFileDialog { Filter = "Detached signature (*.sig)|*.sig", CheckFileExists = true };
+            if (signatureDialog.ShowDialog() != true) return;
+            var installerDialog = new OpenFileDialog { Filter = "Windows installer (*.exe;*.msi)|*.exe;*.msi", CheckFileExists = true };
+            if (installerDialog.ShowDialog() != true) return;
+
+            var manifest = await ReadReleaseMetadataAsync(manifestDialog.FileName, 16384);
+            var signature = await ReadReleaseMetadataAsync(signatureDialog.FileName, 64);
+            var pinnedKey = ReleasePin("DarmaltoonReleasePublicKey")!;
+            var configuredMinimum = Version.Parse(ReleasePin("DarmaltoonReleaseMinimumVersion")!);
+            var installed = GetCurrentVersion();
+            var installedFloor = new Version(installed.Major, installed.Minor, Math.Max(0, installed.Build));
+            var minimum = (configuredMinimum > installedFloor ? configuredMinimum : installedFloor).ToString(3);
+
+            using var doc = JsonDocument.Parse(manifest, new JsonDocumentOptions { MaxDepth = 8 });
+            var version = doc.RootElement.GetProperty("version").GetString()
+                ?? throw new InvalidOperationException("Missing release version.");
+            var verifier = new SignedReleaseArtifactVerifier(pinnedKey);
+            // Authenticate the metadata before displaying the version to the operator.
+            verifier.VerifyMetadata(manifest, signature, "stable", version, minimum);
+            var confirmation = MessageBox.Show(
+                T($"Verify Darmaltoon {version}? This does not install or approve the installer.",
+                  $"نسخه {version} دارملتون تأیید شود؟ این کار نصب یا مجوز نصب نیست.",
+                  $"د درملتون {version} نسخه تایید کړئ؟ دا نصب یا د نصب اجازه نه ده."),
+                Title, MessageBoxButton.YesNo, MessageBoxImage.Question);
+            if (confirmation != MessageBoxResult.Yes) return;
+
+            var paths = _services.GetRequiredService<IApplicationPaths>();
+            var state = new WindowsReleaseVerificationState(
+                Path.Combine(paths.LicensingDirectory, "release-integrity"), verifier);
+            await using var artifact = new FileStream(installerDialog.FileName, FileMode.Open, FileAccess.Read, FileShare.Read);
+            await state.VerifyAndRememberAsync(manifest, signature, artifact, "stable", version, minimum);
+            StatusMessage = T(
+                "Release manifest and installer bytes verified. Authenticode and deployment approval are still required. Nothing was installed.",
+                "فهرست انتشار و فایل نصب‌کننده تأیید شد. تأیید Authenticode و مجوز نصب هنوز لازم است. چیزی نصب نشد.",
+                "د خپرونې لېست او نصبوونکی تایید شول. د Authenticode تایید او د نصب اجازه لا اړین دي. هېڅ شی نصب نه شو.");
+        });
+    }
+
     private async Task CheckAsync()
     {
         await BusyAsync(async () =>
@@ -374,6 +447,7 @@ public sealed partial class UpdateViewModel : ObservableObject
     private void NotifyCommands()
     {
         CheckCommand.NotifyCanExecuteChanged();
+        VerifyReleaseFileCommand.NotifyCanExecuteChanged();
         VerifyLicenseCommand.NotifyCanExecuteChanged();
         DownloadCommand.NotifyCanExecuteChanged();
         InstallCommand.NotifyCanExecuteChanged();
