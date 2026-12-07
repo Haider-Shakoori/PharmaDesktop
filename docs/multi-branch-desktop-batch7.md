@@ -70,9 +70,9 @@ permission** for ambiguous-mapping approval. In the backend's current branch
 assignment implementation this means an active pharmacy-wide administrator
 with `users.manage`, not simply a role display name. Approval issuance and its
 live adapter are still required; the signed store is not registered in normal
-startup and has no production issuer. Its current signature format uses a
-separately supplied RSA public key; it is not the existing Ed25519 offline grant
-protocol and must not be represented as an interoperable backend contract.
+startup and has no production issuer. The signature adapter uses the existing
+pinned Ed25519 public key and accepts the backend OfflineLeaseSigner's v1 envelope;
+the approval payload has its own protocol discriminator and identity checks.
 
 Nonzero import additionally requires `reconcileNewBalances: true` (default false).
 It only creates a new exactly approved batch, writes its immutable imported
@@ -88,8 +88,8 @@ receipt/movement relationships rather than guessing their local identities.
 ### Outstanding closure work
 
 - Implement administrator approval issuance, revocation and the current-authority
-  adapter against the existing authenticated backend contracts; align signature
-  serialization before wiring a producer to the durable store.
+  adapter against the existing authenticated backend contracts before wiring
+  a producer to the durable store.
 - Integrate authenticated normal startup, branch selection/refresh/switch/logout
   with all operational service/database boundaries and normal scoped sync.
 - Wire real LAN host/terminal operations and signed offline grant enforcement;

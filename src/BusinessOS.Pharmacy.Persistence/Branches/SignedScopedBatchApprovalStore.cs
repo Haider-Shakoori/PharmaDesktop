@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Data.Sqlite;
+using BusinessOS.Pharmacy.Application.Abstractions.Branches;
 
 namespace BusinessOS.Pharmacy.Persistence.Branches;
 
@@ -24,7 +25,7 @@ public sealed record SignedScopedBatchApproval(string Protocol, string SourceRec
 // The approval signing key is independently configured, not taken from the envelope.
 // SQLite is durable storage only: neither a stored row nor its lookup key is proof.
 // No registration in the normal/standalone host is performed by this opt-in component.
-public sealed class SignedScopedBatchApprovalStore(string connectionString, string approvalPublicKeyPem,
+public sealed class SignedScopedBatchApprovalStore(string connectionString, IScopedBatchApprovalSignatureVerifier signatures,
     IScopedBatchApprovalAuthority authority, bool enabled = false)
     : IScopedBatchOriginTicketStore, IBranchProductBatchOriginVerifier
 {
@@ -33,6 +34,26 @@ public sealed class SignedScopedBatchApprovalStore(string connectionString, stri
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
         MaxDepth = 8,
     };
+
+    public void SaveToken(BranchStockMetadataGrant grant, string token)
+    {
+        DemandEnabled();
+        if (token is not { Length: > 0 and <= 24000 }) throw Denied();
+        var pieces = token.Split('.');
+        if (pieces.Length != 3 || pieces[0] != "v1") throw Denied();
+        try
+        {
+            byte[] Decode(string value)
+            {
+                if (value.Length == 0 || value.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('-' or '_'))) throw Denied();
+                var raw = Convert.FromBase64String(value.Replace('-', '+').Replace('_', '/') + new string('=', (4 - value.Length % 4) % 4));
+                if (Convert.ToBase64String(raw).TrimEnd('=').Replace('+', '-').Replace('/', '_') != value) throw Denied();
+                return raw;
+            }
+            Save(grant, new UTF8Encoding(false, true).GetString(Decode(pieces[1])), Convert.ToBase64String(Decode(pieces[2])));
+        }
+        catch (Exception error) when (error is FormatException or DecoderFallbackException) { throw Denied(); }
+    }
 
     public void Save(BranchStockMetadataGrant grant, string payload, string signature)
     {
@@ -132,10 +153,7 @@ public sealed class SignedScopedBatchApprovalStore(string connectionString, stri
         try
         {
             if (payload.Length is 0 or > 16384 || signature.Length is 0 or > 2048) throw Denied();
-            using var key = RSA.Create();
-            key.ImportFromPem(approvalPublicKeyPem);
-            if (key.KeySize < 2048 || !key.VerifyData(Encoding.UTF8.GetBytes(payload), Convert.FromBase64String(signature),
-                HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1)) throw Denied();
+            if (!signatures.Verify(Encoding.UTF8.GetBytes(payload), Convert.FromBase64String(signature))) throw Denied();
             using var document = JsonDocument.Parse(payload);
             DemandUniqueProperties(document.RootElement);
             var approval = JsonSerializer.Deserialize<SignedScopedBatchApproval>(payload, Json) ?? throw Denied();

@@ -1,4 +1,5 @@
-using System.Security.Cryptography;
+using NSec.Cryptography;
+using BusinessOS.Pharmacy.Licensing;
 using System.Text;
 using System.Text.Json;
 using BusinessOS.Pharmacy.Application.Abstractions.Sync;
@@ -30,7 +31,7 @@ public sealed class SignedScopedBatchApprovalStoreTests
         var dir = Directory.CreateTempSubdirectory("branch-approval-");
         try
         {
-            using var signer = RSA.Create(2048);
+            using var signer = Key.Create(SignatureAlgorithm.Ed25519);
             var cs = new SqliteConnectionStringBuilder
                 { DataSource = Path.Combine(dir.FullName, "approvals.sqlite"), Pooling = false }.ToString();
             var now = new DateTimeOffset(2026, 12, 7, 0, 0, 0, TimeSpan.Zero);
@@ -43,12 +44,13 @@ public sealed class SignedScopedBatchApprovalStoreTests
             var approval = new SignedScopedBatchApproval("desktop_scoped_batch_approval_v1", "audit", "actor", "activation",
                 "device", grant.Scope.Revision, now, now.AddMinutes(5), ticket, new string('C', 64));
             var authority = new Authority(grant, new("device", now, new HashSet<string> { "audit" }));
-            var pem = signer.ExportSubjectPublicKeyInfoPem();
-            var store = new SignedScopedBatchApprovalStore(cs, pem, authority, enabled: true);
+            var verifier = new DesktopBatchApprovalSignatureVerifier(Convert.ToBase64String(signer.PublicKey.Export(KeyBlobFormat.RawPublicKey)));
+            var store = new SignedScopedBatchApprovalStore(cs, verifier, authority, enabled: true);
             var payload = JsonSerializer.Serialize(approval);
-            var signature = Convert.ToBase64String(signer.SignData(Encoding.UTF8.GetBytes(payload),
-                HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
-            store.Save(grant, payload, signature);
+            var signature = Convert.ToBase64String(SignatureAlgorithm.Ed25519.Sign(signer, Encoding.UTF8.GetBytes(payload)));
+            var token = "v1." + Convert.ToBase64String(Encoding.UTF8.GetBytes(payload)).TrimEnd('=').Replace('+', '-').Replace('/', '_') +
+                "." + signature.TrimEnd('=').Replace('+', '-').Replace('/', '_');
+            store.SaveToken(grant, token);
             store.Save(grant, payload, signature);
             if (scenario is "renewed" or "renewal-remap")
             {
@@ -56,8 +58,7 @@ public sealed class SignedScopedBatchApprovalStoreTests
                 var renewed = approval with { IssuedAt = now.AddMinutes(4), ExpiresAt = now.AddMinutes(9) };
                 if (scenario == "renewal-remap") renewed = renewed with { Ticket = ticket with { LocalMedicineId = "different" } };
                 var nextPayload = JsonSerializer.Serialize(renewed);
-                var nextSignature = Convert.ToBase64String(signer.SignData(Encoding.UTF8.GetBytes(nextPayload),
-                    HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
+                var nextSignature = Convert.ToBase64String(SignatureAlgorithm.Ed25519.Sign(signer, Encoding.UTF8.GetBytes(nextPayload)));
                 if (scenario == "renewal-remap")
                 {
                     Assert.Throws<UnauthorizedAccessException>(() => store.Save(grant, nextPayload, nextSignature));
@@ -77,7 +78,7 @@ public sealed class SignedScopedBatchApprovalStoreTests
             if (scenario == "activation") grant = grant with { Scope = new("tenant", "actor", "other", "branch", new string('a', 64), ["location"], false) };
             if (scenario == "database") grant = grant with { DatabaseInstanceId = Guid.NewGuid() };
             if (scenario == "revision") grant = grant with { Scope = new("tenant", "actor", "activation", "branch", new string('b', 64), ["location"], false) };
-            if (scenario == "wrong-key") { using var other = RSA.Create(2048); pem = other.ExportSubjectPublicKeyInfoPem(); }
+            if (scenario == "wrong-key") { using var other = Key.Create(SignatureAlgorithm.Ed25519); verifier = new DesktopBatchApprovalSignatureVerifier(Convert.ToBase64String(other.PublicKey.Export(KeyBlobFormat.RawPublicKey))); }
             if (scenario == "tampered")
             {
                 using var db = new SqliteConnection(cs);
@@ -86,7 +87,7 @@ public sealed class SignedScopedBatchApprovalStoreTests
                 command.CommandText = "UPDATE scoped_batch_approvals SET payload=replace(payload,'local-med','changed-med')";
                 command.ExecuteNonQuery();
             }
-            store = new(cs, pem, authority, enabled: scenario != "default-off");
+            store = new(cs, verifier, authority, enabled: scenario != "default-off");
             if (scenario is "valid" or "renewed")
             {
                 Assert.Equal(ticket, store.ReadAuthorized(grant, mapping.ServerProductBatchId));
