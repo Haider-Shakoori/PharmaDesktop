@@ -51,7 +51,11 @@ public sealed class StockAllocationService : IStockAllocationService
             .Where(x =>
                 x.MovementType == "sale" &&
                 x.IdempotencyKey.StartsWith(prefix + ":"))
-            .OrderBy(x => x.Id)
+            // Movement UUID order does not preserve the original FEFO order
+            // when multiple movements are created in the same millisecond.
+            .OrderBy(x => x.ProductBatch.ExpiresAt == null)
+            .ThenBy(x => x.ProductBatch.ExpiresAt)
+            .ThenBy(x => x.ProductBatchId)
             .ToListAsync(cancellationToken);
 
         if (existing.Count > 0)
