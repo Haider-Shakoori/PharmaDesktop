@@ -55,6 +55,10 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
   </ItemGroup>
+  <ItemGroup Condition="'$(DarmaltoonReleasePublicKey)' != '' And '$(DarmaltoonReleaseMinimumVersion)' != ''">
+    <AssemblyMetadata Include="DarmaltoonReleasePublicKey" Value="$(DarmaltoonReleasePublicKey)" />
+    <AssemblyMetadata Include="DarmaltoonReleaseMinimumVersion" Value="$(DarmaltoonReleaseMinimumVersion)" />
+  </ItemGroup>
   <Target Name="CopyUpdateAgentRuntime" AfterTargets="Build">
     <ItemGroup>
       <UpdateAgentRuntime Include="$(MSBuildProjectDirectory)/../BusinessOS.Pharmacy.Updater/bin/$(Configuration)/net10.0/BusinessOS.Pharmacy.Updater*" />
