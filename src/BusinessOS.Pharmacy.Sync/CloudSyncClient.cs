@@ -16,7 +16,7 @@ public interface IBranchBatchIdentitySource
         string locationId, string batchId, CancellationToken cancellationToken = default);
 }
 
-public sealed class CloudSyncClient : ICloudSyncTransport, IBranchCloudSyncTransport, IBranchBatchIdentitySource, IDisposable
+public sealed partial class CloudSyncClient : ICloudSyncTransport, IBranchCloudSyncTransport, IBranchBatchIdentitySource, IBranchBatchApprovalTransport, IDisposable
 {
     private static readonly JsonSerializerOptions JsonOptions =
         new(JsonSerializerDefaults.Web);

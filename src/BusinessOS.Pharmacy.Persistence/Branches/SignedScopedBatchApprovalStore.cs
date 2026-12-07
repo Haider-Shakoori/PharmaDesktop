@@ -89,7 +89,7 @@ public sealed class SignedScopedBatchApprovalStore(string connectionString, ISco
                 // Preserve the old signed document for audit and reject older replay.
                 var oldTime = JsonSerializer.Deserialize<SignedScopedBatchApproval>(oldPayload, Json)?.IssuedAt ?? throw Denied();
                 var old = Verify(grant, current with { TrustedNow = oldTime }, oldPayload, oldSignature);
-                if (approved.IssuedAt <= old.IssuedAt || approved.ExpiresAt <= old.ExpiresAt ||
+                if (approved.IssuedAt <= old.IssuedAt || approved.ExpiresAt < old.ExpiresAt ||
                     approved != (old with { IssuedAt = approved.IssuedAt, ExpiresAt = approved.ExpiresAt })) throw Denied();
                 command.CommandText = """
                     CREATE TABLE IF NOT EXISTS scoped_batch_approval_history (
