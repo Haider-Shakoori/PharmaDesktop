@@ -328,10 +328,35 @@ public sealed class LocalTerminalService : ILocalTerminalService
             .AsNoTracking()
             .SingleOrDefaultAsync(x => x.Id == terminalId, cancellationToken);
 
-        if (context.StandaloneWriteGuard is { } guard && !AllowsStandaloneTerminal(guard))
+        if (!MatchesActiveSecret(entity, terminalSecret) ||
+            !await IsWithinStandaloneAllowanceAsync(context, terminalId, cancellationToken))
             return null;
 
-        return MatchesActiveSecret(entity, terminalSecret) ? ToModel(entity!) : null;
+        return ToModel(entity!);
+    }
+
+    // Admission is independent of the HTTP route graph. Load the small set of
+    // active registrations before ordering: SQLite cannot reliably order
+    // DateTimeOffset values with the same semantics as the host.
+    internal static async Task<bool> IsWithinStandaloneAllowanceAsync(
+        PharmacyDbContext context, string terminalId, CancellationToken cancellationToken)
+    {
+        if (context.StandaloneWriteGuard is not { } guard) return true;
+        int limit;
+        try { limit = guard.LanTerminalLimit; }
+        catch (InvalidOperationException) { return false; }
+        if (limit <= 0) return false;
+
+        var registrations = await context.Set<RegisteredTerminalEntity>()
+            .AsNoTracking()
+            .Where(x => x.IsActive && x.RevokedAt == null)
+            .Select(x => new { x.Id, x.RegisteredAt })
+            .ToListAsync(cancellationToken);
+
+        return registrations.OrderBy(x => x.RegisteredAt)
+            .ThenBy(x => x.Id, StringComparer.Ordinal)
+            .Take(limit)
+            .Any(x => x.Id == terminalId);
     }
 
     internal static bool AllowsStandaloneTerminal(
