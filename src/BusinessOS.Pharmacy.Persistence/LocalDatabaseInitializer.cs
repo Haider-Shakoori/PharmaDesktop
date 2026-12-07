@@ -46,6 +46,10 @@ public sealed class LocalDatabaseInitializer : ILocalDatabaseInitializer, IStand
         {
             await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
 
+            if (context.StandaloneWriteGuard is null &&
+                StandaloneDatabaseBoundary.RequiresIsolatedHost(context.Database.GetDbConnection().DataSource))
+                throw new InvalidOperationException("This database requires the isolated standalone host.");
+
             await context.Database.MigrateAsync(cancellationToken);
             await context.Database.ExecuteSqlRawAsync("PRAGMA journal_mode=WAL;", cancellationToken);
             await context.Database.ExecuteSqlRawAsync("PRAGMA wal_autocheckpoint=1000;", cancellationToken);
