@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.Versioning;
+using System.Security.Cryptography;
 using BusinessOS.Pharmacy.Application.Abstractions.Authentication;
 using BusinessOS.Pharmacy.Application.Abstractions.Backup;
 using BusinessOS.Pharmacy.Application.Abstractions.Persistence;
@@ -19,11 +20,13 @@ public sealed class StandaloneMigrationPreparation(
     IUserSessionService sessions,
     ILocalBackupService backups,
     IStandaloneMigrationExporter exporter,
+    StandaloneActivationCoordinator coordinator,
     IClock clock)
 {
     private readonly SemaphoreSlim _gate = new(1, 1);
     private int _failures;
     private long _lastFailure;
+    private (StandaloneMigrationSnapshot Snapshot, string Digest, long PreparedStamp)? _pending;
 
     public async Task<StandaloneMigrationSnapshot> PrepareAsync(
         string username, string password, CancellationToken ct = default) =>
@@ -44,6 +47,7 @@ public sealed class StandaloneMigrationPreparation(
         await _gate.WaitAsync(ct);
         try
         {
+            _pending = null;
             var identity = runtime.Identity
                 ?? throw new InvalidOperationException("A confirmed standalone installation is required.");
             RequireOwner(identity);
@@ -74,7 +78,54 @@ public sealed class StandaloneMigrationPreparation(
             var snapshot = StandaloneMigrationSnapshot.FromVerified(identity, verified, clock.UtcNow);
             var source = export ? await exporter.ExportAsync(verified, identity.SubscriptionId, identity.Revision, ct) : null;
             RequireCurrent(identity);
+            if (source is not null)
+                _pending = (snapshot, Convert.ToHexStringLower(SHA256.HashData(source)), Stopwatch.GetTimestamp());
             return (snapshot, source);
+        }
+        finally { _gate.Release(); }
+    }
+
+    /// <summary>Sign a local owner decision for an explicitly reviewed, exact
+    /// export. Challenge and scope are provided by the review workflow; this
+    /// receipt alone cannot authorize transfer or change the subscription.</summary>
+    public async Task<StandaloneMigrationConsentReceipt> SignDecisionAsync(
+        string username, string password, string scopeDigest, string sourceDigest,
+        string challengeId, bool consent, CancellationToken ct = default)
+    {
+        await _gate.WaitAsync(ct);
+        try
+        {
+            var identity = runtime.Identity
+                ?? throw new InvalidOperationException("A confirmed standalone installation is required.");
+            RequireCurrent(identity);
+            if (_pending is not { } pending ||
+                Stopwatch.GetElapsedTime(pending.PreparedStamp) >= TimeSpan.FromMinutes(10) ||
+                pending.Digest != sourceDigest ||
+                pending.Snapshot.TenantId != identity.TenantId ||
+                pending.Snapshot.SubscriptionId != identity.SubscriptionId ||
+                pending.Snapshot.ActivationId != identity.ActivationId ||
+                pending.Snapshot.DatabaseId != identity.DatabaseId ||
+                pending.Snapshot.Revision != identity.Revision)
+                throw new InvalidOperationException("Prepare and review a fresh exact migration export.");
+            if (_failures >= 5 && Stopwatch.GetElapsedTime(_lastFailure) < TimeSpan.FromSeconds(30))
+                throw new InvalidOperationException("Try again in 30 seconds.");
+            var owner = await new WindowsStandaloneV2AdminCredentials(administrators)
+                .VerifyAsync(identity, username, password, ct);
+            if (owner is null)
+            {
+                _lastFailure = Stopwatch.GetTimestamp();
+                _failures = Math.Min(5, _failures + 1);
+                throw new UnauthorizedAccessException("Reconfirm the locally enrolled owner credentials.");
+            }
+            _failures = 0;
+            RequireCurrent(identity);
+            var payload = StandaloneMigrationConsentReceipt.Payload(
+                pending.Snapshot, identity.DeviceId, scopeDigest, sourceDigest, challengeId,
+                consent, clock.UtcNow.ToUnixTimeSeconds());
+            var signature = await coordinator.SignMigrationDecisionAsync(identity, payload, ct);
+            RequireCurrent(identity);
+            _pending = null;
+            return new StandaloneMigrationConsentReceipt(payload, Convert.ToBase64String(signature));
         }
         finally { _gate.Release(); }
     }
