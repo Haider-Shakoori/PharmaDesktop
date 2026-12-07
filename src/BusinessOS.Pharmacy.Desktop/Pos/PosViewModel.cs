@@ -24,6 +24,8 @@ public sealed partial class PosViewModel : ObservableObject
     private UiLanguage _language = UiLanguageCatalog.All[0];
     private bool _suppressSearchTextChanged;
     private bool _showAvailableMedicines;
+    public bool ShowAvailableMedicines => _showAvailableMedicines;
+    public string AvailableMedicinesTitle => Translate("Available medicines", "دواهای موجود", "شته درمل");
     private long _searchGeneration;
 
     [ObservableProperty] private bool isBusy;
@@ -243,6 +245,7 @@ public sealed partial class PosViewModel : ObservableObject
         OnPropertyChanged(nameof(WalkInCustomerText));
         OnPropertyChanged(nameof(PaymentCustomerText));
         OnPropertyChanged(nameof(SearchResultsTitle));
+        OnPropertyChanged(nameof(AvailableMedicinesTitle));
         RaiseCartState(autoFillSingleCash: false);
     }
 
@@ -321,6 +324,9 @@ public sealed partial class PosViewModel : ObservableObject
     private void ApplyPosSettings(PosSettings settings)
     {
         _showAvailableMedicines = settings.ShowAvailableMedicines;
+        OnPropertyChanged(nameof(ShowAvailableMedicines));
+        OnPropertyChanged(nameof(AvailableMedicinesTitle));
+        if (_showAvailableMedicines) IsSearchDropdownOpen = false;
         SearchCommand.NotifyCanExecuteChanged();
         if (SelectedLocation is not null && string.IsNullOrWhiteSpace(SearchText))
         {
@@ -560,7 +566,7 @@ public sealed partial class PosViewModel : ObservableObject
             }
 
             SelectedProduct = SearchResults.FirstOrDefault();
-            IsSearchDropdownOpen = SearchResults.Count > 0;
+            IsSearchDropdownOpen = !_showAvailableMedicines && SearchResults.Count > 0;
 
             StatusMessage = SearchResults.Count == 0
                 ? Translate(
