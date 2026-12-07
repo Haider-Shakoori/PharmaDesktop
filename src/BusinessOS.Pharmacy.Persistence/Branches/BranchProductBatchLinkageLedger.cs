@@ -103,7 +103,7 @@ public sealed class BranchProductBatchLinkageLedger(
             !SafeReference(local.LocalBatchId, 36) || !SafeReference(evidence.LocalAuditReference, 128) ||
             !SafeReference(evidence.BackendIdentityReference, 128) ||
             mapping.ReconciliationReference != evidence.LocalAuditReference ||
-            evidence.Kind != BranchProductBatchEvidenceKind.VerifiedOriginalLineage ||
+            evidence.Kind is not (BranchProductBatchEvidenceKind.VerifiedOriginalLineage or BranchProductBatchEvidenceKind.AuditedExplicitReconciliation) ||
             !ValidUlid(mapping.ServerProductBatchId))
             throw Rejected();
 

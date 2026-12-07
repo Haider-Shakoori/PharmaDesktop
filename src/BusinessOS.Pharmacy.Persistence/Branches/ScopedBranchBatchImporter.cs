@@ -40,7 +40,7 @@ public sealed class ScopedBranchBatchImporter(
             grant.AuthorityGeneration == Guid.Empty || grant.DatabaseInstanceId != local.DatabaseInstanceId ||
             grant.Scope.TenantId != local.TenantId || grant.Scope.BranchId != local.BranchId ||
             !grant.Scope.IncludesLocation(local.StockLocationId) ||
-            origin.Evidence.Kind != BranchProductBatchEvidenceKind.VerifiedOriginalLineage ||
+            origin.Evidence.Kind is not (BranchProductBatchEvidenceKind.VerifiedOriginalLineage or BranchProductBatchEvidenceKind.AuditedExplicitReconciliation) ||
             local.LocalBatchId is not { Length: > 0 and <= 36 } || origin.LocalMedicineId is not { Length: > 0 and <= 36 } ||
             origin.BatchKey is not { Length: > 0 and <= 191 } || origin.BatchNumber?.Length > 120 ||
             origin.Status is not ("active" or "quarantined" or "recalled" or "damaged") ||

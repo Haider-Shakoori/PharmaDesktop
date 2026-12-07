@@ -35,7 +35,7 @@ public sealed class AuthenticatedScopedBatchImportSource(
         if (ticket.Mapping.ServerProductBatchId != serverBatchId ||
             local.TenantId != grant.Scope.TenantId || local.DatabaseInstanceId != grant.DatabaseInstanceId ||
             local.BranchId != grant.Scope.BranchId || !grant.Scope.IncludesLocation(local.StockLocationId) ||
-            ticket.Evidence.Kind != BranchProductBatchEvidenceKind.VerifiedOriginalLineage ||
+            ticket.Evidence.Kind is not (BranchProductBatchEvidenceKind.VerifiedOriginalLineage or BranchProductBatchEvidenceKind.AuditedExplicitReconciliation) ||
             ticket.Evidence.LocalAuditReference != ticket.Mapping.ReconciliationReference ||
             ticket.CursorBefore is { Length: > 1000 } ||
             ticket.RemoteJsonSha256 is not { Length: 64 } hash || hash.Any(c => c is not (>= '0' and <= '9' or >= 'A' and <= 'F')))

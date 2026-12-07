@@ -11,6 +11,7 @@ public sealed class AuthenticatedScopedBranchBatchImportSourceTests
 {
     [Theory]
     [InlineData("valid")]
+    [InlineData("audited")]
     [InlineData("missing-ticket")]
     [InlineData("wrong-location")]
     [InlineData("changed-bytes")]
@@ -36,7 +37,7 @@ public sealed class AuthenticatedScopedBranchBatchImportSourceTests
         });
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
         var tickets = new Tickets(scenario == "missing-ticket" ? null : new(mapping,
-            new(BranchProductBatchEvidenceKind.VerifiedOriginalLineage, "backend", "audit"),
+            new(scenario == "audited" ? BranchProductBatchEvidenceKind.AuditedExplicitReconciliation : BranchProductBatchEvidenceKind.VerifiedOriginalLineage, "backend", "audit"),
             "server-medicine", "local-medicine", hash, "opaque-cursor"));
         var read = 0;
         var source = new AuthenticatedScopedBatchImportSource(tickets, (scope, cursor, ct) =>
@@ -53,7 +54,7 @@ public sealed class AuthenticatedScopedBranchBatchImportSourceTests
 
         var actual = await source.ReadVerifiedAsync(grant, server, CancellationToken.None);
         Assert.Equal(scenario == "missing-ticket" ? 0 : 1, read);
-        if (scenario != "valid") Assert.Null(actual);
+        if (scenario is not ("valid" or "audited")) Assert.Null(actual);
         else
         {
             var verified = Assert.IsType<ScopedBranchBatchImport>(actual);

@@ -146,7 +146,7 @@ public sealed class SignedScopedBatchApprovalStore(string connectionString, stri
                 string.IsNullOrWhiteSpace(approval.SourceRecord) || !current.ActiveSourceRecords.Contains(approval.SourceRecord) ||
                 approval.SourceRecord != ticket.Evidence?.LocalAuditReference ||
                 approval.SourceRecord != mapping.ReconciliationReference ||
-                ticket.Evidence.Kind != BranchProductBatchEvidenceKind.VerifiedOriginalLineage ||
+                ticket.Evidence.Kind is not (BranchProductBatchEvidenceKind.VerifiedOriginalLineage or BranchProductBatchEvidenceKind.AuditedExplicitReconciliation) ||
                 string.IsNullOrWhiteSpace(ticket.Evidence.BackendIdentityReference) ||
                 approval.UserId != grant.Scope.UserId || approval.ActivationId != grant.Scope.ActivationId ||
                 string.IsNullOrWhiteSpace(current.DeviceId) || approval.DeviceId != current.DeviceId ||
