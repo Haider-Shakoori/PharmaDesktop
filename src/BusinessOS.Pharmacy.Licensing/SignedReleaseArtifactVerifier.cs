@@ -21,6 +21,24 @@ public sealed class SignedReleaseArtifactVerifier(string trustedReleasePublicKey
         string expectedChannel, string expectedVersion, string minimumVersion,
         VerifiedReleaseIdentity? previouslyAccepted = null, CancellationToken ct = default)
     {
+        var metadata = VerifyMetadata(manifest, signature, expectedChannel, expectedVersion, minimumVersion, previouslyAccepted);
+        var (name, size, hash) = metadata;
+        if (!artifact.CanRead || !artifact.CanSeek || Path.GetFileName(artifact.Name) != name ||
+            artifact.Length != size)
+            throw new CryptographicException("Release artifact identity or size differs.");
+        artifact.Position = 0;
+        var actual = Convert.ToHexString(await SHA256.HashDataAsync(artifact, ct)).ToLowerInvariant();
+        if (artifact.Position != size || artifact.Length != size || actual != hash)
+            throw new CryptographicException("Release artifact integrity check failed.");
+        artifact.Position = 0;
+        return new(expectedChannel, expectedVersion, hash);
+    }
+
+    /// <summary>Authenticate metadata before an explicit network request.</summary>
+    public (string Name, long Size, string Sha256) VerifyMetadata(
+        byte[] manifest, byte[] signature, string expectedChannel, string expectedVersion, string minimumVersion,
+        VerifiedReleaseIdentity? previouslyAccepted = null)
+    {
         // The expected target and key must be supplied by trusted application
         // configuration, never the manifest or downloaded metadata.
         var pinned = Convert.FromBase64String(trustedReleasePublicKey);
@@ -73,15 +91,7 @@ public sealed class SignedReleaseArtifactVerifier(string trustedReleasePublicKey
                 throw new CryptographicException("Release rollback or same-version replacement rejected.");
         }
 
-        if (!artifact.CanRead || !artifact.CanSeek || Path.GetFileName(artifact.Name) != name ||
-            artifact.Length != size)
-            throw new CryptographicException("Release artifact identity or size differs.");
-        artifact.Position = 0;
-        var actual = Convert.ToHexString(await SHA256.HashDataAsync(artifact, ct)).ToLowerInvariant();
-        if (artifact.Position != size || artifact.Length != size || actual != hash)
-            throw new CryptographicException("Release artifact integrity check failed.");
-        artifact.Position = 0;
-        return new(expectedChannel, expectedVersion, hash);
+        return (name, size, hash);
     }
 
     private static bool IsDigest(string hash) => Regex.IsMatch(hash, @"\A[a-f0-9]{64}\z");
