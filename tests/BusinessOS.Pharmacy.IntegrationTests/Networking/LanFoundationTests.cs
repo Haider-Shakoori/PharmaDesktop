@@ -486,6 +486,48 @@ public sealed class LanFoundationTests
         }
     }
 
+    [Fact]
+    public async Task Reduced_terminal_allowance_denies_direct_terminal_and_session_admission_without_deleting_history()
+    {
+        var root = CreateTemporaryRoot();
+        var clock = new TestClock(new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero));
+        var guard = new TestTerminalGuard { LanTerminalLimit = 2 };
+        try
+        {
+            await using var provider = BuildServerProvider(root, clock, guard);
+            await provider.GetRequiredService<ILocalDatabaseInitializer>().InitializeAsync("tenant-a");
+            var terminals = provider.GetRequiredService<ILocalTerminalService>();
+            var credentials = provider.GetRequiredService<ILocalLanCredentialStore>();
+            var first = await PairTestTerminalAsync(provider);
+            clock.UtcNow = clock.UtcNow.AddSeconds(1);
+            var second = await PairTestTerminalAsync(provider);
+            LocalLanSessionPrincipal Principal(string id) => new(string.Empty, id, "user-4", "tenant-a",
+                "Test staff", "staff@example.test", new HashSet<string> { "cashier" },
+                new HashSet<string> { "pos.sell" }, clock.UtcNow, clock.UtcNow.AddMinutes(5), null);
+
+            var firstSession = await credentials.CreateSessionAsync(Principal(first.TerminalId), first.TerminalSecret, TimeSpan.FromMinutes(5));
+            var secondSession = await credentials.CreateSessionAsync(Principal(second.TerminalId), second.TerminalSecret, TimeSpan.FromMinutes(5));
+            guard.LanTerminalLimit = 1;
+
+            Assert.NotNull(await terminals.AuthenticateTerminalAsync(first.TerminalId, first.TerminalSecret));
+            Assert.Null(await terminals.AuthenticateTerminalAsync(second.TerminalId, second.TerminalSecret));
+            Assert.NotNull(await credentials.AuthenticateSessionAsync(first.TerminalId, first.TerminalSecret, firstSession.SessionToken));
+            Assert.Null(await credentials.AuthenticateSessionAsync(second.TerminalId, second.TerminalSecret, secondSession.SessionToken));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => credentials.CreateSessionAsync(
+                Principal(second.TerminalId), second.TerminalSecret, TimeSpan.FromMinutes(5)));
+            Assert.Equal(2, (await terminals.ListAsync()).Count);
+
+            await terminals.RevokeAsync(first.TerminalId);
+            Assert.NotNull(await terminals.AuthenticateTerminalAsync(second.TerminalId, second.TerminalSecret));
+            Assert.Single((await terminals.ListAsync()).Where(x => x.IsActive));
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            DeleteTemporaryRoot(root);
+        }
+    }
+
     private static async Task<PairTerminalResult> PairTestTerminalAsync(ServiceProvider provider, string? terminalId = null)
     {
         var terminals = provider.GetRequiredService<ILocalTerminalService>();
