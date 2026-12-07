@@ -62,6 +62,7 @@ public sealed partial class NetworkSettingsViewModel : ObservableObject
     [ObservableProperty] private bool receiptShowFooter = true;
     [ObservableProperty] private string receiptFooterText = "Thank you for your purchase";
     [ObservableProperty] private bool posShowTopSellers = true;
+    [ObservableProperty] private bool posShowAvailableMedicines;
     [ObservableProperty] private int posTopSellerCount = 10;
     [ObservableProperty] private int posTopSellerDays = 30;
     [ObservableProperty] private bool useGlassTheme;
@@ -216,6 +217,7 @@ public sealed partial class NetworkSettingsViewModel : ObservableObject
         "Control the quick-add top sellers strip in the POS workspace",
         "نوار پرفروش‌ترین‌ها برای افزودن سریع در صفحه فروش",
         "په خرڅلاو کې د ژر اضافولو لپاره د ډېر پلورېدونکو درملو په ونډه کنټرول کړئ");
+    public string PosShowAvailableMedicinesLabel => T("Show available medicines in POS", "نمایش دواهای موجود در فروش", "په خرڅلاو کې شته درمل ښودل");
     public string PosShowTopSellersLabel => T(
         "Show top selling medicines in POS",
         "نمایش پرفروش‌ترین دواها در فروش",
@@ -395,6 +397,7 @@ public sealed partial class NetworkSettingsViewModel : ObservableObject
     {
         var settings = _posSettings.Load();
         PosShowTopSellers = settings.ShowTopSellers;
+        PosShowAvailableMedicines = settings.ShowAvailableMedicines;
         PosTopSellerCount = settings.TopSellerCount;
         PosTopSellerDays = settings.TopSellerDays;
         _ = RefreshTopSellersAsync();
@@ -404,7 +407,7 @@ public sealed partial class NetworkSettingsViewModel : ObservableObject
     {
         try
         {
-            _posSettings.Save(new Pos.PosSettings(PosShowTopSellers, PosTopSellerCount, PosTopSellerDays));
+            _posSettings.Save(new Pos.PosSettings(PosShowTopSellers, PosTopSellerCount, PosTopSellerDays, PosShowAvailableMedicines));
 
             _notifications.ShowSuccess(T(
                 "Point of sale options saved.",
@@ -1272,6 +1275,7 @@ public sealed partial class NetworkSettingsViewModel : ObservableObject
         OnPropertyChanged(nameof(PosTitle));
         OnPropertyChanged(nameof(PosSubtitle));
         OnPropertyChanged(nameof(PosShowTopSellersLabel));
+        OnPropertyChanged(nameof(PosShowAvailableMedicinesLabel));
         OnPropertyChanged(nameof(PosShowTopSellersHint));
         OnPropertyChanged(nameof(PosTopSellerCountLabel));
         OnPropertyChanged(nameof(PosTopSellerDaysLabel));
