@@ -18,6 +18,7 @@ public sealed class StandaloneMigrationPreparation(
     IStandaloneAdminBootstrapStore administrators,
     IUserSessionService sessions,
     ILocalBackupService backups,
+    IStandaloneMigrationExporter exporter,
     IClock clock)
 {
     private readonly SemaphoreSlim _gate = new(1, 1);
@@ -25,7 +26,20 @@ public sealed class StandaloneMigrationPreparation(
     private long _lastFailure;
 
     public async Task<StandaloneMigrationSnapshot> PrepareAsync(
+        string username, string password, CancellationToken ct = default) =>
+        (await PrepareCoreAsync(username, password, false, ct)).Snapshot;
+
+    /// <summary>Explicit local export. The returned data is sensitive and must
+    /// not be logged, automatically persisted or sent to a remote endpoint.</summary>
+    public async Task<(StandaloneMigrationSnapshot Snapshot, byte[] Source)> PrepareExportAsync(
         string username, string password, CancellationToken ct = default)
+    {
+        var result = await PrepareCoreAsync(username, password, true, ct);
+        return (result.Snapshot, result.Source!);
+    }
+
+    private async Task<(StandaloneMigrationSnapshot Snapshot, byte[]? Source)> PrepareCoreAsync(
+        string username, string password, bool export, CancellationToken ct)
     {
         await _gate.WaitAsync(ct);
         try
@@ -57,7 +71,10 @@ public sealed class StandaloneMigrationPreparation(
                 created.DatabaseInstanceId != verified.DatabaseInstanceId || created.Length != verified.Length)
                 throw new InvalidOperationException("The prepared backup changed during verification.");
 
-            return StandaloneMigrationSnapshot.FromVerified(identity, verified, clock.UtcNow);
+            var snapshot = StandaloneMigrationSnapshot.FromVerified(identity, verified, clock.UtcNow);
+            var source = export ? await exporter.ExportAsync(verified, identity.SubscriptionId, identity.Revision, ct) : null;
+            RequireCurrent(identity);
+            return (snapshot, source);
         }
         finally { _gate.Release(); }
     }
