@@ -44,6 +44,31 @@ public sealed class StandaloneMigrationSnapshotTests
             StandaloneMigrationSnapshot.FromVerified(Identity(), Backup(), Now.AddHours(1)));
     }
 
+    [Fact]
+    public void ConsentReceiptBindsExactExportAndReviewWithoutCredentials()
+    {
+        var snapshot = StandaloneMigrationSnapshot.FromVerified(Identity(), Backup(), Now);
+        var scope = new string('b', 64);
+        var source = new string('c', 64);
+        var challenge = new string('d', 64);
+        var payload = StandaloneMigrationConsentReceipt.Payload(snapshot, "device-a",
+            scope, source, challenge, true, Now.ToUnixTimeSeconds());
+        Assert.Equal(new[]
+        {
+            "darmaltoon.standalone.migration-decision.v1", "tenant-a", "subscription-a", "2", "3",
+            "activation-a", "device-a", DatabaseId.ToString("D"), new string('a', 64),
+            scope, source, challenge, "consent", Now.ToUnixTimeSeconds().ToString(System.Globalization.CultureInfo.InvariantCulture),
+        }, payload.Split('\n'));
+        Assert.Contains("\nwithdraw\n", StandaloneMigrationConsentReceipt.Payload(snapshot, "device-a",
+            scope, source, challenge, false, Now.ToUnixTimeSeconds()));
+        Assert.Throws<InvalidOperationException>(() => StandaloneMigrationConsentReceipt.Payload(snapshot,
+            "device-a", scope, source, challenge, true, Now.AddMinutes(10).ToUnixTimeSeconds()));
+        Assert.Throws<InvalidOperationException>(() => StandaloneMigrationConsentReceipt.Payload(snapshot,
+            "device-a\nother", scope, source, challenge, true, Now.ToUnixTimeSeconds()));
+        Assert.Throws<InvalidOperationException>(() => StandaloneMigrationConsentReceipt.Payload(snapshot,
+            "device-a", scope, "invalid", challenge, true, Now.ToUnixTimeSeconds()));
+    }
+
     private static StandaloneEntitlement Identity() => new("fixture-token", "tenant-a", "subscription-a",
         "license-a", 1, "activation-a", "device-a", 2, Now.AddMinutes(-1).ToUnixTimeSeconds(),
         Now.AddHours(1).ToUnixTimeSeconds(), Now.AddDays(1).ToUnixTimeSeconds())
