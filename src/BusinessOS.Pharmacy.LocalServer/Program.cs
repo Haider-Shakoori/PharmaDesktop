@@ -65,7 +65,8 @@ paths.EnsureCreated();
 // Until the same-user licensed LAN host is integrated, fail closed even if
 // someone edits network configuration or leaves a legacy service installed.
 if (File.Exists(Path.Combine(paths.LicensingDirectory, DetachedProtectedAggregateStore.StandaloneStateName)) ||
-    File.Exists(Path.Combine(paths.LicensingDirectory, "device-key-v2.provider")))
+    File.Exists(Path.Combine(paths.LicensingDirectory, "device-key-v2.provider")) ||
+    StandaloneDatabaseBoundary.RequiresIsolatedHost(paths.DatabasePath))
 {
     Console.Error.WriteLine("The installed standalone v2 pharmacy requires its own licensed LAN host. The legacy service cannot open it.");
     return 78;
