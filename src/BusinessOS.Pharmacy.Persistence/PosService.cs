@@ -83,7 +83,7 @@ public sealed class PosService : IPosService
         ArgumentException.ThrowIfNullOrWhiteSpace(filter.StockLocationId);
 
         var queryText = filter.Query?.Trim() ?? string.Empty;
-        if (queryText.Length == 0)
+        if (queryText.Length == 0 && !filter.BrowseAvailable)
         {
             return [];
         }
@@ -117,6 +117,7 @@ public sealed class PosService : IPosService
             .Where(x =>
                 x.IsActive &&
                 (
+                    (filter.BrowseAvailable && queryText.Length == 0) ||
                     x.Barcode == queryText ||
                     EF.Functions.Like(x.MedicineCode, pattern) ||
                     EF.Functions.Like(x.BrandName, pattern) ||
@@ -132,6 +133,7 @@ public sealed class PosService : IPosService
                     (batch.ExpiresAt == null || batch.ExpiresAt >= businessDate)))
             .OrderByDescending(x => x.Barcode == queryText)
             .ThenBy(x => x.BrandName)
+            .ThenBy(x => x.Id)
             .Take(take)
             .Select(x => new
             {
