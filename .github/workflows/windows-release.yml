@@ -11,6 +11,11 @@ on:
         description: Darmaltoon release version
         required: false
         default: "1.0.13"
+      licensing_v2:
+        description: Require approved Licensing 2.0 release pins and Authenticode (authorized signing only)
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -78,7 +83,17 @@ jobs:
 
       - name: Build self-contained Windows installers
         shell: pwsh
-        run: ./scripts/build-windows-release.ps1 -Version $env:RELEASE_VERSION
+        env:
+          REQUIRE_LICENSING_V2: ${{ inputs.licensing_v2 || false }}
+          DARMALTOON_RELEASE_PUBLIC_KEY_B64: ${{ vars.DARMALTOON_RELEASE_PUBLIC_KEY_B64 }}
+          DARMALTOON_RELEASE_MINIMUM_VERSION: ${{ vars.DARMALTOON_RELEASE_MINIMUM_VERSION }}
+          DARMALTOON_SIGNING_CERT_THUMBPRINT: ${{ vars.DARMALTOON_SIGNING_CERT_THUMBPRINT }}
+        run: |
+          if ($env:REQUIRE_LICENSING_V2 -eq "true") {
+            ./scripts/build-windows-release.ps1 -Version $env:RELEASE_VERSION -RequireLicensingV2ReleasePins -RequireAuthenticode -RequireProductionKeys
+          } else {
+            ./scripts/build-windows-release.ps1 -Version $env:RELEASE_VERSION
+          }
 
       - name: Installer install-upgrade-uninstall smoke test
         shell: pwsh
