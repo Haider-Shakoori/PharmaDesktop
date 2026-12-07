@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.Versioning;
 using BusinessOS.Pharmacy.Application.Abstractions.Authentication;
 using BusinessOS.Pharmacy.Application.Abstractions.Backup;
@@ -20,6 +21,8 @@ public sealed class StandaloneMigrationPreparation(
     IClock clock)
 {
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private int _failures;
+    private long _lastFailure;
 
     public async Task<StandaloneMigrationSnapshot> PrepareAsync(
         string username, string password, CancellationToken ct = default)
@@ -31,10 +34,17 @@ public sealed class StandaloneMigrationPreparation(
                 ?? throw new InvalidOperationException("A confirmed standalone installation is required.");
             RequireOwner(identity);
             runtime.DemandWrite();
+            if (_failures >= 5 && Stopwatch.GetElapsedTime(_lastFailure) < TimeSpan.FromSeconds(30))
+                throw new InvalidOperationException("Try again in 30 seconds.");
             var owner = await new WindowsStandaloneV2AdminCredentials(administrators)
                 .VerifyAsync(identity, username, password, ct);
             if (owner is null)
+            {
+                _lastFailure = Stopwatch.GetTimestamp();
+                _failures = Math.Min(5, _failures + 1);
                 throw new UnauthorizedAccessException("Reconfirm the locally enrolled owner credentials.");
+            }
+            _failures = 0;
 
             RequireCurrent(identity);
             var created = await backups.CreateAsync(identity.TenantId, ct);
