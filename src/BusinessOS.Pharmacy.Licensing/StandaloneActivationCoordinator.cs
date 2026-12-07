@@ -174,6 +174,32 @@ public sealed class StandaloneActivationCoordinator(
         }
     }
 
+    /// <summary>Sign only a local migration-decision assertion with the
+    /// confirmed installation key. This does not request or authorize a transfer.</summary>
+    internal async Task<byte[]> SignMigrationDecisionAsync(
+        StandaloneEntitlement expected, string payload, CancellationToken ct)
+    {
+        await _gate.WaitAsync(ct);
+        try
+        {
+            using var key = await OpenExistingAsync(ct);
+            var saved = store.Load(key) ?? throw new CryptographicException("No confirmed standalone activation exists.");
+            var current = saved.Entitlement;
+            var now = clock.UtcNow.ToUnixTimeSeconds();
+            if (saved.Denied || current.SetupConfirmation is null || current.DatabaseId is null ||
+                current.TenantId != expected.TenantId || current.SubscriptionId != expected.SubscriptionId ||
+                current.LicenseId != expected.LicenseId || current.LicenseVersion != expected.LicenseVersion ||
+                current.ActivationId != expected.ActivationId || current.DeviceId != expected.DeviceId ||
+                current.DatabaseId != expected.DatabaseId || current.Revision != expected.Revision ||
+                current.Token != expected.Token || now < saved.LastTrustedTime || now >= current.ExpiresAt ||
+                !payload.StartsWith("darmaltoon.standalone.migration-decision.v1\n", StringComparison.Ordinal) ||
+                payload.Length > 2048)
+                throw new CryptographicException("A current matching confirmed standalone activation is required.");
+            return key.Sign(payload);
+        }
+        finally { _gate.Release(); }
+    }
+
     private async Task<WindowsStandaloneDeviceKey> OpenExistingAsync(CancellationToken cancellationToken)
     {
         if (!File.Exists(paths.InstallationIdPath) ||
