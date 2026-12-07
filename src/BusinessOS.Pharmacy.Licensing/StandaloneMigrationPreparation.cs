@@ -1,0 +1,102 @@
+using System.Runtime.Versioning;
+using BusinessOS.Pharmacy.Application.Abstractions.Authentication;
+using BusinessOS.Pharmacy.Application.Abstractions.Backup;
+using BusinessOS.Pharmacy.Application.Abstractions.Persistence;
+using BusinessOS.Pharmacy.Application.Abstractions.Time;
+
+namespace BusinessOS.Pharmacy.Licensing;
+
+/// <summary>
+/// Local preparation only. A verified SQLite backup is not a normalized
+/// cloud import, customer consent receipt, or authorization to change edition.
+/// This service has no network or cloud-sync dependency.
+/// </summary>
+[SupportedOSPlatform("windows")]
+public sealed class StandaloneMigrationPreparation(
+    StandaloneRuntimeLicense runtime,
+    IStandaloneAdminBootstrapStore administrators,
+    IUserSessionService sessions,
+    ILocalBackupService backups,
+    IClock clock)
+{
+    private readonly SemaphoreSlim _gate = new(1, 1);
+
+    public async Task<StandaloneMigrationSnapshot> PrepareAsync(
+        string username, string password, CancellationToken ct = default)
+    {
+        await _gate.WaitAsync(ct);
+        try
+        {
+            var identity = runtime.Identity
+                ?? throw new InvalidOperationException("A confirmed standalone installation is required.");
+            RequireOwner(identity);
+            runtime.DemandWrite();
+            var owner = await new WindowsStandaloneV2AdminCredentials(administrators)
+                .VerifyAsync(identity, username, password, ct);
+            if (owner is null)
+                throw new UnauthorizedAccessException("Reconfirm the locally enrolled owner credentials.");
+
+            RequireCurrent(identity);
+            var created = await backups.CreateAsync(identity.TenantId, ct);
+            var checkedBackup = await backups.VerifyAsync(created.FullPath, identity.TenantId, ct);
+            if (!checkedBackup.IsValid || checkedBackup.Backup is not { } verified)
+                throw new InvalidOperationException("The migration preparation backup could not be verified.");
+
+            RequireCurrent(identity);
+            if (!StringComparer.OrdinalIgnoreCase.Equals(created.Sha256, verified.Sha256) ||
+                created.DatabaseInstanceId != verified.DatabaseInstanceId || created.Length != verified.Length)
+                throw new InvalidOperationException("The prepared backup changed during verification.");
+
+            return StandaloneMigrationSnapshot.FromVerified(identity, verified, clock.UtcNow);
+        }
+        finally { _gate.Release(); }
+    }
+
+    private void RequireOwner(StandaloneEntitlement identity)
+    {
+        var session = sessions.Current;
+        if (session is null || session.UserId != "standalone-owner" ||
+            !session.Roles.Contains("owner") || session.TenantId != identity.TenantId ||
+            session.ActivationId != identity.ActivationId || session.DeviceId != identity.DeviceId)
+            throw new UnauthorizedAccessException("The confirmed standalone owner must be signed in.");
+    }
+
+    private void RequireCurrent(StandaloneEntitlement identity)
+    {
+        RequireOwner(identity);
+        runtime.DemandWrite();
+        var current = runtime.Identity;
+        if (current is null || current.TenantId != identity.TenantId ||
+            current.SubscriptionId != identity.SubscriptionId || current.LicenseId != identity.LicenseId ||
+            current.LicenseVersion != identity.LicenseVersion || current.Revision != identity.Revision ||
+            current.ActivationId != identity.ActivationId || current.DeviceId != identity.DeviceId ||
+            current.DatabaseId != identity.DatabaseId)
+            throw new InvalidOperationException("The installation changed during migration preparation.");
+    }
+}
+
+/// <summary>
+/// Local backup evidence only. BackupSha256 is a file checksum, not the
+/// normalized cross-platform source manifest digest. Do not upload this
+/// snapshot or treat it as proof of completed reconciliation.
+/// </summary>
+public sealed record StandaloneMigrationSnapshot(
+    string TenantId, string SubscriptionId, int Revision, string ActivationId,
+    Guid DatabaseId, string BackupSha256, long BackupLength,
+    string LatestMigration, DateTimeOffset PreparedAt)
+{
+    public static StandaloneMigrationSnapshot FromVerified(
+        StandaloneEntitlement identity, LocalBackupSnapshot backup, DateTimeOffset now)
+    {
+        if (identity.DatabaseId is not { } databaseId || databaseId == Guid.Empty ||
+            !backup.IsVerified || backup.TenantId != identity.TenantId ||
+            backup.DatabaseInstanceId != databaseId || backup.Length <= 0 ||
+            backup.Sha256.Length != 64 || !backup.Sha256.All(Uri.IsHexDigit) ||
+            string.IsNullOrWhiteSpace(backup.LatestMigration) ||
+            now.ToUnixTimeSeconds() < identity.IssuedAt || now.ToUnixTimeSeconds() >= identity.ExpiresAt)
+            throw new InvalidOperationException("Backup evidence does not match the current confirmed installation.");
+
+        return new(identity.TenantId, identity.SubscriptionId, identity.Revision, identity.ActivationId,
+            databaseId, backup.Sha256.ToLowerInvariant(), backup.Length, backup.LatestMigration, now);
+    }
+}
