@@ -114,6 +114,8 @@ public sealed class BranchProductBatchLinkageLedger(
                 row.Id == 1 && row.TenantId == local.TenantId && row.DatabaseInstanceId == local.DatabaseInstanceId, ct) ||
             !await db.Set<StockLocationEntity>().AsNoTracking().AnyAsync(row =>
                 row.Id == local.StockLocationId && row.BranchId == local.BranchId && row.IsActive && row.Branch.IsActive, ct) ||
+            !await db.Set<MedicineEntity>().AsNoTracking().AnyAsync(
+                row => row.Id == batch.MedicineId && row.IsActive, ct) ||
             await db.Set<ProductBatchEntity>().AsNoTracking().AnyAsync(row =>
                 EF.Functions.Collate(row.Id, "NOCASE") == local.LocalBatchId ||
                 (row.MedicineId == batch.MedicineId && row.StockLocationId == batch.StockLocationId &&

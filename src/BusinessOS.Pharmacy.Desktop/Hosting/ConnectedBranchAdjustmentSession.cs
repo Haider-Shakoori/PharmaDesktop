@@ -16,6 +16,7 @@ namespace BusinessOS.Pharmacy.Desktop.Hosting;
 internal sealed class ConnectedBranchAdjustmentSession(
     IDbContextFactory<PharmacyDbContext> factory, IBranchCloudSyncTransport transport,
     IBranchBatchIdentitySource serverIdentity, IBranchProductBatchEvidenceVerifier linkProof, ISignedDesktopSessionVerifier signedSessions,
+    IScopedBranchBatchImportSource importSource,
     IClock clock, Func<Guid> verifiedDatabase, string signingPublicKey)
 {
     private readonly ConnectedBranchAdjustmentAuthority _authority = new(signedSessions,
@@ -30,6 +31,19 @@ internal sealed class ConnectedBranchAdjustmentSession(
         _authority.Select(branchId, signedGrant, activationLease, accessToken);
 
     public void Clear() => _authority.Clear();
+
+    public async Task<ScopedBranchBatchImportOutcome> ImportBranchBatchAsync(
+        string exactServerBatchId, CancellationToken ct = default)
+    {
+        var metadata = new MetadataAuthority(_authority);
+        var ledger = new BranchProductBatchLinkageLedger(factory, metadata, linkProof, enabled: true);
+        var importer = new ScopedBranchBatchImporter(factory, ledger, importSource, enabled: true);
+        try
+        {
+            return await importer.ImportInactiveBalanceAsync(metadata.Capture(), exactServerBatchId, ct).ConfigureAwait(false);
+        }
+        catch (UnauthorizedAccessException) { return ScopedBranchBatchImportOutcome.Unavailable; }
+    }
 
     public async Task<BranchInventoryAdjustmentResult> ProcessAsync(
         BranchInventoryPendingAdjustment pending, CancellationToken ct = default)

@@ -21,6 +21,9 @@ public sealed class BranchProductBatchLinkageLedgerTests
     [InlineData("scope-generation")]
     [InlineData("guard-commit")]
     [InlineData("default-off")]
+    [InlineData("scoped-import")]
+    [InlineData("scoped-import-positive-balance")]
+    [InlineData("scoped-import-existing-unlinked")]
     [InlineData("new-batch-origin")]
     [InlineData("new-batch-origin-rollback")]
     [InlineData("new-batch-origin-collision")]
@@ -92,6 +95,42 @@ public sealed class BranchProductBatchLinkageLedgerTests
             var proof = new BranchProductBatchEvidence(
                 scenario == "original-lineage" ? BranchProductBatchEvidenceKind.VerifiedOriginalLineage :
                 BranchProductBatchEvidenceKind.AuditedExplicitReconciliation, "backend-456", "audit-123");
+
+            if (scenario.StartsWith("scoped-import", StringComparison.Ordinal))
+            {
+                var expected = scenario switch
+                {
+                    "scoped-import-positive-balance" => ScopedBranchBatchImportOutcome.RequiresStockReconciliation,
+                    "scoped-import-existing-unlinked" => ScopedBranchBatchImportOutcome.Unavailable,
+                    _ => ScopedBranchBatchImportOutcome.Imported,
+                };
+                var created = expected == ScopedBranchBatchImportOutcome.Imported;
+                var positive = expected == ScopedBranchBatchImportOutcome.RequiresStockReconciliation;
+                var id = scenario == "scoped-import-existing-unlinked" ? "batch" : "scoped-import";
+                var candidate = new ScopedBranchBatchImport(
+                    mapping with { Local = local with { LocalBatchId = id } },
+                    proof with { Kind = BranchProductBatchEvidenceKind.VerifiedOriginalLineage },
+                    "med", "scoped-new", null, null, null, "active",
+                    positive ? 5m : 0m, positive ? 5m : 0m, 1m, null, initial, initial);
+                var importer = new ScopedBranchBatchImporter(new FixtureDbFactory(guarded), ledger,
+                    new FixtureImportSource(candidate), enabled: true);
+
+                Assert.Equal(expected, await importer.ImportInactiveBalanceAsync(grant, mapping.ServerProductBatchId));
+                if (created)
+                    Assert.Equal(ScopedBranchBatchImportOutcome.AlreadyPresent,
+                        await importer.ImportInactiveBalanceAsync(grant, mapping.ServerProductBatchId));
+
+                await using var verifyDb = new SqliteConnection(connectionString);
+                await verifyDb.OpenAsync();
+                await using var checkImport = verifyDb.CreateCommand();
+                checkImport.CommandText = "SELECT COUNT(*) FROM product_batches WHERE id='scoped-import'";
+                Assert.Equal(created ? 1L : 0L, Assert.IsType<long>(await checkImport.ExecuteScalarAsync()));
+                checkImport.CommandText = "SELECT available_quantity FROM product_batches WHERE id='batch'";
+                Assert.Equal("7", (await checkImport.ExecuteScalarAsync())?.ToString());
+                checkImport.CommandText = "SELECT status || ':' || idempotency_key FROM cloud_sync_outbox";
+                Assert.Equal("pending:original-key", await checkImport.ExecuteScalarAsync());
+                return;
+            }
 
             if (scenario.StartsWith("new-batch-origin", StringComparison.Ordinal))
             {
@@ -206,6 +245,13 @@ public sealed class BranchProductBatchLinkageLedgerTests
             if (!authorized || Revoked || evidence.BackendIdentityReference != "backend-456" || evidence.LocalAuditReference != "audit-123")
                 throw new InvalidOperationException("Fixture evidence denied.");
         }
+    }
+
+    private sealed class FixtureImportSource(ScopedBranchBatchImport candidate) : IScopedBranchBatchImportSource
+    {
+        public Task<ScopedBranchBatchImport?> ReadVerifiedAsync(BranchStockMetadataGrant grant, string serverBatchId,
+            CancellationToken ct) => Task.FromResult<ScopedBranchBatchImport?>(
+                candidate.Mapping.ServerProductBatchId == serverBatchId ? candidate : null);
     }
 
     private sealed class FixtureDbFactory(DbContextOptions<PharmacyDbContext> options) : IDbContextFactory<PharmacyDbContext>
