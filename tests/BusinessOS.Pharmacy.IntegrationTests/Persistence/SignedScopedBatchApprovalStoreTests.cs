@@ -12,6 +12,8 @@ public sealed class SignedScopedBatchApprovalStoreTests
 {
     [Theory]
     [InlineData("valid")]
+    [InlineData("renewed")]
+    [InlineData("renewal-remap")]
     [InlineData("revoked")]
     [InlineData("expired")]
     [InlineData("device")]
@@ -48,6 +50,24 @@ public sealed class SignedScopedBatchApprovalStoreTests
                 HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
             store.Save(grant, payload, signature);
             store.Save(grant, payload, signature);
+            if (scenario is "renewed" or "renewal-remap")
+            {
+                authority.Context = authority.Context with { TrustedNow = now.AddMinutes(4) };
+                var renewed = approval with { IssuedAt = now.AddMinutes(4), ExpiresAt = now.AddMinutes(9) };
+                if (scenario == "renewal-remap") renewed = renewed with { Ticket = ticket with { LocalMedicineId = "different" } };
+                var nextPayload = JsonSerializer.Serialize(renewed);
+                var nextSignature = Convert.ToBase64String(signer.SignData(Encoding.UTF8.GetBytes(nextPayload),
+                    HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
+                if (scenario == "renewal-remap")
+                {
+                    Assert.Throws<UnauthorizedAccessException>(() => store.Save(grant, nextPayload, nextSignature));
+                    Assert.Equal(ticket, store.ReadAuthorized(grant, mapping.ServerProductBatchId));
+                    return;
+                }
+                store.Save(grant, nextPayload, nextSignature);
+                Assert.Throws<UnauthorizedAccessException>(() => store.Save(grant, payload, signature));
+                authority.Context = authority.Context with { TrustedNow = now.AddMinutes(6) };
+            }
 
             // A new instance must verify durable bytes, not use the previously accepted object.
             if (scenario == "revoked") authority.Context = authority.Context with { ActiveSourceRecords = new HashSet<string>() };
@@ -67,7 +87,7 @@ public sealed class SignedScopedBatchApprovalStoreTests
                 command.ExecuteNonQuery();
             }
             store = new(cs, pem, authority, enabled: scenario != "default-off");
-            if (scenario == "valid")
+            if (scenario is "valid" or "renewed")
             {
                 Assert.Equal(ticket, store.ReadAuthorized(grant, mapping.ServerProductBatchId));
                 store.DemandVerifiedOrigin(grant, mapping, evidence, new string('C', 64));

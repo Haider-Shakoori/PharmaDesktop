@@ -133,14 +133,18 @@ public sealed class BranchProductBatchLinkageLedger(
             // Legacy pending payloads may lack trustworthy ownership. Do not guess which
             // medicine/batch they affect. Block the baseline while any unresolved work exists.
             if (await db.Set<CloudSyncOutboxEntity>().AsNoTracking().AnyAsync(
-                    row => row.Status != "synced" && row.Status != "dismissed", ct))
+                    row => row.Status != "synced", ct))
                 throw new ScopedBatchReconciliationPendingException();
             using var pending = tx.Connection!.CreateCommand();
             pending.Transaction = tx;
             pending.CommandText = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='branch_inventory_pending_adjustments'";
             if (await pending.ExecuteScalarAsync(ct) is not null)
             {
-                pending.CommandText = "SELECT 1 FROM branch_inventory_pending_adjustments LIMIT 1";
+                pending.CommandText = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='branch_inventory_adjustment_acceptances'";
+                var hasAcceptances = await pending.ExecuteScalarAsync(ct) is not null;
+                pending.CommandText = "SELECT 1 FROM branch_inventory_pending_adjustments p" +
+                    (hasAcceptances ? " WHERE NOT EXISTS (SELECT 1 FROM branch_inventory_adjustment_acceptances a WHERE a.idempotency_key=p.idempotency_key)" : "") +
+                    " LIMIT 1";
                 if (await pending.ExecuteScalarAsync(ct) is not null)
                     throw new ScopedBatchReconciliationPendingException();
             }

@@ -54,8 +54,33 @@ public sealed class SignedScopedBatchApprovalStore(string connectionString, stri
             command.Parameters.AddWithValue("$payload", payload);
             command.Parameters.AddWithValue("$signature", signature);
             command.ExecuteNonQuery();
-            command.CommandText = "SELECT payload FROM scoped_batch_approvals WHERE approval_key=$key";
-            if (command.ExecuteScalar() as string != payload) throw Denied();
+            command.CommandText = "SELECT payload,signature FROM scoped_batch_approvals WHERE approval_key=$key";
+            string oldPayload, oldSignature;
+            using (var row = command.ExecuteReader())
+            {
+                if (!row.Read()) throw Denied();
+                oldPayload = row.GetString(0);
+                oldSignature = row.GetString(1);
+            }
+            if (oldPayload != payload)
+            {
+                // Renewal may extend time, never change the approved identities or bytes.
+                // Preserve the old signed document for audit and reject older replay.
+                var oldTime = JsonSerializer.Deserialize<SignedScopedBatchApproval>(oldPayload, Json)?.IssuedAt ?? throw Denied();
+                var old = Verify(grant, current with { TrustedNow = oldTime }, oldPayload, oldSignature);
+                if (approved.IssuedAt <= old.IssuedAt || approved.ExpiresAt <= old.ExpiresAt ||
+                    approved != (old with { IssuedAt = approved.IssuedAt, ExpiresAt = approved.ExpiresAt })) throw Denied();
+                command.CommandText = """
+                    CREATE TABLE IF NOT EXISTS scoped_batch_approval_history (
+                        approval_key TEXT NOT NULL, payload TEXT NOT NULL, signature TEXT NOT NULL,
+                        PRIMARY KEY(approval_key,payload));
+                    INSERT INTO scoped_batch_approval_history VALUES ($key,$oldPayload,$oldSignature);
+                    UPDATE scoped_batch_approvals SET payload=$payload,signature=$signature WHERE approval_key=$key;
+                    """;
+                command.Parameters.AddWithValue("$oldPayload", oldPayload);
+                command.Parameters.AddWithValue("$oldSignature", oldSignature);
+                command.ExecuteNonQuery();
+            }
             tx.Commit();
             return true;
         });

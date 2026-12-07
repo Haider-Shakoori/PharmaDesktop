@@ -111,7 +111,7 @@ public sealed class BranchProductBatchLinkageLedgerTests
                 var expected = scenario switch
                 {
                     "scoped-import-positive-balance" or "scoped-import-positive-pending" => ScopedBranchBatchImportOutcome.RequiresStockReconciliation,
-                    "scoped-import-existing-unlinked" => ScopedBranchBatchImportOutcome.Unavailable,
+                    "scoped-import-existing-unlinked" => ScopedBranchBatchImportOutcome.RequiresStockReconciliation,
                     _ => ScopedBranchBatchImportOutcome.Imported,
                 };
                 var created = expected == ScopedBranchBatchImportOutcome.Imported;

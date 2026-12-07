@@ -54,12 +54,19 @@ public sealed class ScopedBranchBatchImporter(
             return ScopedBranchBatchImportOutcome.RequiresStockReconciliation;
 
         await using var db = await factory.CreateDbContextAsync(ct).ConfigureAwait(false);
-        if (await db.Set<ProductBatchEntity>().AsNoTracking().AnyAsync(
-            row => EF.Functions.Collate(row.Id, "NOCASE") == local.LocalBatchId, ct).ConfigureAwait(false))
+        var existing = await db.Set<ProductBatchEntity>().AsNoTracking().SingleOrDefaultAsync(
+            row => EF.Functions.Collate(row.Id, "NOCASE") == local.LocalBatchId, ct).ConfigureAwait(false);
+        if (existing is not null)
         {
+            if (existing.Id != local.LocalBatchId || existing.MedicineId != origin.LocalMedicineId)
+                return ScopedBranchBatchImportOutcome.RequiresStockReconciliation;
             var recorded = await ledger.ResolveAsync(grant, local, ct).ConfigureAwait(false);
-            return recorded == link ? ScopedBranchBatchImportOutcome.AlreadyPresent : ScopedBranchBatchImportOutcome.Unavailable;
+            return recorded == link ? ScopedBranchBatchImportOutcome.AlreadyPresent : ScopedBranchBatchImportOutcome.RequiresStockReconciliation;
         }
+        if (await db.Set<ProductBatchEntity>().AsNoTracking().AnyAsync(row =>
+            row.MedicineId == origin.LocalMedicineId && row.StockLocationId == local.StockLocationId &&
+            row.BatchKey == origin.BatchKey, ct).ConfigureAwait(false))
+            return ScopedBranchBatchImportOutcome.RequiresStockReconciliation;
         if (!await db.Set<MedicineEntity>().AsNoTracking().AnyAsync(
             row => row.Id == origin.LocalMedicineId && row.IsActive, ct).ConfigureAwait(false))
             return ScopedBranchBatchImportOutcome.Unavailable;
