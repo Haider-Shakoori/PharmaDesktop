@@ -79,6 +79,32 @@ public sealed class BranchBatchApprovalTransportTests
         Assert.Equal(attempts[0], attempts[1]);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Revocation_is_duplicate_safe_and_requires_the_exact_receipt(bool valid)
+    {
+        var scope = new BranchSyncScope("tenant", "actor", "activation", Id, new string('a', 64), [Id], false);
+        var calls = 0;
+        using var client = new CloudSyncClient(new CloudSyncOptions("https://darmaltoon.com"), new Handler(request =>
+        {
+            calls++;
+            Assert.Equal(HttpMethod.Post, request.Method);
+            Assert.EndsWith($"/{Id}/revoke", request.RequestUri!.AbsolutePath);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(JsonSerializer.Serialize(new { data = new { source_record = valid ? Id : "other", revoked = true } })),
+            };
+        }));
+        if (valid)
+        {
+            await client.RevokeBatchImportApprovalAsync("synthetic", scope, Id);
+            await client.RevokeBatchImportApprovalAsync("synthetic", scope, Id);
+            Assert.Equal(2, calls);
+        }
+        else await Assert.ThrowsAsync<CloudSyncAuthorizationException>(() => client.RevokeBatchImportApprovalAsync("synthetic", scope, Id));
+    }
+
     private sealed class Handler(Func<HttpRequestMessage, HttpResponseMessage> response) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) => Task.FromResult(response(request));

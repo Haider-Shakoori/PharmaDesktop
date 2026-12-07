@@ -1,0 +1,40 @@
+{
+  "public_key": "qS1RK1qB7xFVzRrlhokK/u/mVd+7MtBWqv9ioiUCTqY=",
+  "token": "v1.eyJQcm90b2NvbCI6ImRlc2t0b3Bfc2NvcGVkX2JhdGNoX2FwcHJvdmFsX3YxIiwiU291cmNlUmVjb3JkIjoiMDFNOThUSEZRMEJSUTk3WVZWME1CUTVRMVoiLCJVc2VySWQiOiIxIiwiQWN0aXZhdGlvbklkIjoiMDFtOTh0aGZwMWR2c3BjY3JwMnNwNTcxeDEiLCJEZXZpY2VJZCI6IjExMTExMTExLTExMTEtNDExMS04MTExLTExMTExMTExMTExMSIsIlNjb3BlUmV2aXNpb24iOiJkYjgwMDllMWFjYThhNGU2Y2Y4MGYxNzQ3OTc1YTgxNGZlNzEzMmRjYmIzNGZiYTBkMGZlN2MzNDU1ZGQwZWZlIiwiSXNzdWVkQXQiOiIyMDI2LTEyLTA3VDE3OjU5OjAzLjAwMDAwMFoiLCJFeHBpcmVzQXQiOiIyMDI2LTEyLTA3VDE4OjA0OjAzLjAwMDAwMFoiLCJUaWNrZXQiOnsiTWFwcGluZyI6eyJMb2NhbCI6eyJUZW5hbnRJZCI6IjAxTTk4VEhGOTBQMTNXQUNSMTVIMEJCUThNIiwiRGF0YWJhc2VJbnN0YW5jZUlkIjoiNDQ0NDQ0NDQtMjIyMi00MzMzLTg0NDQtNTU1NTU1NTU1NTU1IiwiQnJhbmNoSWQiOiIwMW05OHRoZm41ZDhxMWFndGd5dHl0cW04dyIsIlN0b2NrTG9jYXRpb25JZCI6IjAxbTk4dGhmbjYxMnJwN3poMGc3NHg1cWUxIiwiTG9jYWxCYXRjaElkIjoiMTExMTExMTEtMjIyMi00MzMzLTg0NDQtNTU1NTU1NTU1NTU1In0sIlNlcnZlclByb2R1Y3RCYXRjaElkIjoiMDFtOTh0aGZudnJjMGI2bWhqYTJ2djI0M2IiLCJSZWNvbmNpbGlhdGlvblJlZmVyZW5jZSI6IjAxTTk4VEhGUTBCUlE5N1lWVjBNQlE1UTFaIn0sIkV2aWRlbmNlIjp7IktpbmQiOjIsIkJhY2tlbmRJZGVudGl0eVJlZmVyZW5jZSI6IjAxbTk4dGhmbnZyYzBiNm1oamEydnYyNDNiIiwiTG9jYWxBdWRpdFJlZmVyZW5jZSI6IjAxTTk4VEhGUTBCUlE5N1lWVjBNQlE1UTFaIn0sIlNlcnZlck1lZGljaW5lSWQiOiIwMW05OHRoZm5zN3lneWdqZnY5aHB2NzZwayIsIkxvY2FsTWVkaWNpbmVJZCI6IjIyMjIyMjIyLTIyMjItNDMzMy04NDQ0LTU1NTU1NTU1NTU1NSIsIlJlbW90ZUpzb25TaGEyNTYiOiIyRTE0Q0M3QUY2MUNFNjA3MzhBNzgwNDk2M0EyOTBGQjNBNzExOUQ4MjdCODM0RUNCRUQ2QkQ3RDM5QjU5OEQ1IiwiQ3Vyc29yQmVmb3JlIjpudWxsfSwiQmF0Y2hDb250ZW50U2hhMjU2IjoiQjYwMDU2RkYyMzYzQ0JGNzBCOTY5MTI5Njg0REJEOEQxMDY0NTQ1MzZFNkZCNzYzOTM0OTc1NTAwRDlGNzk2RiJ9.t8UJ-WCApwa8seEhGvI8ynmtwDUEgwPB3jYH2CHCiGP5xDf_9ohLPkOXIqW4bsRw6VOtuVyY2ua3dpg9hs4BAQ",
+  "expected": {
+    "Protocol": "desktop_scoped_batch_approval_v1",
+    "SourceRecord": "01M98THFQ0BRQ97YVV0MBQ5Q1Z",
+    "UserId": "1",
+    "ActivationId": "01m98thfp1dvspccrp2sp571x1",
+    "DeviceId": "11111111-1111-4111-8111-111111111111",
+    "ScopeRevision": "db8009e1aca8a4e6cf80f1747975a814fe7132dcbb34fba0d0fe7c3455dd0efe",
+    "IssuedAt": "2026-12-07T17:59:03.000000Z",
+    "ExpiresAt": "2026-12-07T18:04:03.000000Z",
+    "Ticket": {
+      "Mapping": {
+        "Local": {
+          "TenantId": "01M98THF90P13WACR15H0BBQ8M",
+          "DatabaseInstanceId": "44444444-2222-4333-8444-555555555555",
+          "BranchId": "01m98thfn5d8q1agtgytytqm8w",
+          "StockLocationId": "01m98thfn612rp7zh0g74x5qe1",
+          "LocalBatchId": "11111111-2222-4333-8444-555555555555"
+        },
+        "ServerProductBatchId": "01m98thfnvrc0b6mhja2vv243b",
+        "ReconciliationReference": "01M98THFQ0BRQ97YVV0MBQ5Q1Z"
+      },
+      "Evidence": {
+        "Kind": 2,
+        "BackendIdentityReference": "01m98thfnvrc0b6mhja2vv243b",
+        "LocalAuditReference": "01M98THFQ0BRQ97YVV0MBQ5Q1Z"
+      },
+      "ServerMedicineId": "01m98thfns7ygygjfv9hpv76pk",
+      "LocalMedicineId": "22222222-2222-4333-8444-555555555555",
+      "RemoteJsonSha256": "2E14CC7AF61CE60738A7804963A290FB3A7119D827B834ECBED6BD7D39B598D5",
+      "CursorBefore": null
+    },
+    "BatchContentSha256": "B60056FF2363CBF70B969129684DBD8D106454536E6FB763934975500D9F796F"
+  },
+  "remote_payload_json": "{\"id\":\"01m98thfnvrc0b6mhja2vv243b\",\"medicine_id\":\"01m98thfns7ygygjfv9hpv76pk\",\"supplier_id\":null,\"purchase_order_id\":null,\"goods_receipt_id\":null,\"branch_id\":\"01m98thfn5d8q1agtgytytqm8w\",\"stock_location_id\":\"01m98thfn612rp7zh0g74x5qe1\",\"batch_number\":\"SAME\",\"batch_key\":\"SAME\",\"manufactured_at\":null,\"expires_at\":null,\"available_quantity\":\"10.0000\",\"received_quantity\":\"10.0000\",\"sale_price\":\"5.0000\",\"purchase_cost\":\"3.0000\",\"status\":\"active\",\"last_movement_at\":null,\"is_deleted\":false,\"server_created_at\":\"2026-12-07T17:59:03.000000Z\",\"server_updated_at\":\"2026-12-07T17:59:03.000000Z\"}",
+  "batch_content_json": "{\"Id\":\"11111111-2222-4333-8444-555555555555\",\"MedicineId\":\"22222222-2222-4333-8444-555555555555\",\"SupplierId\":null,\"PurchaseOrderId\":null,\"GoodsReceiptId\":null,\"BranchId\":\"01m98thfn5d8q1agtgytytqm8w\",\"StockLocationId\":\"01m98thfn612rp7zh0g74x5qe1\",\"BatchNumber\":\"SAME\",\"BatchKey\":\"SAME\",\"ManufacturedAt\":null,\"ExpiresAt\":null,\"Status\":\"active\",\"ReceivedQuantity\":10,\"AvailableQuantity\":10,\"PurchaseCost\":3,\"SalePrice\":5,\"LastMovementAt\":null,\"CreatedAt\":\"2026-12-07T17:59:03+00:00\",\"UpdatedAt\":\"2026-12-07T17:59:03+00:00\"}",
+  "generated_by": "Haider-Shakoori/Pharmacy@90e594a; GitHub Actions 47885163973; synthetic fixture, no private key"
+}

@@ -24,6 +24,20 @@ internal sealed class ConnectedBranchAdjustmentSession(
     private readonly ConnectedBranchAdjustmentAuthority _authority = new(signedSessions,
         new DesktopOfflineBranchGrantVerifier(signingPublicKey), clock, verifiedDatabase);
 
+    internal static ConnectedBranchAdjustmentSession WithLiveApprovals(
+        IDbContextFactory<PharmacyDbContext> database, CloudSyncClient cloud, ISignedDesktopSessionVerifier sessions,
+        IClock trustedClock, Func<Guid> databaseIdentity, string publicKey, string approvalConnectionString,
+        bool enabled = false, bool reconcileBalances = false) =>
+        new(database, cloud, cloud, new NoImplicitApproval(), sessions, new NoImplicitApproval(), trustedClock,
+            databaseIdentity, publicKey, cloud, approvalConnectionString, enabled, reconcileBalances);
+
+    private sealed class NoImplicitApproval : IBranchProductBatchEvidenceVerifier, IScopedBatchOriginTicketStore
+    {
+        public ScopedBatchOriginTicket? ReadAuthorized(BranchStockMetadataGrant grant, string exactServerBatchId) => null;
+        public void DemandVerified(BranchStockMetadataGrant grant, BranchProductBatchMapping mapping, BranchProductBatchEvidence evidence) =>
+            throw new UnauthorizedAccessException("Use the explicitly selected current administrator approval.");
+    }
+
     public IBranchInventoryWriteAuthority InventoryAuthority => _authority;
 
     public IBranchInventoryAdjustmentStagingProtection BuildStagingProtection() =>

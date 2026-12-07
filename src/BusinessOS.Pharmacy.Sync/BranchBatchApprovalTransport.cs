@@ -6,7 +6,10 @@ namespace BusinessOS.Pharmacy.Sync;
 
 public sealed record BranchBatchApprovalExpectation(BranchSyncScope Scope, Guid DatabaseInstanceId,
     string DeviceId, string StockLocationId, string ServerBatchId);
-public sealed record BranchBatchApprovalEnvelope(string SourceRecord, string ApprovalToken);
+public sealed record BranchBatchApprovalEnvelope(string SourceRecord, string ApprovalToken)
+{
+    public override string ToString() => "[Signed branch batch approval]";
+}
 public sealed record BranchBatchApprovalProposal(string RequestKey, string LocalBatchId, string LocalMedicineId,
     string ServerMedicineId, string RemotePayloadJson, string BatchContentJson, string? CursorBefore);
 
@@ -16,6 +19,7 @@ public interface IBranchBatchApprovalTransport
         BranchBatchApprovalExpectation expected, string sourceRecord, CancellationToken ct = default);
     Task<BranchBatchApprovalEnvelope> ApproveBatchImportAsync(string accessToken,
         BranchBatchApprovalExpectation expected, BranchBatchApprovalProposal proposal, CancellationToken ct = default);
+    Task RevokeBatchImportApprovalAsync(string accessToken, BranchSyncScope scope, string sourceRecord, CancellationToken ct = default);
 }
 
 public sealed partial class CloudSyncClient
@@ -31,6 +35,39 @@ public sealed partial class CloudSyncClient
     public Task<BranchBatchApprovalEnvelope> ApproveBatchImportAsync(string accessToken,
         BranchBatchApprovalExpectation expected, BranchBatchApprovalProposal proposal, CancellationToken ct = default) =>
         BatchApprovalAsync(accessToken, expected, null, proposal, ct);
+
+    public async Task RevokeBatchImportApprovalAsync(string accessToken, BranchSyncScope scope, string sourceRecord,
+        CancellationToken ct = default)
+    {
+        if (!ExactUlid(scope.BranchId) || !ExactUlid(sourceRecord)) throw ApprovalDenied();
+        using var request = CreateRequest(HttpMethod.Post,
+            $"api/v1/desktop/branches/{scope.BranchId}/batch-import-approvals/{sourceRecord}/revoke", accessToken, scope.Revision);
+        using var response = await SendAsync(request, ct).ConfigureAwait(false);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(_options.TimeoutSeconds));
+        try
+        {
+            await using var stream = await response.Content.ReadAsStreamAsync(deadline.Token).ConfigureAwait(false);
+            var bytes = new byte[1025];
+            var total = 0;
+            while (true)
+            {
+                var count = await stream.ReadAsync(bytes.AsMemory(total), deadline.Token).ConfigureAwait(false);
+                if (count == 0) break;
+                total += count;
+                if (total > 1024) throw ApprovalDenied();
+            }
+            using var document = JsonDocument.Parse(bytes.AsMemory(0, total));
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object || root.EnumerateObject().Count() != 1 ||
+                !root.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object || data.EnumerateObject().Count() != 2 ||
+                !data.TryGetProperty("source_record", out var id) || id.ValueKind != JsonValueKind.String || id.GetString() != sourceRecord ||
+                !data.TryGetProperty("revoked", out var revoked) || revoked.ValueKind != JsonValueKind.True) throw ApprovalDenied();
+        }
+        catch (JsonException) { throw ApprovalDenied(); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        { throw new CloudSyncTransportException("The approval revocation response timed out. Retry the same source record.", true); }
+    }
 
     private async Task<BranchBatchApprovalEnvelope> BatchApprovalAsync(string accessToken,
         BranchBatchApprovalExpectation expected, string? sourceRecord, BranchBatchApprovalProposal? proposal, CancellationToken ct)

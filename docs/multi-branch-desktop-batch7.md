@@ -68,9 +68,9 @@ previous signed documents are retained and older replay is rejected.
 The approved product decision is to use the **existing tenant administrator
 permission** for ambiguous-mapping approval. In the backend's current branch
 assignment implementation this means an active pharmacy-wide administrator
-with `users.manage`, not simply a role display name. Approval issuance and its
-live adapter are still required; the signed store is not registered in normal
-startup and has no production issuer. The signature adapter uses the existing
+with `users.manage`, not simply a role display name. Default-off administrator
+issuance/revocation and the live adapter are implemented as described below.
+The signed store is not registered in normal startup. The signature adapter uses the existing
 pinned Ed25519 public key and accepts the backend OfflineLeaseSigner's v1 envelope;
 the approval payload has its own protocol discriminator and identity checks.
 
@@ -87,9 +87,8 @@ receipt/movement relationships rather than guessing their local identities.
 
 ### Outstanding closure work
 
-- Implement administrator approval issuance, revocation and the current-authority
-  adapter against the existing authenticated backend contracts before wiring
-  a producer to the durable store.
+- Integrate the administrator review UI and normal host registration with the
+  implemented approval issuance/revocation API and live authority adapter.
 - Integrate authenticated normal startup, branch selection/refresh/switch/logout
   with all operational service/database boundaries and normal scoped sync.
 - Wire real LAN host/terminal operations and signed offline grant enforcement;
@@ -102,3 +101,33 @@ receipt/movement relationships rather than guessing their local identities.
 
 No local build or test runner was used for this continuation. No rollout flag
 was enabled, installer published, deployment performed or customer license changed.
+
+## Administrator approval continuation
+
+The backend now exposes default-off explicit approval, current-read and revocation
+endpoints under `/api/v1/desktop/branches/{branch}/batch-import-approvals`.
+They require a current Windows session, current scope header, and an active
+pharmacy-wide administrator with `users.manage` (plus `inventory.adjust` for
+issuance/read). The approval records and signed issuance history are durable in
+the tenant database. Repeated requests retain their original request key and
+mapping; revocation never removes history or adjusts stock.
+
+The server checks both reviewed JSON snapshots against exact server batch and
+medicine IDs. It never resolves a medicine name or batch number into an identity.
+Unsupported purchasing/movement relationships are rejected. Current reads
+revalidate the approved identities and permissions but retain historical snapshot
+bytes, allowing linkage checks after an interrupted adjustment changes stock.
+The importer still compares the current scoped inventory bytes against the
+approved snapshot before materialization.
+
+`ConnectedBranchAdjustmentSession.ImportApprovedBranchBatchAsync` and
+`ProcessApprovedAsync` now connect the authenticated transport, live approval
+reads, durable signature verifier, and exact linkage ledger. Every use performs
+a fresh read; there is no cached-success fallback on denial or disconnection.
+Scope generation is checked before and after that read. These entry points remain
+opt-in and unregistered in normal startup. `DescribeImport` supplies deterministic
+review bytes, normalizing decimal scale without changing amounts.
+
+The earlier outstanding items for approval issuance and its live adapter are
+implemented at these explicit entry points. Administrator review UI and normal
+host registration remain part of the unfinished Desktop workflow integration.

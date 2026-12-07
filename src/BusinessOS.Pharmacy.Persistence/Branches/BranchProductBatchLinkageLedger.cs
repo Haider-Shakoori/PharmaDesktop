@@ -197,14 +197,34 @@ public sealed class BranchProductBatchLinkageLedger(
         db.ChangeTracker.AcceptAllChanges();
     }
 
+    // Review material only. The server administrator must explicitly approve these
+    // exact bytes; producing them grants no permission and records no linkage.
+    public static string DescribeImport(ScopedBranchBatchImport origin) => BatchContentJson(new ProductBatchEntity
+    {
+        Id = origin.Mapping.Local.LocalBatchId, MedicineId = origin.LocalMedicineId,
+        BranchId = origin.Mapping.Local.BranchId, StockLocationId = origin.Mapping.Local.StockLocationId,
+        BatchKey = origin.BatchKey, BatchNumber = origin.BatchNumber, ManufacturedAt = origin.ManufacturedAt,
+        ExpiresAt = origin.ExpiresAt, Status = origin.Status, ReceivedQuantity = origin.ReceivedQuantity,
+        AvailableQuantity = origin.AvailableQuantity, PurchaseCost = origin.PurchaseCost, SalePrice = origin.SalePrice,
+        CreatedAt = origin.ServerCreatedAt, UpdatedAt = origin.ServerUpdatedAt,
+    });
+
+    private static decimal Normalize(decimal value) => decimal.Parse(
+        value.ToString("0.############################", System.Globalization.CultureInfo.InvariantCulture),
+        System.Globalization.CultureInfo.InvariantCulture);
+
     private static string BatchContentDigest(ProductBatchEntity batch) =>
-        Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+        Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(BatchContentJson(batch))));
+
+    private static string BatchContentJson(ProductBatchEntity batch) => JsonSerializer.Serialize(new
         {
             batch.Id, batch.MedicineId, batch.SupplierId, batch.PurchaseOrderId, batch.GoodsReceiptId,
             batch.BranchId, batch.StockLocationId, batch.BatchNumber, batch.BatchKey, batch.ManufacturedAt,
-            batch.ExpiresAt, batch.Status, batch.ReceivedQuantity, batch.AvailableQuantity, batch.PurchaseCost,
-            batch.SalePrice, batch.LastMovementAt, batch.CreatedAt, batch.UpdatedAt,
-        })));
+            batch.ExpiresAt, batch.Status, ReceivedQuantity = Normalize(batch.ReceivedQuantity),
+            AvailableQuantity = Normalize(batch.AvailableQuantity), PurchaseCost = Normalize(batch.PurchaseCost),
+            SalePrice = batch.SalePrice is { } price ? (decimal?)Normalize(price) : null,
+            batch.LastMovementAt, batch.CreatedAt, batch.UpdatedAt,
+        });
 
     private static async Task<bool> PersistLinkAsync(SqliteTransaction tx, BranchProductBatchMapping mapping,
         BranchProductBatchEvidence evidence, CancellationToken ct)
