@@ -192,6 +192,58 @@ public sealed class StandaloneAdministratorBootstrapTests
         }
     }
 
+    [Fact]
+    public async Task Database_bootstrap_marker_blocks_legacy_initialization_even_without_licensing_files()
+    {
+        var root = Directory.CreateTempSubdirectory("darmaltoon-isolation-boundary-fixture-");
+        try
+        {
+            var paths = new ApplicationPaths(root.FullName);
+            await using var provider = new ServiceCollection().AddBusinessOSInfrastructure(paths)
+                .AddBusinessOSPersistence().BuildServiceProvider();
+            var store = new StandaloneAdminBootstrapStore(paths,
+                provider.GetRequiredService<IDbContextFactory<PharmacyDbContext>>(),
+                provider.GetRequiredService<BusinessOS.Pharmacy.Application.Abstractions.Time.IClock>());
+            Assert.False(StandaloneDatabaseBoundary.RequiresIsolatedHost(paths.DatabasePath));
+            await store.InitializeNewDatabaseAsync(Tenant, _ => [42, 86, 17]);
+            Assert.True(StandaloneDatabaseBoundary.RequiresIsolatedHost(paths.DatabasePath));
+            Assert.False(File.Exists(paths.ActivationStatePath));
+
+            var before = await File.ReadAllBytesAsync(paths.DatabasePath);
+            var legacy = provider.GetRequiredService<BusinessOS.Pharmacy.Application.Abstractions.Persistence.ILocalDatabaseInitializer>();
+            await Assert.ThrowsAsync<InvalidOperationException>(() => legacy.InitializeAsync(Tenant));
+            Assert.Equal(before, await File.ReadAllBytesAsync(paths.DatabasePath));
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Boundary_preserves_ordinary_legacy_databases_and_fails_closed_on_corruption()
+    {
+        var root = Directory.CreateTempSubdirectory("darmaltoon-legacy-boundary-fixture-");
+        try
+        {
+            var paths = new ApplicationPaths(root.FullName);
+            await using var provider = new ServiceCollection().AddBusinessOSInfrastructure(paths)
+                .AddBusinessOSPersistence().BuildServiceProvider();
+            var legacy = provider.GetRequiredService<BusinessOS.Pharmacy.Application.Abstractions.Persistence.ILocalDatabaseInitializer>();
+            await legacy.InitializeAsync(Tenant);
+            Assert.False(StandaloneDatabaseBoundary.RequiresIsolatedHost(paths.DatabasePath));
+            var corrupt = Path.Combine(root.FullName, "corrupt.sqlite");
+            await File.WriteAllTextAsync(corrupt, "not a SQLite database");
+            Assert.True(StandaloneDatabaseBoundary.RequiresIsolatedHost(corrupt));
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            root.Delete(recursive: true);
+        }
+    }
+
     private static (string Lease, string Grant, StandaloneAdminGrantVerifier Grants, SignedLeaseVerifier Leases, DateTimeOffset At)
         WindowsFixture(Key key)
     {
