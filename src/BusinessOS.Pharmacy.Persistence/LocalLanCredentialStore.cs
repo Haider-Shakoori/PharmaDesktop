@@ -212,7 +212,7 @@ public sealed class LocalLanCredentialStore : ILocalLanCredentialStore
         PharmacyDbContext context, string terminalId, string terminalSecret, string tenantId,
         CancellationToken cancellationToken)
     {
-        if (context.StandaloneWriteGuard is { } guard && !LocalTerminalService.AllowsStandaloneTerminal(guard))
+        if (!await LocalTerminalService.IsWithinStandaloneAllowanceAsync(context, terminalId, cancellationToken))
             return false;
 
         var terminal = await context.Set<RegisteredTerminalEntity>()
