@@ -4,6 +4,7 @@ using System.Net.Http;
 using System.Security.Authentication;
 using BusinessOS.Pharmacy.Application.Abstractions.Networking;
 using BusinessOS.Pharmacy.Application.Abstractions.Authentication;
+using BusinessOS.Pharmacy.Application.Abstractions.Backup;
 using BusinessOS.Pharmacy.Application.Abstractions.Administration;
 using BusinessOS.Pharmacy.Application.Abstractions.Licensing;
 using BusinessOS.Pharmacy.Application.Abstractions.Persistence;
@@ -112,6 +113,7 @@ public static class DesktopHost
                         services.AddSingleton<StandaloneInstallGate>();
                         services.AddSingleton<StandaloneOwnerSessionService>();
                         services.AddSingleton<IUserSessionService>(sp => sp.GetRequiredService<StandaloneOwnerSessionService>());
+                        services.AddSingleton<IStandaloneMigrationExporter, StandaloneMigrationExporter>();
                         services.AddSingleton<StandaloneMigrationPreparation>();
                         services.AddHostedService<StandaloneRuntimeWorker>();
                     }
