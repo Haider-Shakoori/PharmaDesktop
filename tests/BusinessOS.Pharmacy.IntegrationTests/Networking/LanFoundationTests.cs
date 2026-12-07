@@ -528,6 +528,37 @@ public sealed class LanFoundationTests
         }
     }
 
+    [Fact]
+    public async Task Terminal_pairing_rolls_back_if_signed_allowance_changes_before_commit()
+    {
+        var root = CreateTemporaryRoot();
+        var guard = new TestTerminalGuard { LanTerminalLimit = 1 };
+        try
+        {
+            await using var provider = BuildServerProvider(root, guard: guard);
+            await provider.GetRequiredService<ILocalDatabaseInitializer>().InitializeAsync("tenant-a");
+            var terminals = provider.GetRequiredService<ILocalTerminalService>();
+            await terminals.GetOrCreateServerIdentityAsync("tenant-a", "Test server");
+            var code = await terminals.CreatePairingCodeAsync(TimeSpan.FromMinutes(5));
+            var request = new PairTerminalRequest(code.Code, Guid.CreateVersion7().ToString(), "Counter", "PC-1", "Terminal");
+
+            guard.BeforeCommit = () => guard.LanTerminalLimit = 0;
+            await Assert.ThrowsAsync<InvalidOperationException>(() => terminals.PairAsync(request));
+            Assert.Empty(await terminals.ListAsync());
+
+            guard.BeforeCommit = null;
+            guard.LanTerminalLimit = 1;
+            var registration = await terminals.PairAsync(request);
+            Assert.NotNull(await terminals.AuthenticateTerminalAsync(registration.TerminalId, registration.TerminalSecret));
+            Assert.Single(await terminals.ListAsync());
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            DeleteTemporaryRoot(root);
+        }
+    }
+
     private static async Task<PairTerminalResult> PairTestTerminalAsync(ServiceProvider provider, string? terminalId = null)
     {
         var terminals = provider.GetRequiredService<ILocalTerminalService>();
@@ -540,11 +571,13 @@ public sealed class LanFoundationTests
     private sealed class TestTerminalGuard : IStandaloneWriteGuard
     {
         public int LanTerminalLimit { get; set; }
+        public Action? BeforeCommit { get; set; }
         public void DemandWrite() { }
         public void DemandRestore(string tenantId, Guid databaseId) { }
         public void Commit(Action commit, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            BeforeCommit?.Invoke();
             commit();
         }
     }
