@@ -5,7 +5,8 @@ param(
     [string]$Configuration = "Release",
     [string]$OutputDirectory = "artifacts/windows",
     [switch]$RequireProductionKeys,
-    [switch]$RequireAuthenticode
+    [switch]$RequireAuthenticode,
+    [switch]$RequireLicensingV2ReleasePins
 )
 
 $ErrorActionPreference = "Stop"
@@ -17,6 +18,35 @@ if ($RequireAuthenticode -and (
     $expectedSigner -notmatch '\A[0-9a-fA-F]{40}\z'
 )) {
     throw 'Signed release packaging requires the signing identity and an independently configured signer thumbprint.'
+}
+
+# Public verification pins are independently approved build inputs, not
+# private signing material. Never silently enable v2 with incomplete pins.
+$releaseKey = ([string]$env:DARMALTOON_RELEASE_PUBLIC_KEY_B64).Trim()
+$releaseMinimum = ([string]$env:DARMALTOON_RELEASE_MINIMUM_VERSION).Trim()
+$releasePins = @()
+if ($RequireLicensingV2ReleasePins -or $releaseKey -ne '' -or $releaseMinimum -ne '') {
+    try {
+        $rawReleaseKey = [Convert]::FromBase64String($releaseKey)
+        if ($rawReleaseKey.Length -ne 32 -or [Convert]::ToBase64String($rawReleaseKey) -cne $releaseKey) {
+            throw 'Invalid release key.'
+        }
+    }
+    catch {
+        throw 'Licensing v2 requires an independently approved canonical Ed25519 public key.'
+    }
+    $canonicalVersion = '\A(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8})\z'
+    if ($releaseMinimum -notmatch $canonicalVersion -or $Version -notmatch $canonicalVersion -or
+        [version]$Version -lt [version]$releaseMinimum) {
+        throw 'Licensing v2 requires a trusted minimum version not greater than the build version.'
+    }
+    $releasePins = @(
+        "-p:DarmaltoonReleasePublicKey=$releaseKey",
+        "-p:DarmaltoonReleaseMinimumVersion=$releaseMinimum"
+    )
+}
+if ($RequireLicensingV2ReleasePins -and -not $RequireAuthenticode) {
+    throw 'A production v2 release requires independently verified Authenticode signing.'
 }
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
@@ -140,12 +170,15 @@ if (-not [string]::IsNullOrWhiteSpace($env:INNO_SETUP_LICENSE_KEY)) {
     Set-ItemProperty -Path "HKCU:\Software\Jordan Russell\Inno Setup" -Name LicenseKey -Value $env:INNO_SETUP_LICENSE_KEY
 }
 
-dotnet publish $desktopProject -c $Configuration -r $RuntimeIdentifier --self-contained true -p:Version=$Version -p:PublishReadyToRun=true -p:PublishSingleFile=false -o $desktopPublish
+dotnet publish $desktopProject -c $Configuration -r $RuntimeIdentifier --self-contained true -p:Version=$Version -p:PublishReadyToRun=true -p:PublishSingleFile=false @releasePins -o $desktopPublish
+if ($LASTEXITCODE -ne 0) { throw "Desktop publish failed." }
 dotnet publish $updaterProject -c $Configuration -r $RuntimeIdentifier --self-contained true -p:Version=$Version -p:PublishReadyToRun=true -p:PublishSingleFile=false -o $updaterPublish
+if ($LASTEXITCODE -ne 0) { throw "Updater publish failed." }
 $embeddedUpdater = Join-Path $desktopPublish "Updater"
 New-Item -ItemType Directory -Path $embeddedUpdater | Out-Null
 Copy-Item (Join-Path $updaterPublish "*") $embeddedUpdater -Recurse -Force
 dotnet publish $serverProject -c $Configuration -r $RuntimeIdentifier --self-contained true -p:Version=$Version -p:PublishReadyToRun=true -p:PublishSingleFile=false -o $serverPublish
+if ($LASTEXITCODE -ne 0) { throw "Local server publish failed." }
 
 foreach ($required in @(
     (Join-Path $desktopPublish "Darmaltoon.exe"),
