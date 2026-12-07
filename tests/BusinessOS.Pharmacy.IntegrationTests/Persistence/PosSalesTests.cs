@@ -113,6 +113,10 @@ public sealed class PosSalesTests
             var result = await pos.SearchProductsAsync(
                 new PosProductSearchFilter("Amoxicillin", location.Id));
 
+            Assert.Empty(await pos.SearchProductsAsync(new PosProductSearchFilter(string.Empty, location.Id)));
+            var browse = await pos.SearchProductsAsync(new PosProductSearchFilter(string.Empty, location.Id, 30, BrowseAvailable: true));
+            Assert.Equal(medicineId, Assert.Single(browse).Id);
+
             var medicine = Assert.Single(result);
             Assert.Equal(8m, medicine.AvailableQuantity);
             Assert.Equal(20m, medicine.FefoPrice);
