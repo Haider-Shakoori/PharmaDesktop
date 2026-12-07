@@ -1,0 +1,57 @@
+name: Licensing v2 compile-only Windows rehearsal
+
+# Branch-scoped unsigned build. No installer is run, no signing secrets are
+# supplied, and no binaries or test-key packages are uploaded.
+on:
+  push:
+    branches: [feat/licensing-v2-desktop-baseline]
+    paths:
+      - '.github/workflows/licensing-v2-package-rehearsal.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    if: github.ref == 'refs/heads/feat/licensing-v2-desktop-baseline'
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      DARMALTOON_SIGNING_PFX_BASE64: ''
+      DARMALTOON_SIGNING_PFX_PASSWORD: ''
+      DARMALTOON_SIGNING_CERT_THUMBPRINT: ''
+      DARMALTOON_RELEASE_MINIMUM_VERSION: '0.0.1'
+      INNO_SETUP_LICENSE_KEY: ''
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup installation failed" }
+      - name: Compile Windows packages with synthetic public release pin
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:DARMALTOON_RELEASE_PUBLIC_KEY_B64 = [Convert]::ToBase64String([Convert]::FromHexString('d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a'))
+          ./scripts/build-windows-release.ps1 -Version '0.0.1' -OutputDirectory 'artifacts/licensing-compile-only' -SkipDashboardScreenshot
+          $out = 'artifacts/licensing-compile-only'
+          $manifest = Get-Content (Join-Path $out 'release-manifest.json') -Raw | ConvertFrom-Json
+          if ($manifest.version -ne '0.0.1' -or $manifest.self_contained -ne $true -or @($manifest.artifacts).Count -ne 6) { throw 'Incorrect compile-only manifest' }
+          $installers = @(Get-ChildItem $out -Filter '*Setup*.exe')
+          if ($installers.Count -ne 3) { throw 'Expected all three deployment packages' }
+          foreach ($installer in $installers) {
+            if ((Get-AuthenticodeSignature -LiteralPath $installer.FullName).Status -ne 'NotSigned') { throw 'Expected an unsigned rehearsal installer' }
+          }
+          Add-Content $env:GITHUB_STEP_SUMMARY "Compile-only rehearsal; synthetic public pin; NOT FOR INSTALLATION OR DISTRIBUTION. Commit: $env:GITHUB_SHA"
+          foreach ($artifact in $manifest.artifacts) {
+            $file = Get-Item (Join-Path $out $artifact.file)
+            if ($file.Length -ne $artifact.bytes -or (Get-FileHash $file.FullName -Algorithm SHA256).Hash -ne $artifact.sha256) { throw 'Build artifact integrity mismatch' }
+            Add-Content $env:GITHUB_STEP_SUMMARY "- $($file.Name): $($file.Length) bytes; SHA-256 $($artifact.sha256)"
+          }
