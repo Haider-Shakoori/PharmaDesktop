@@ -11,7 +11,7 @@ namespace BusinessOS.Pharmacy.Licensing;
 /// <summary>
 /// Local preparation only. A verified SQLite backup is not a normalized
 /// cloud import, customer consent receipt, or authorization to change edition.
-/// This service has no network or cloud-sync dependency.
+/// Only explicit review operations use the metadata-only licensing transport.
 /// </summary>
 [SupportedOSPlatform("windows")]
 public sealed class StandaloneMigrationPreparation(
@@ -21,12 +21,14 @@ public sealed class StandaloneMigrationPreparation(
     ILocalBackupService backups,
     IStandaloneMigrationExporter exporter,
     StandaloneActivationCoordinator coordinator,
-    IClock clock)
+    IClock clock,
+    StandaloneActivationClient client)
 {
     private readonly SemaphoreSlim _gate = new(1, 1);
     private int _failures;
     private long _lastFailure;
     private (StandaloneMigrationSnapshot Snapshot, string Digest, long PreparedStamp)? _pending;
+    private StandaloneMigrationReview? _review;
 
     public async Task<StandaloneMigrationSnapshot> PrepareAsync(
         string username, string password, CancellationToken ct = default) =>
@@ -48,6 +50,7 @@ public sealed class StandaloneMigrationPreparation(
         try
         {
             _pending = null;
+            _review = null;
             var identity = runtime.Identity
                 ?? throw new InvalidOperationException("A confirmed standalone installation is required.");
             RequireOwner(identity);
@@ -126,6 +129,56 @@ public sealed class StandaloneMigrationPreparation(
             RequireCurrent(identity);
             _pending = null;
             return new StandaloneMigrationConsentReceipt(payload, Convert.ToBase64String(signature));
+        }
+        finally { _gate.Release(); }
+    }
+
+    public async Task<StandaloneMigrationReview> PrepareReviewAsync(
+        string username, string password, CancellationToken ct = default)
+    {
+        var (snapshot, source) = await PrepareExportAsync(username, password, ct);
+        string digest;
+        try { digest = Convert.ToHexStringLower(SHA256.HashData(source)); }
+        finally { CryptographicOperations.ZeroMemory(source); }
+        await _gate.WaitAsync(ct);
+        try
+        {
+            var identity = runtime.Identity ?? throw new InvalidOperationException("No confirmed installation.");
+            RequireCurrent(identity);
+            if (_pending is not { } pending || pending.Snapshot != snapshot || pending.Digest != digest ||
+                snapshot.TenantId != identity.TenantId || snapshot.SubscriptionId != identity.SubscriptionId ||
+                snapshot.ActivationId != identity.ActivationId || snapshot.DatabaseId != identity.DatabaseId ||
+                snapshot.Revision != identity.Revision)
+                throw new InvalidOperationException("The prepared export changed.");
+            var review = await client.ReviewMigrationAsync(identity, snapshot, digest, ct);
+            RequireCurrent(identity);
+            _review = review;
+            return review;
+        }
+        finally { _gate.Release(); }
+    }
+
+    public async Task<string> SubmitReviewAsync(string username, string password,
+        StandaloneMigrationReview review, bool consent, CancellationToken ct = default)
+    {
+        // The only review eligible for the explicit submit operation is the
+        // exact server response obtained for this local preparation.
+        if (!ReferenceEquals(_review, review) || review.ExpiresAt <= clock.UtcNow.ToUnixTimeSeconds())
+            throw new InvalidOperationException("Prepare a new migration review.");
+        var receipt = await SignDecisionAsync(username, password, review.ScopeDigest,
+            review.SourceDigest, review.ChallengeId, consent, ct);
+        await _gate.WaitAsync(ct);
+        try
+        {
+            var identity = runtime.Identity ?? throw new InvalidOperationException("No confirmed installation.");
+            RequireCurrent(identity);
+            if (!ReferenceEquals(_review, review) || review.ExpiresAt <= clock.UtcNow.ToUnixTimeSeconds() ||
+                identity.TenantId != review.Snapshot.TenantId || identity.SubscriptionId != review.Snapshot.SubscriptionId ||
+                identity.ActivationId != review.Snapshot.ActivationId || identity.DatabaseId != review.Snapshot.DatabaseId ||
+                identity.Revision != review.Snapshot.Revision)
+                throw new InvalidOperationException("The migration review changed.");
+            _review = null;
+            return await client.SubmitMigrationDecisionAsync(identity, review, receipt, consent, ct);
         }
         finally { _gate.Release(); }
     }
