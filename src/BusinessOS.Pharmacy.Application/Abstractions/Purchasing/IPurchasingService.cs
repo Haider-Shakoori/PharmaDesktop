@@ -265,4 +265,7 @@ public sealed record PostPurchaseReturnRequest(
     PurchaseReturnPreviewRequest Return,
     PurchaseReturnPreview Expected,
     string IdempotencyKey,
-    string Reason);
+    string Reason,
+    string? RefundMethod = null,
+    decimal ConfirmedRefund = 0m,
+    string? RefundReference = null);

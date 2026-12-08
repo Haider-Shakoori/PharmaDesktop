@@ -415,10 +415,11 @@ public sealed class PurchasingService : IPurchasingService
         var currency = request.Currency.Trim().ToUpperInvariant();
 
         await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
-        // Journal only new unpaid AFN standalone purchases; do not fabricate
-        // historic accounting entries from an already modified invoice.
+        // Historical purchases are not backdated or silently reconstructed.
+        // Bank-settled and unpaid new standalone purchases receive exact journals.
         var journalPurchase = context.StandaloneWriteGuard is not null &&
-            currency == "AFN" && request.PaymentAmount == 0m;
+            currency == "AFN" && (request.PaymentAmount == 0m ||
+                request.PaymentMethod.Trim().Equals("bank", StringComparison.OrdinalIgnoreCase));
         if (journalPurchase)
             await new AccountingProvisioner(_contextFactory, _clock).EnsureDefaultsAsync(cancellationToken);
         await using var transaction = await InventoryWriteTransaction.BeginAsync(context, cancellationToken);
@@ -687,9 +688,10 @@ public sealed class PurchasingService : IPurchasingService
         };
         context.Add(invoice);
 
+        SupplierPaymentEntity? initialPayment = null;
         if (paymentAmount > 0m)
         {
-            context.Add(new SupplierPaymentEntity
+            initialPayment = new SupplierPaymentEntity
             {
                 Id = Guid.CreateVersion7().ToString(),
                 PurchaseInvoiceId = invoice.Id,
@@ -705,7 +707,8 @@ public sealed class PurchasingService : IPurchasingService
                 Notes = NormalizeOptional(request.PaymentNotes, 2000),
                 CreatedAt = now,
                 UpdatedAt = now,
-            });
+            };
+            context.Add(initialPayment);
         }
 
         await context.SaveChangesAsync(cancellationToken);
@@ -721,6 +724,8 @@ public sealed class PurchasingService : IPurchasingService
                     null, "Purchase " + invoice.InvoiceNumber, actorId),
                 [new JournalLineDraft(inventory, stockLocation.Id, grandTotal, 0m, "supplier", supplier.Id),
                  new JournalLineDraft(payable, null, 0m, grandTotal, "supplier", supplier.Id)], cancellationToken);
+            if (initialPayment is not null)
+                await PostSupplierSettlementJournalAsync(context, initialPayment, stockLocation.Id, now, cancellationToken);
         }
         await QueuePostedReceiptAsync(context, receipt, stockLocation, cancellationToken);
         await context.SaveChangesAsync(cancellationToken);
@@ -1249,6 +1254,12 @@ public sealed class PurchasingService : IPurchasingService
 
             if (existing is not null)
             {
+                if (existing.PurchaseInvoiceId != invoiceId || existing.CreatedBy != actorId ||
+                    existing.Amount != ScaleMoney(request.Amount) ||
+                    !existing.Method.Equals(request.Method.Trim(), StringComparison.OrdinalIgnoreCase) ||
+                    existing.Currency != request.Currency.Trim().ToUpperInvariant() ||
+                    existing.Reference != NormalizeOptional(request.Reference, 160))
+                    throw new InvalidOperationException("Supplier payment key was used for a different payment.");
                 await InventoryWriteTransaction.CommitAsync(context, transaction, cancellationToken);
                 return existing.Id;
             }
@@ -1296,6 +1307,21 @@ public sealed class PurchasingService : IPurchasingService
             UpdatedAt = now,
         };
 
+        string? journalLocation = null;
+        if (context.StandaloneWriteGuard is not null &&
+            await context.Set<JournalEntryEntity>().AnyAsync(x =>
+                x.IdempotencyKey == "accounting:purchase-invoice:" + invoice.Id && x.Status == "posted", cancellationToken))
+        {
+            if (payment.Method != "bank")
+                throw new InvalidOperationException("Journal-backed supplier payments currently require bank settlement.");
+            var receipt = await context.Set<GoodsReceiptEntity>().AsNoTracking()
+                .SingleAsync(x => x.Id == invoice.GoodsReceiptId && x.Status == "posted", cancellationToken);
+            journalLocation = receipt.StockLocationId
+                ?? throw new InvalidOperationException("Original purchase location is missing.");
+            if (StockLedger.BusinessDate(payment.PaidAt) != StockLedger.BusinessDate(now) ||
+                await DailyClosingService.SalesBlockedAsync(context, journalLocation, StockLedger.BusinessDate(now), cancellationToken))
+                throw new InvalidOperationException("Record the bank payment on the current open business day.");
+        }
         context.Add(payment);
 
         invoice.PaidTotal = ScaleMoney(invoice.PaidTotal + amount);
@@ -1304,6 +1330,8 @@ public sealed class PurchasingService : IPurchasingService
         invoice.UpdatedAt = now;
 
         await context.SaveChangesAsync(cancellationToken);
+        if (journalLocation is not null)
+            await PostSupplierSettlementJournalAsync(context, payment, journalLocation, now, cancellationToken);
         await InventoryWriteTransaction.CommitAsync(context, transaction, cancellationToken);
         return payment.Id;
     }
@@ -1395,8 +1423,11 @@ public sealed class PurchasingService : IPurchasingService
             throw new ArgumentException("A unique return request ID is required.");
         var returnId = returnGuid.ToString();
         var key = $"supplier-return:{returnId}";
+        var refundMethod = NormalizeOptional(request.RefundMethod, 32)?.ToLowerInvariant();
+        var refundReference = NormalizeOptional(request.RefundReference, 160);
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
-            JsonSerializer.Serialize(new { actor, request.Return, request.Expected, reason }))));
+            JsonSerializer.Serialize(new { actor, request.Return, request.Expected, reason,
+                refundMethod, request.ConfirmedRefund, refundReference }))));
         await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
         if (context.StandaloneWriteGuard is null)
             throw new InvalidOperationException("Supplier return posting is not enabled for synchronized clients.");
@@ -1415,15 +1446,22 @@ public sealed class PurchasingService : IPurchasingService
         var preview = await PreviewReturnCoreAsync(context, request.Return, cancellationToken);
         if (preview != request.Expected)
             throw new InvalidOperationException("Purchase return changed; review the refreshed calculation.");
-        if (preview.RefundRequired != 0m)
-            throw new InvalidOperationException("Paid excess requires a reconciled supplier refund workflow.");
+        if (request.ConfirmedRefund != preview.RefundRequired ||
+            (preview.RefundRequired > 0m && (refundMethod is not ("bank" or "cash") || refundReference is null)) ||
+            (preview.RefundRequired == 0m && (refundMethod is not null || refundReference is not null)))
+            throw new InvalidOperationException("Confirm the exact received refund and its payment method and reference.");
+        if (preview.RefundRequired > 0m)
+            _permissions.Demand("purchases.pay");
+        if (refundMethod == "cash" && !await context.Set<CashierShiftEntity>().AnyAsync(x =>
+            x.StockLocationId == preview.StockLocationId && x.UserId == actor &&
+            x.BusinessDate == StockLedger.BusinessDate(_clock.UtcNow) && x.Status == "open", cancellationToken))
+            throw new InvalidOperationException("Open a cashier shift to receive a cash supplier refund.");
         if (preview.SupplierCredit <= 0m || preview.InventoryValue <= 0m)
             throw new InvalidOperationException("Return must have a positive valuation.");
 
         var invoice = await context.Set<PurchaseInvoiceEntity>()
             .SingleAsync(x => x.Id == preview.InvoiceId, cancellationToken);
-        if (invoice.PaidTotal != 0m)
-            throw new InvalidOperationException("Supplier payment accounting requires reconciliation before returning stock.");
+        await AssertSupplierPaymentsReconciledAsync(context, invoice, preview.StockLocationId, cancellationToken);
         var batch = await context.Set<ProductBatchEntity>()
             .SingleAsync(x => x.Id == preview.BatchId, cancellationToken);
         var originalJournal = await context.Set<JournalEntryEntity>().AsNoTracking()
@@ -1459,7 +1497,7 @@ public sealed class PurchasingService : IPurchasingService
                 preview.RetainedLanded, 0m, "supplier", invoice.SupplierId));
 
         var now = _clock.UtcNow;
-        var metadata = JsonSerializer.Serialize(new { requestHash = hash, preview, reason });
+        var metadata = JsonSerializer.Serialize(new { requestHash = hash, preview, reason, refundMethod, refundReference });
         await _ledger.RecordAsync(context, batch, -preview.Quantity, "supplier_return",
             "purchase_return", returnId, key, actor, preview.ReceiptLineId, reason,
             preview.InventoryValue / preview.Quantity, metadata, cancellationToken);
@@ -1475,9 +1513,76 @@ public sealed class PurchasingService : IPurchasingService
             new JournalPostDraft(StockLedger.BusinessDate(now), now, "AFN", "purchase_return", returnId,
                 "posted", invoice.InvoiceNumber, "accounting:purchase-return:" + returnId,
                 null, reason, actor), lines, cancellationToken);
+        if (preview.RefundRequired > 0m)
+        {
+            var refund = new SupplierPaymentEntity
+            {
+                Id = Guid.CreateVersion7().ToString(),
+                PurchaseInvoiceId = invoice.Id, SupplierId = invoice.SupplierId,
+                PaymentNumber = CreateDocumentNumber("REF", now), Amount = -preview.RefundRequired,
+                Currency = "AFN", Method = refundMethod!, Reference = refundReference,
+                IdempotencyKey = key + ":refund", PaidAt = now, CreatedBy = actor,
+                Notes = reason, CreatedAt = now, UpdatedAt = now
+            };
+            context.Add(refund);
+            await PostSupplierSettlementJournalAsync(context, refund, preview.StockLocationId, now, cancellationToken);
+        }
         await context.SaveChangesAsync(cancellationToken);
         await InventoryWriteTransaction.CommitAsync(context, transaction, cancellationToken);
         return returnId;
+    }
+
+    private static string SupplierSettlementAccount(string method) => method switch
+    {
+        "bank" => "bank",
+        "cash" => "cash_on_hand",
+        _ => throw new InvalidOperationException("Unsupported journal-backed supplier settlement method.")
+    };
+
+    private async Task PostSupplierSettlementJournalAsync(PharmacyDbContext context,
+        SupplierPaymentEntity payment, string location, DateTimeOffset now, CancellationToken ct)
+    {
+        var refund = payment.Amount < 0m;
+        var amount = Math.Abs(payment.Amount);
+        var type = refund ? "supplier_refund" : "supplier_payment";
+        var payable = await context.Set<LedgerAccountEntity>().SingleAsync(
+            x => x.SystemKey == "accounts_payable" && x.IsActive, ct);
+        var accountKey = SupplierSettlementAccount(payment.Method);
+        var account = await context.Set<LedgerAccountEntity>().SingleAsync(
+            x => x.SystemKey == accountKey && x.IsActive, ct);
+        await new LedgerPostingService(_clock).PostAsync(context,
+            new JournalPostDraft(StockLedger.BusinessDate(now), now, payment.Currency, type,
+                payment.Id, "posted", payment.PaymentNumber, $"accounting:{type}:{payment.Id}",
+                payment.Reference, payment.Notes ?? type, payment.CreatedBy),
+            [new JournalLineDraft(payable, null, refund ? 0m : amount, refund ? amount : 0m, "supplier", payment.SupplierId),
+             new JournalLineDraft(account, location, refund ? amount : 0m, refund ? 0m : amount, "supplier", payment.SupplierId)], ct);
+    }
+
+    private static async Task AssertSupplierPaymentsReconciledAsync(PharmacyDbContext context,
+        PurchaseInvoiceEntity invoice, string location, CancellationToken ct)
+    {
+        var payments = await context.Set<SupplierPaymentEntity>().AsNoTracking()
+            .Where(x => x.PurchaseInvoiceId == invoice.Id).ToListAsync(ct);
+        if (payments.Sum(x => x.Amount) != invoice.PaidTotal)
+            throw new InvalidOperationException("Supplier payment totals require reconciliation.");
+        foreach (var payment in payments)
+        {
+            var type = payment.Amount < 0m ? "supplier_refund" : "supplier_payment";
+            var key = $"accounting:{type}:{payment.Id}";
+            var journal = await context.Set<JournalEntryEntity>().AsNoTracking()
+                .Include(x => x.Lines).ThenInclude(x => x.LedgerAccount)
+                .SingleOrDefaultAsync(x => x.IdempotencyKey == key && x.SourceType == type &&
+                    x.SourceId == payment.Id && x.Status == "posted", ct);
+            var account = SupplierSettlementAccount(payment.Method);
+            if (payment.Currency != "AFN" || payment.SupplierId != invoice.SupplierId ||
+                journal is null || journal.Currency != "AFN" || journal.Lines.Count != 2 ||
+                journal.Lines.Where(x => x.LedgerAccount.SystemKey == "accounts_payable" &&
+                    x.CounterpartyId == invoice.SupplierId).Sum(x => x.Debit - x.Credit) != payment.Amount ||
+                journal.Lines.Where(x => x.LedgerAccount.SystemKey == account &&
+                    x.StockLocationId == location && x.CounterpartyId == invoice.SupplierId)
+                    .Sum(x => x.Credit - x.Debit) != payment.Amount)
+                throw new InvalidOperationException("Original supplier settlement accounting requires reconciliation.");
+        }
     }
 
     private string CurrentUserId() =>
