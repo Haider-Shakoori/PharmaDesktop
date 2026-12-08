@@ -330,14 +330,22 @@ public sealed partial class PosViewModel : ObservableObject
 
     partial void OnSelectedLocationChanged(PosStockLocationItem? value)
     {
+        ++_searchGeneration;
+        IsSearching = false;
         SearchResults.Clear();
         IsSearchDropdownOpen = false;
+        SelectedProduct = null;
 
         if (Cart.Count > 0)
         {
             ClearCartCore(resetPayments: true);
         }
+        else
+        {
+            ClearSearchDraft();
+        }
 
+        ReloadHeldInvoices();
         SearchCommand.NotifyCanExecuteChanged();
         NotifyCommands();
         RequestSearchFocus();
@@ -611,13 +619,17 @@ public sealed partial class PosViewModel : ObservableObject
         }
         catch (Exception exception)
         {
+            if (generation != _searchGeneration || SelectedLocation?.Id != locationId)
+                return;
             StatusMessage = exception.Message;
             SearchResults.Clear();
+            SelectedProduct = null;
             IsSearchDropdownOpen = false;
         }
         finally
         {
-            IsSearching = false;
+            if (generation == _searchGeneration)
+                IsSearching = false;
         }
     }
 
@@ -784,7 +796,11 @@ public sealed partial class PosViewModel : ObservableObject
         HeldInvoices.Clear();
         var session = _session.Current;
         if (session is null) return;
-        foreach (var draft in HeldPosDraftStore.Read(session.TenantId, session.UserId).OrderByDescending(x => x.HeldAt))
+        if (SelectedLocation is null) return;
+        var locationId = SelectedLocation.Id;
+        foreach (var draft in HeldPosDraftStore.Read(session.TenantId, session.UserId)
+            .Where(x => x.LocationId == locationId && StockLocations.Any(l => l.Id == x.LocationId))
+            .OrderByDescending(x => x.HeldAt))
             HeldInvoices.Add(draft);
     }
 
@@ -819,6 +835,8 @@ public sealed partial class PosViewModel : ObservableObject
             ?? throw new InvalidOperationException("Held invoice no longer exists.");
         var location = StockLocations.SingleOrDefault(x => x.Id == draft.LocationId)
             ?? throw new InvalidOperationException("Held stock location is unavailable.");
+        if (SelectedLocation?.Id != location.Id)
+            throw new InvalidOperationException("Select the original authorized stock location before resuming.");
         var customer = draft.CustomerId is null ? null :
             Customers.SingleOrDefault(x => x.Id == draft.CustomerId)
             ?? throw new InvalidOperationException("Held customer is unavailable.");
@@ -837,8 +855,9 @@ public sealed partial class PosViewModel : ObservableObject
                 restored.Add(new PosCartLineViewModel(product, line.Quantity, line.UnitPrice, line.OverridePrice, line.Discount));
             }
         }
-        if (_session.Current?.UserId != session.UserId || _session.Current?.TenantId != session.TenantId || Cart.Count != 0)
-            throw new InvalidOperationException("Session or cart changed.");
+        if (_session.Current?.UserId != session.UserId || _session.Current?.TenantId != session.TenantId ||
+            SelectedLocation?.Id != location.Id || Cart.Count != 0)
+            throw new InvalidOperationException("Session, stock location or cart changed.");
         drafts.Remove(draft);
         HeldPosDraftStore.Write(session.TenantId, session.UserId, drafts);
         SelectedLocation = location;
@@ -1440,6 +1459,7 @@ public sealed partial class PosViewModel : ObservableObject
         }
 
         ++_searchGeneration;
+        IsSearching = false;
         SearchResults.Clear();
         IsSearchDropdownOpen = false;
         SelectedProduct = null;
