@@ -203,7 +203,15 @@ public sealed class NativeDesktopWorkspace(CloudSyncClient client, INativePurcha
         finally { gate.Release(); }
     }
 
-    public async Task<NativeCsvImportReceipt?> RetryCsvAsync(CancellationToken ct = default)
+    public Task<NativeCsvImportReceipt?> RetryCsvAsync(CancellationToken ct = default) =>
+        RetryCsvCoreAsync(null, null, ct);
+
+    public Task<NativeCsvImportReceipt?> RetryCsvAsync(string expectedKind, string? expectedLocation,
+        CancellationToken ct = default) =>
+        RetryCsvCoreAsync(expectedKind, expectedLocation, ct);
+
+    private async Task<NativeCsvImportReceipt?> RetryCsvCoreAsync(string? expectedKind, string? expectedLocation,
+        CancellationToken ct)
     {
         await gate.WaitAsync(ct);
         try
@@ -216,8 +224,11 @@ public sealed class NativeDesktopWorkspace(CloudSyncClient client, INativePurcha
             if (pending is null) return null;
             var command = NativeCsvCommand.Restore(pending);
             using var payload = JsonDocument.Parse(pending.PayloadJson);
-            scope.DemandCsv(user, payload.RootElement.GetProperty("kind").GetString()!,
-                payload.RootElement.GetProperty("location_id").GetString());
+            var kind = payload.RootElement.GetProperty("kind").GetString()!;
+            var location = payload.RootElement.GetProperty("location_id").GetString();
+            if (expectedKind is not null && (kind != expectedKind || location != expectedLocation))
+                throw new InvalidOperationException("Original CSV belongs to a different workspace or location.");
+            scope.DemandCsv(user, kind, location);
             return await new NativeCsvCommandJournal(requests, client).SubmitAsync(command, token, scope.Revision, ct);
         }
         finally { gate.Release(); }
