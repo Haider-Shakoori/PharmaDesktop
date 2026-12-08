@@ -745,16 +745,6 @@ public sealed partial class PurchasingViewModel : ObservableObject
             return;
         }
 
-        if (SelectedDraftMedicine.BatchTrackingRequired &&
-            string.IsNullOrWhiteSpace(DraftBatchNumber))
-        {
-            StatusMessage = Translate(
-                "This medicine requires a batch number.",
-                "این دوا به شماره بچ نیاز دارد.",
-                "دا درمل د بچ شمېرې ته اړتیا لري.");
-            return;
-        }
-
         if (SelectedDraftMedicine.ExpiryTrackingRequired && expiry is null)
         {
             StatusMessage = Translate(
@@ -817,7 +807,6 @@ public sealed partial class PurchasingViewModel : ObservableObject
         DraftLines.All(x =>
             x.OrderedQuantity > 0m &&
             x.UnitCost >= 0m &&
-            (!x.Medicine.BatchTrackingRequired || !string.IsNullOrWhiteSpace(x.BatchNumber)) &&
             (!x.Medicine.ExpiryTrackingRequired || x.ExpiresAt is not null));
 
     private async Task SavePurchaseAsync()

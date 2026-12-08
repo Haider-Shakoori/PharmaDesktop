@@ -457,12 +457,6 @@ public sealed class PurchasingService : IPurchasingService
                 throw new ArgumentException("Line discount cannot exceed the line base amount.");
             }
 
-            if (medicine.BatchTrackingRequired && string.IsNullOrWhiteSpace(line.BatchNumber))
-            {
-                throw new InvalidOperationException(
-                    $"{medicine.BrandName} requires a batch number. Enter it while preparing the purchase list.");
-            }
-
             if (medicine.ExpiryTrackingRequired && line.ExpiresAt is null)
             {
                 throw new InvalidOperationException(
@@ -877,12 +871,6 @@ public sealed class PurchasingService : IPurchasingService
             if (ScaleQuantity(orderLine.ReceivedQuantity + pending + received) > orderLine.OrderedQuantity)
             {
                 throw new InvalidOperationException("Received quantity exceeds the remaining ordered quantity.");
-            }
-
-            if (orderLine.Medicine.BatchTrackingRequired &&
-                string.IsNullOrWhiteSpace(line.BatchNumber))
-            {
-                throw new InvalidOperationException($"{orderLine.Medicine.BrandName} requires a batch number.");
             }
 
             if (orderLine.Medicine.ExpiryTrackingRequired &&
@@ -1460,7 +1448,8 @@ public sealed class PurchasingService : IPurchasingService
         var expiry = expiresAt?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         var identity = normalizedBatch is not null
             ? $"{normalizedBatch.ToLowerInvariant()}|{expiry ?? "no-expiry"}"
-            : $"unbatched|{expiry ?? fallback}";
+            // A missing printed lot must never merge unrelated receipts by expiry.
+            : $"unbatched|{fallback}";
 
         return Convert.ToHexString(
                 SHA256.HashData(Encoding.UTF8.GetBytes(identity)))

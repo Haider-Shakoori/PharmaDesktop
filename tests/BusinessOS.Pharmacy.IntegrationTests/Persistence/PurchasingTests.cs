@@ -321,10 +321,52 @@ public sealed class PurchasingTests
         }
     }
 
+    [Fact]
+    public async Task Unnumbered_receipts_with_same_expiry_keep_distinct_stock_provenance()
+    {
+        var root = CreateTemporaryRoot();
+        try
+        {
+            await using var provider = BuildProvider(root);
+            await InitializeAsync(provider);
+            var purchasing = provider.GetRequiredService<IPurchasingService>();
+            var inventory = provider.GetRequiredService<IInventoryService>();
+            await inventory.EnsureDefaultsAsync();
+            var supplier = await CreateSupplierAsync(provider, paymentTermsDays: 30);
+            var medicine = await CreateMedicineAsync(provider, "UNNUMBERED-LOT", "Unnumbered lot medicine");
+            var expiry = new DateOnly(2035, 1, 2);
+
+            async Task<string> ReceiveAsync(decimal cost) =>
+                await purchasing.CompletePurchaseAsync(new CompletePurchaseRequest(
+                    supplier, new DateOnly(2026, 10, 6), "AFN", null, 0m, "cash", null, null,
+                    [new CompletePurchaseLineRequest(
+                        medicine, 5m, cost, BatchNumber: null, ExpiresAt: expiry, SalePrice: 30m)]));
+
+            var first = await ReceiveAsync(10m);
+            var second = await ReceiveAsync(20m);
+            Assert.NotEqual(first, second);
+            var paths = provider.GetRequiredService<ApplicationPaths>();
+            await using var db = new SqliteConnection($"Data Source={paths.DatabasePath};Mode=ReadOnly");
+            await db.OpenAsync();
+            await using var query = db.CreateCommand();
+            query.CommandText = "SELECT COUNT(*) FROM product_batches WHERE batch_number IS NULL";
+            Assert.Equal(2L, Convert.ToInt64(await query.ExecuteScalarAsync()));
+            query.CommandText = "SELECT COUNT(DISTINCT goods_receipt_id) FROM product_batches WHERE batch_number IS NULL";
+            Assert.Equal(2L, Convert.ToInt64(await query.ExecuteScalarAsync()));
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            DeleteTemporaryRoot(root);
+        }
+    }
+
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Purchase_stock_commit_refusal_keeps_pending_receipt_or_leaves_no_one_step_records(bool oneStep)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task Purchase_stock_commit_refusal_keeps_pending_receipt_or_leaves_no_one_step_records(bool oneStep, bool omitLot)
     {
         var root = CreateTemporaryRoot();
         var gate = new TestPurchaseReceiptWriteGate { RefuseCommit = true };
@@ -341,7 +383,7 @@ public sealed class PurchasingTests
             var medicine = await CreateMedicineAsync(provider, "GRN-COMMIT-GUARD", "Commit guard receipt medicine");
             var orderDate = new DateOnly(2026, 10, 6);
             var expires = new DateOnly(2035, 1, 2);
-            const string lot = "GRN-GUARD-LOT";
+            string? lot = omitLot ? null : "GRN-GUARD-LOT";
 
             string? orderId = null;
             string? receiptId = null;
