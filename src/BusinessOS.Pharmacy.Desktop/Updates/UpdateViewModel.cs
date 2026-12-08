@@ -377,15 +377,17 @@ public sealed partial class UpdateViewModel : ObservableObject
             var state = new WindowsReleaseVerificationState(
                 Path.Combine(paths.LicensingDirectory, "release-integrity"), verifier);
             await using var artifact = new FileStream(installerDialog.FileName, FileMode.Open, FileAccess.Read, FileShare.Read);
-            // Authenticate the bytes before asking Windows to evaluate the publisher.
-            await verifier.VerifyAsync(manifest, signature, artifact, "stable", version, minimum);
-            await WindowsInstallerPublisherVerifier.VerifyAsync(artifact, ReleasePin("DarmaltoonPublisherSha256")!);
-            // Rehash under the same open read-only handle before recording acceptance.
-            await state.VerifyAndRememberAsync(manifest, signature, artifact, "stable", version, minimum);
+            var stagingRoot = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "Darmaltoon", "verified-installers");
+            var handoff = new WindowsInstallerHandoff(verifier, state);
+            var prepared = await handoff.PrepareAsync(manifest, signature, artifact, "stable", version,
+                minimum, ReleasePin("DarmaltoonPublisherSha256")!, stagingRoot);
             StatusMessage = T(
-                "Release manifest, installer bytes and timestamped Windows publisher verified. Deployment approval is still required. Nothing was installed.",
-                "فهرست انتشار، فایل نصب‌کننده و ناشر امضاشدهٔ ویندوز تأیید شدند. مجوز نصب هنوز لازم است. چیزی نصب نشد.",
-                "د خپرونې لېست، نصبوونکی او د وینډوز لاسلیک شوی خپروونکی تایید شول. د نصب اجازه لا اړینه ده. هېڅ شی نصب نه شو.");
+                "Installer and publisher verified. The private handoff contains the signed metadata. Reverify before approved manual installation. Nothing was installed.",
+                "نصب‌کننده و ناشر تأیید شدند. پیش از نصب دستی مجاز دوباره بررسی کنید. چیزی نصب نشد.",
+                "نصبوونکی او خپروونکی تایید شول. له مجاز لاسي نصب مخکې بیا تایید وکړئ. هېڅ شی نصب نه شو.")
+                + Environment.NewLine + prepared.Directory;
         });
     }
 
