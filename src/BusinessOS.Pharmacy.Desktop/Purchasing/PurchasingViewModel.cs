@@ -146,6 +146,9 @@ public sealed partial class PurchasingViewModel : ObservableObject
         PostReceiptCommand = new AsyncRelayCommand(PostReceiptAsync, CanPostReceipt);
         CreateInvoiceCommand = new AsyncRelayCommand(CreateInvoiceAsync, CanCreateInvoice);
         RecordPaymentCommand = new AsyncRelayCommand(RecordPaymentAsync, CanRecordPayment);
+        LoadReturnCandidatesCommand = new AsyncRelayCommand(LoadReturnCandidatesAsync, CanLoadReturnCandidates);
+        PreviewSupplierReturnCommand = new AsyncRelayCommand(PreviewSupplierReturnAsync, CanPreviewSupplierReturn);
+        PostSupplierReturnCommand = new AsyncRelayCommand(PostSupplierReturnAsync, CanPostSupplierReturn);
     }
 
     public ObservableCollection<SupplierListItem> Suppliers { get; } = new();
@@ -295,6 +298,7 @@ public sealed partial class PurchasingViewModel : ObservableObject
     public void SetLanguage(UiLanguage language)
     {
         _language = language;
+        NotifyReturnLanguage();
         OnPropertyChanged(nameof(Title));
         OnPropertyChanged(nameof(Subtitle));
         OnPropertyChanged(nameof(SupplierEyebrow));
@@ -387,6 +391,7 @@ public sealed partial class PurchasingViewModel : ObservableObject
 
     partial void OnSelectedOrderChanged(PurchaseOrderListItem? value)
     {
+        ResetReturnSelection();
         if (value is null)
         {
             SelectedOrderDetail = null;
@@ -1275,6 +1280,7 @@ public sealed partial class PurchasingViewModel : ObservableObject
         PostReceiptCommand.NotifyCanExecuteChanged();
         CreateInvoiceCommand.NotifyCanExecuteChanged();
         RecordPaymentCommand.NotifyCanExecuteChanged();
+        NotifyReturnCommands();
     }
 
     private static DateOnly ParseRequiredDate(string value, string field)

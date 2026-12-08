@@ -745,6 +745,78 @@
                                                 <DataGridTextColumn Header="Total" Binding="{Binding LineTotal, StringFormat=N2}" Width="75" />
                                             </DataGrid.Columns>
                                         </DataGrid>
+                                        <Separator Margin="0,12,0,10" />
+                                        <TextBlock Text="{Binding ReturnTitle}" Style="{StaticResource PoSectionTitle}" />
+                                        <TextBlock Text="{Binding ReturnHint}" Style="{StaticResource PoHint}" Margin="0,4,0,8" />
+                                        <Button Content="{Binding ReturnLoadLabel}" Command="{Binding LoadReturnCandidatesCommand}"
+                                                Style="{StaticResource PoSecondaryButton}" Margin="0,0,0,8" />
+                                        <TextBlock Text="{Binding ReturnBatchLabel}" Style="{StaticResource PoLabel}" />
+                                        <ComboBox ItemsSource="{Binding ReturnCandidates}" SelectedItem="{Binding SelectedReturnCandidate}"
+                                                  Margin="0,4,0,8">
+                                            <ComboBox.ItemTemplate>
+                                                <DataTemplate>
+                                                    <StackPanel>
+                                                        <TextBlock Text="{Binding MedicineName}" FontWeight="SemiBold" />
+                                                        <TextBlock>
+                                                            <Run Text="{Binding InvoiceNumber, Mode=OneWay}" />
+                                                            <Run Text=" / " />
+                                                            <Run Text="{Binding ReceiptNumber, Mode=OneWay}" />
+                                                            <Run Text=" / " />
+                                                            <Run Text="{Binding BatchNumber, Mode=OneWay}" />
+                                                        </TextBlock>
+                                                        <TextBlock>
+                                                            <Run Text="{Binding Expiry, StringFormat=yyyy-MM-dd, Mode=OneWay}" />
+                                                            <Run Text=" · " />
+                                                            <Run Text="{Binding AvailableQuantity, StringFormat=N4, Mode=OneWay}" />
+                                                        </TextBlock>
+                                                    </StackPanel>
+                                                </DataTemplate>
+                                            </ComboBox.ItemTemplate>
+                                        </ComboBox>
+                                        <TextBlock Text="{Binding ReturnQuantityLabel}" Style="{StaticResource PoLabel}" />
+                                        <TextBox Text="{Binding ReturnQuantityText, UpdateSourceTrigger=PropertyChanged}" Margin="0,4,0,8" />
+                                        <TextBlock Text="{Binding ReturnLandedLabel}" Style="{StaticResource PoLabel}" />
+                                        <ComboBox ItemsSource="{Binding LandedTreatments}" SelectedItem="{Binding SelectedLandedTreatment}"
+                                                  DisplayMemberPath="Label" Margin="0,4,0,8" />
+                                        <TextBlock Text="{Binding ReturnReasonLabel}" Style="{StaticResource PoLabel}" />
+                                        <TextBox Text="{Binding ReturnReason, UpdateSourceTrigger=PropertyChanged}" Margin="0,4,0,8" MaxLength="255" />
+                                        <Button Content="{Binding ReturnPreviewLabel}" Command="{Binding PreviewSupplierReturnCommand}"
+                                                Style="{StaticResource PoSecondaryButton}" Margin="0,0,0,8" />
+                                        <StackPanel>
+                                            <StackPanel.Style>
+                                                <Style TargetType="StackPanel">
+                                                    <Setter Property="Visibility" Value="Collapsed" />
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding HasSupplierReturnPreview}" Value="True">
+                                                            <Setter Property="Visibility" Value="Visible" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </StackPanel.Style>
+                                            <TextBlock Text="{Binding ReturnPreviewSummary}" TextWrapping="Wrap" Margin="0,0,0,8"
+                                                       Foreground="{DynamicResource TextPrimaryBrush}" />
+                                            <StackPanel>
+                                                <StackPanel.Style>
+                                                    <Style TargetType="StackPanel">
+                                                        <Setter Property="Visibility" Value="Collapsed" />
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding RequiresReturnRefund}" Value="True">
+                                                                <Setter Property="Visibility" Value="Visible" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </StackPanel.Style>
+                                                <TextBlock Text="{Binding ReturnRefundMethodLabel}" Style="{StaticResource PoLabel}" />
+                                                <ComboBox ItemsSource="{Binding RefundMethods}" SelectedItem="{Binding SelectedRefundMethod}"
+                                                          DisplayMemberPath="Label" Margin="0,4,0,8" />
+                                                <TextBlock Text="{Binding ReturnRefundAmountLabel}" Style="{StaticResource PoLabel}" />
+                                                <TextBox Text="{Binding ReturnRefundAmount, UpdateSourceTrigger=PropertyChanged}" Margin="0,4,0,8" />
+                                                <TextBlock Text="{Binding ReturnRefundReferenceLabel}" Style="{StaticResource PoLabel}" />
+                                                <TextBox Text="{Binding ReturnRefundReference, UpdateSourceTrigger=PropertyChanged}" Margin="0,4,0,8" MaxLength="160" />
+                                            </StackPanel>
+                                            <Button Content="{Binding ReturnConfirmLabel}" Command="{Binding PostSupplierReturnCommand}"
+                                                    Style="{StaticResource PoPrimaryButton}" />
+                                        </StackPanel>
                                     </StackPanel>
                                 </Border>
                             </StackPanel>
