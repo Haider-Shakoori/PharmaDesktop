@@ -746,6 +746,19 @@
                                             </DataGrid.Columns>
                                         </DataGrid>
                                         <Separator Margin="0,12,0,10" />
+                                        <Button Content="{Binding ConnectedPurchasingLabel}"
+                                                Command="{Binding OpenConnectedPurchasingCommand}" Margin="0,0,0,8">
+                                            <Button.Style>
+                                                <Style TargetType="Button" BasedOn="{StaticResource PoSecondaryButton}">
+                                                    <Setter Property="Visibility" Value="Collapsed" />
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding HasConnectedPurchasing}" Value="True">
+                                                            <Setter Property="Visibility" Value="Visible" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Button.Style>
+                                        </Button>
                                         <TextBlock Text="{Binding CorrectionTitle}" Style="{StaticResource PoSectionTitle}" />
                                         <TextBlock Text="{Binding CorrectionHint}" Style="{StaticResource PoHint}" Margin="0,4,0,8" />
                                         <TextBlock Text="{Binding CorrectionReasonLabel}" Style="{StaticResource PoLabel}" />
