@@ -961,6 +961,68 @@ public sealed class PurchasingTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Posted_purchase_correction_reverses_stock_and_journal_and_optionally_creates_linked_draft(bool replacement)
+    {
+        var root = CreateTemporaryRoot();
+        try
+        {
+            await using var provider = BuildProvider(root, standalone: true);
+            await InitializeAsync(provider);
+            var purchasing = provider.GetRequiredService<IPurchasingService>();
+            var inventory = provider.GetRequiredService<IInventoryService>();
+            await inventory.EnsureDefaultsAsync();
+            var supplier = await CreateSupplierAsync(provider, paymentTermsDays: 30);
+            var medicine = await CreateMedicineAsync(provider, "CORRECTION", "Correction Medicine");
+            var second = await CreateMedicineAsync(provider, "CORRECTION-2", "Second Medicine");
+            var orderId = await purchasing.CompletePurchaseAsync(new CompletePurchaseRequest(
+                supplier, new DateOnly(2026, 10, 6), "AFN", null, 0m, "cash", null, null,
+                [new CompletePurchaseLineRequest(medicine, 10m, 20m, BatchNumber: "CORRECTION-LOT",
+                    ExpiresAt: new DateOnly(2035, 1, 1), SalePrice: 30m),
+                 new CompletePurchaseLineRequest(second, 5m, 10m, BatchNumber: "CORRECTION-LOT2",
+                    ExpiresAt: new DateOnly(2035, 1, 1), SalePrice: 20m)]));
+            var command = new ReversePostedPurchaseRequest(orderId, Guid.NewGuid().ToString(), "Incorrect receipt", replacement);
+            var result = await purchasing.ReversePostedPurchaseAsync(command);
+            Assert.Equal(result, await purchasing.ReversePostedPurchaseAsync(command));
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                purchasing.ReversePostedPurchaseAsync(command with { Reason = "Changed" }));
+            var original = (await purchasing.GetOrderAsync(orderId))!;
+            Assert.Equal("cancelled", original.Order.Status);
+            Assert.Equal("cancelled", Assert.Single(original.Invoices).Status);
+            Assert.Equal(250m, Assert.Single(original.Invoices).GrandTotal);
+            Assert.Equal(0m, Assert.Single(original.Invoices).BalanceDue);
+            Assert.Equal(2, Assert.Single(original.Receipts).Lines.Count);
+            Assert.All(await inventory.SearchBatchesAsync(new InventoryBatchFilter(Search: "CORRECTION-LOT", Take: 20)),
+                batch => Assert.Equal(0m, batch.AvailableQuantity));
+            if (replacement)
+            {
+                var draft = (await purchasing.GetOrderAsync(result))!;
+                Assert.Equal("draft", draft.Order.Status);
+                Assert.Equal(250m, draft.Order.GrandTotal);
+                Assert.All(draft.Lines, line => Assert.Equal(0m, line.ReceivedQuantity));
+                Assert.Empty(draft.Receipts);
+                Assert.Empty(draft.Invoices);
+                Assert.Contains(orderId, draft.Notes!);
+            }
+            else Assert.Equal(command.IdempotencyKey, result);
+            var paths = provider.GetRequiredService<ApplicationPaths>();
+            await using var db = new SqliteConnection($"Data Source={paths.DatabasePath};Mode=ReadOnly");
+            await db.OpenAsync();
+            await using var query = db.CreateCommand();
+            query.CommandText = "SELECT COUNT(*) FROM stock_movements WHERE source_type='purchase_correction'";
+            Assert.Equal(2L, Convert.ToInt64(await query.ExecuteScalarAsync()));
+            query.CommandText = "SELECT COUNT(*) FROM journal_entries WHERE source_type='purchase_invoice' AND source_event='reversal'";
+            Assert.Equal(1L, Convert.ToInt64(await query.ExecuteScalarAsync()));
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            DeleteTemporaryRoot(root);
+        }
+    }
+
     private static async Task InitializeAsync(ServiceProvider provider)
     {
         await provider.GetRequiredService<ILocalDatabaseInitializer>()

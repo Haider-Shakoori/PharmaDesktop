@@ -1653,7 +1653,7 @@ public sealed class PurchasingService : IPurchasingService
             throw new ArgumentException("A unique correction request ID is required.");
         var correctionId = requestGuid.ToString();
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
-            JsonSerializer.Serialize(new { actor, request.OrderId, reason }))));
+            JsonSerializer.Serialize(new { actor, request.OrderId, reason, request.CreateReplacementDraft }))));
         await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
         if (context.StandaloneWriteGuard is null)
             throw new InvalidOperationException("Posted purchase correction requires standalone authority.");
@@ -1669,10 +1669,14 @@ public sealed class PurchasingService : IPurchasingService
                 saved.GetString() != hash)
                 throw new InvalidOperationException("Correction key was already used with different details.");
             await InventoryWriteTransaction.CommitAsync(context, transaction, cancellationToken);
-            return correctionId;
+            return request.CreateReplacementDraft
+                ? metadata.RootElement.GetProperty("replacementId").GetString()
+                    ?? throw new InvalidOperationException("Replacement purchase identity is missing.")
+                : correctionId;
         }
 
         var order = await context.Set<PurchaseOrderEntity>()
+            .Include(x => x.Lines)
             .Include(x => x.Receipts).ThenInclude(x => x.Lines)
             .Include(x => x.Invoices).ThenInclude(x => x.Payments)
             .SingleOrDefaultAsync(x => x.Id == request.OrderId, cancellationToken)
@@ -1741,10 +1745,46 @@ public sealed class PurchasingService : IPurchasingService
         if (totalValue != invoice.GrandTotal)
             throw new InvalidOperationException("Receipt valuation differs from the invoice; use a financial correction.");
 
+        string? replacementId = null;
+        if (request.CreateReplacementDraft)
+        {
+            if (order.Lines.Count == 0 ||
+                !await context.Set<SupplierEntity>().AnyAsync(x => x.Id == order.SupplierId && x.IsActive, cancellationToken))
+                throw new InvalidOperationException("The original supplier or purchase lines are no longer eligible.");
+            var medicineIds = order.Lines.Select(x => x.MedicineId).Distinct().ToList();
+            if (await context.Set<MedicineEntity>().CountAsync(x => medicineIds.Contains(x.Id) && x.IsActive,
+                    cancellationToken) != medicineIds.Count)
+                throw new InvalidOperationException("The original purchase contains inactive medicines.");
+
+            replacementId = Guid.CreateVersion7().ToString();
+            var replacement = new PurchaseOrderEntity
+            {
+                Id = replacementId, SupplierId = order.SupplierId, Number = CreateDocumentNumber("PO", now),
+                Status = "draft", OrderDate = StockLedger.BusinessDate(now), Currency = order.Currency,
+                Subtotal = order.Subtotal, DiscountTotal = order.DiscountTotal,
+                LandedCostTotal = order.LandedCostTotal, GrandTotal = order.GrandTotal,
+                Notes = $"Correction of {order.Number} ({order.Id}); correction {correctionId}",
+                CreatedBy = actor, CreatedAt = now, UpdatedAt = now
+            };
+            context.Add(replacement);
+            foreach (var source in order.Lines)
+            {
+                context.Add(new PurchaseOrderLineEntity
+                {
+                    Id = Guid.CreateVersion7().ToString(), PurchaseOrderId = replacementId,
+                    MedicineId = source.MedicineId, Description = source.Description,
+                    OrderedQuantity = source.OrderedQuantity, ReceivedQuantity = 0m,
+                    UnitCost = source.UnitCost, DiscountAmount = source.DiscountAmount,
+                    LandedCostAllocated = source.LandedCostAllocated, LineTotal = source.LineTotal,
+                    CreatedAt = now, UpdatedAt = now
+                });
+            }
+        }
+
         foreach (var item in items)
         {
             var metadata = JsonSerializer.Serialize(new { requestHash = hash, orderId = order.Id,
-                invoiceId = invoice.Id, originalMovementId = item.Movement.Id, receiptId = receipt.Id });
+                invoiceId = invoice.Id, originalMovementId = item.Movement.Id, receiptId = receipt.Id, replacementId });
             await _ledger.RecordAsync(context, item.Batch, -item.Movement.QuantityDelta,
                 "purchase_return", "purchase_correction", correctionId,
                 $"purchase-correction:{correctionId}:{item.Line.Id}", actor, item.Line.Id,
@@ -1759,7 +1799,7 @@ public sealed class PurchasingService : IPurchasingService
         order.UpdatedAt = now;
         await context.SaveChangesAsync(cancellationToken);
         await InventoryWriteTransaction.CommitAsync(context, transaction, cancellationToken);
-        return correctionId;
+        return replacementId ?? correctionId;
     }
 
     private string CurrentUserId() =>

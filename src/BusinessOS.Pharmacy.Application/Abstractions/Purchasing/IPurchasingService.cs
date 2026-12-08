@@ -281,4 +281,5 @@ public sealed record PurchaseReturnCandidate(
     string BatchId, string MedicineName, string? BatchNumber, DateOnly? Expiry,
     decimal AvailableQuantity, bool HasLandedCost);
 
-public sealed record ReversePostedPurchaseRequest(string OrderId, string IdempotencyKey, string Reason);
+public sealed record ReversePostedPurchaseRequest(string OrderId, string IdempotencyKey, string Reason,
+    bool CreateReplacementDraft = false);
