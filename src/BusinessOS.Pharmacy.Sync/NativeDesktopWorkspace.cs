@@ -85,6 +85,29 @@ public sealed class NativeDesktopWorkspace(CloudSyncClient client, INativePurcha
             throw new InvalidOperationException("Current session changed or expired.");
     }
 
+    public async Task<IReadOnlyList<NativePurchaseLocation>> ReadPurchasingLocationsAsync(CancellationToken ct = default)
+    {
+        var (user, token, scope) = await AuthorityAsync(ct);
+        if (!scope.ReturnEnabled && !scope.CorrectionEnabled)
+            throw new InvalidOperationException("Native purchasing is not enabled.");
+        var locations = scope.Locations.Where(location =>
+        {
+            try { scope.DemandPurchase(user, location, correction: !scope.ReturnEnabled, refund: false); return true; }
+            catch (InvalidOperationException) { return false; }
+        }).ToHashSet(StringComparer.Ordinal);
+        if (locations.Count == 0)
+            throw new InvalidOperationException("No authorized purchasing locations.");
+        var rows = await client.ReadNativePurchaseStreamAsync(token, scope, "stock_locations", ct);
+        var (currentUser, _, currentScope) = await AuthorityAsync(ct);
+        if (currentUser != user || currentScope.Revision != scope.Revision)
+            throw new InvalidOperationException("Purchasing authority changed while reading.");
+        return rows.Where(row => row.GetProperty("is_active").GetBoolean() &&
+                locations.Contains(row.GetProperty("id").GetString()!))
+            .Select(row => new NativePurchaseLocation(row.GetProperty("id").GetString()!,
+                row.GetProperty("name").GetString()!, row.GetProperty("code").GetString()!))
+            .OrderBy(row => row.Name, StringComparer.CurrentCulture).ToArray();
+    }
+
     public async Task<NativePurchasingSnapshot> ReadPurchasingAsync(string location, CancellationToken ct = default)
     {
         var (user, token, scope) = await AuthorityAsync(ct);
