@@ -162,6 +162,48 @@ public sealed class CloudSyncClient : ICloudSyncTransport, IDisposable
             .ToList();
     }
 
+    public async Task<string> GetCsvTemplateAsync(string accessToken, string scopeRevision, string kind,
+        string? locationId, CancellationToken cancellationToken = default)
+    {
+        NativeCsvCommand.ValidateScope(scopeRevision, kind, locationId);
+        var path = "/api/v1/desktop/csv/template?kind=" + Uri.EscapeDataString(kind);
+        if (locationId is not null) path += "&location_id=" + Uri.EscapeDataString(locationId);
+        using var request = CreateRequest(HttpMethod.Get, path, accessToken);
+        request.Headers.Add("X-Darmaltoon-Branch-Scope", scopeRevision);
+        using var response = await SendAsync(request, cancellationToken);
+        using var json = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(cancellationToken),
+            cancellationToken: cancellationToken);
+        var data = json.RootElement.GetProperty("data");
+        if (data.GetProperty("kind").GetString() != kind ||
+            data.GetProperty("location_id").GetString() != locationId ||
+            data.GetProperty("scope_revision").GetString() != scopeRevision)
+            throw new CloudSyncTransportException("CSV template scope was not acknowledged.", true);
+        var csv = data.GetProperty("csv").GetString();
+        if (string.IsNullOrEmpty(csv) || System.Text.Encoding.UTF8.GetByteCount(csv) > 5 * 1024 * 1024)
+            throw new CloudSyncTransportException("CSV template exceeds the supported size.", false);
+        return csv;
+    }
+
+    public async Task<NativeCsvImportReceipt> ImportCsvAsync(string accessToken, NativeCsvCommand command,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        using var request = CreateRequest(HttpMethod.Post, "/api/v1/desktop/csv/import", accessToken);
+        request.Headers.Add("X-Darmaltoon-Branch-Scope", command.ScopeRevision);
+        using var document = JsonDocument.Parse(command.Event.PayloadJson);
+        request.Content = JsonContent.Create(document.RootElement.Clone(), options: JsonOptions);
+        using var response = await SendAsync(request, cancellationToken);
+        using var json = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(cancellationToken),
+            cancellationToken: cancellationToken);
+        var data = json.RootElement.GetProperty("data");
+        var key = data.GetProperty("idempotency_key").GetString();
+        if (key != command.Event.IdempotencyKey ||
+            !data.GetProperty("created").TryGetInt32(out var created) || created < 0 ||
+            !data.GetProperty("skipped").TryGetInt32(out var skipped) || skipped < 0)
+            throw new CloudSyncTransportException("Unknown CSV outcome. Retain the original request.", true);
+        return new NativeCsvImportReceipt(key, created, skipped);
+    }
+
     public async Task<CloudSyncPullPage> PullAsync(
         string accessToken,
         string stream,
