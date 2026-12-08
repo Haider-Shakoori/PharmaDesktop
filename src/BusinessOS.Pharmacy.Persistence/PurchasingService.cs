@@ -1639,6 +1639,129 @@ public sealed class PurchasingService : IPurchasingService
         }
     }
 
+    public async Task<string> ReversePostedPurchaseAsync(ReversePostedPurchaseRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        _permissions.Demand("purchases.manage");
+        _permissions.Demand("inventory.adjust");
+        _permissions.Demand("accounting.manage");
+        var actor = CurrentUserId();
+        var reason = NormalizeOptional(request.Reason, 255)
+            ?? throw new ArgumentException("A correction reason is required.");
+        if (!Guid.TryParse(request.IdempotencyKey, out var requestGuid))
+            throw new ArgumentException("A unique correction request ID is required.");
+        var correctionId = requestGuid.ToString();
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+            JsonSerializer.Serialize(new { actor, request.OrderId, reason }))));
+        await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
+        if (context.StandaloneWriteGuard is null)
+            throw new InvalidOperationException("Posted purchase correction requires standalone authority.");
+        await using var transaction = await InventoryWriteTransaction.BeginAsync(context, cancellationToken);
+
+        var existing = await context.Set<StockMovementEntity>().AsNoTracking()
+            .FirstOrDefaultAsync(x => x.SourceType == "purchase_correction" && x.SourceId == correctionId,
+                cancellationToken);
+        if (existing is not null)
+        {
+            using var metadata = JsonDocument.Parse(existing.MetadataJson ?? "{}");
+            if (existing.ActorId != actor || !metadata.RootElement.TryGetProperty("requestHash", out var saved) ||
+                saved.GetString() != hash)
+                throw new InvalidOperationException("Correction key was already used with different details.");
+            await InventoryWriteTransaction.CommitAsync(context, transaction, cancellationToken);
+            return correctionId;
+        }
+
+        var order = await context.Set<PurchaseOrderEntity>()
+            .Include(x => x.Receipts).ThenInclude(x => x.Lines)
+            .Include(x => x.Invoices).ThenInclude(x => x.Payments)
+            .SingleOrDefaultAsync(x => x.Id == request.OrderId, cancellationToken)
+            ?? throw new InvalidOperationException("Original purchase was not found.");
+        if (order.Status != "received" || order.Receipts.Count != 1 || order.Invoices.Count != 1)
+            throw new InvalidOperationException("Full correction requires one fully received purchase and its original invoice.");
+        var receipt = order.Receipts.Single();
+        var invoice = order.Invoices.Single();
+        if (receipt.Status != "posted" || receipt.InventoryPostedAt is null ||
+            receipt.StockLocationId is null || receipt.Lines.Count == 0 ||
+            receipt.SupplierId != order.SupplierId || invoice.SupplierId != order.SupplierId ||
+            invoice.GoodsReceiptId != receipt.Id || invoice.Currency != "AFN" ||
+            invoice.Status != "open" || invoice.PaidTotal != 0m || invoice.Payments.Count != 0 ||
+            invoice.GrandTotal <= 0m || invoice.BalanceDue != invoice.GrandTotal ||
+            invoice.GrandTotal != order.GrandTotal ||
+            invoice.GrandTotal != invoice.Subtotal - invoice.DiscountTotal + invoice.LandedCostTotal)
+            throw new InvalidOperationException("Paid or changed purchases require the supplier-return workflow.");
+
+        var location = await context.Set<StockLocationEntity>().AsNoTracking().Include(x => x.Branch)
+            .SingleOrDefaultAsync(x => x.Id == receipt.StockLocationId && x.IsActive && x.Branch.IsActive,
+                cancellationToken) ?? throw new InvalidOperationException("Original location is inactive.");
+        var now = _clock.UtcNow;
+        if (await DailyClosingService.SalesBlockedAsync(context, location.Id,
+            StockLedger.BusinessDate(now), cancellationToken))
+            throw new InvalidOperationException("The current business day is finalized.");
+
+        var originalJournal = await context.Set<JournalEntryEntity>()
+            .Include(x => x.Lines).ThenInclude(x => x.LedgerAccount)
+            .SingleOrDefaultAsync(x => x.IdempotencyKey == "accounting:purchase-invoice:" + invoice.Id &&
+                x.SourceType == "purchase_invoice" && x.SourceId == invoice.Id && x.Status == "posted",
+                cancellationToken);
+        if (originalJournal is null || originalJournal.Currency != "AFN" ||
+            originalJournal.TotalDebit != invoice.GrandTotal || originalJournal.TotalCredit != invoice.GrandTotal ||
+            originalJournal.Lines.Count != 2 ||
+            originalJournal.Lines.Where(x => x.LedgerAccount.SystemKey == "inventory" &&
+                x.StockLocationId == location.Id).Sum(x => x.Debit - x.Credit) != invoice.GrandTotal ||
+            originalJournal.Lines.Where(x => x.LedgerAccount.SystemKey == "accounts_payable" &&
+                x.CounterpartyId == invoice.SupplierId).Sum(x => x.Credit - x.Debit) != invoice.GrandTotal)
+            throw new InvalidOperationException("Original purchase accounting requires reconciliation.");
+
+        // Validate every receipt line before changing any stock. The web full
+        // reversal contract deliberately excludes mixed, sold or adjusted lots.
+        var items = new List<(GoodsReceiptLineEntity Line, ProductBatchEntity Batch, StockMovementEntity Movement)>();
+        var batchIds = new HashSet<string>(StringComparer.Ordinal);
+        decimal totalValue = 0m;
+        foreach (var line in receipt.Lines.OrderBy(x => x.Id, StringComparer.Ordinal))
+        {
+            var movement = await context.Set<StockMovementEntity>().AsNoTracking()
+                .SingleOrDefaultAsync(x => x.SourceType == "goods_receipt" && x.SourceId == receipt.Id &&
+                    x.SourceLineId == line.Id && x.MovementType == "purchase_receipt", cancellationToken)
+                ?? throw new InvalidOperationException("Original receipt stock movement is missing.");
+            var batch = await context.Set<ProductBatchEntity>()
+                .SingleAsync(x => x.Id == movement.ProductBatchId, cancellationToken);
+            var quantity = line.ReceivedQuantity + line.BonusQuantity;
+            if (!batchIds.Add(batch.Id) || batch.GoodsReceiptId != receipt.Id ||
+                batch.SupplierId != order.SupplierId || batch.PurchaseOrderId != order.Id ||
+                batch.MedicineId != line.MedicineId || batch.StockLocationId != location.Id ||
+                movement.StockLocationId != location.Id || batch.Status == "recalled" ||
+                quantity <= 0m || batch.ReceivedQuantity != quantity || batch.AvailableQuantity != quantity ||
+                movement.QuantityDelta != quantity || movement.UnitCost != batch.PurchaseCost ||
+                await context.Set<StockMovementEntity>().CountAsync(x => x.ProductBatchId == batch.Id, cancellationToken) != 1)
+                throw new InvalidOperationException("Mixed, sold, transferred or adjusted stock cannot be fully corrected.");
+            totalValue += quantity * batch.PurchaseCost;
+            items.Add((line, batch, movement));
+        }
+        if (totalValue != invoice.GrandTotal)
+            throw new InvalidOperationException("Receipt valuation differs from the invoice; use a financial correction.");
+
+        foreach (var item in items)
+        {
+            var metadata = JsonSerializer.Serialize(new { requestHash = hash, orderId = order.Id,
+                invoiceId = invoice.Id, originalMovementId = item.Movement.Id, receiptId = receipt.Id });
+            await _ledger.RecordAsync(context, item.Batch, -item.Movement.QuantityDelta,
+                "purchase_return", "purchase_correction", correctionId,
+                $"purchase-correction:{correctionId}:{item.Line.Id}", actor, item.Line.Id,
+                reason, item.Batch.PurchaseCost, metadata, cancellationToken);
+        }
+        await new LedgerPostingService(_clock).ReverseAsync(context, originalJournal, reason, actor, cancellationToken);
+        invoice.Status = "cancelled";
+        invoice.BalanceDue = 0m;
+        invoice.UpdatedAt = now;
+        order.Status = "cancelled";
+        order.CancelledAt = now;
+        order.UpdatedAt = now;
+        await context.SaveChangesAsync(cancellationToken);
+        await InventoryWriteTransaction.CommitAsync(context, transaction, cancellationToken);
+        return correctionId;
+    }
+
     private string CurrentUserId() =>
         _sessions.Current?.UserId
         ?? throw new InvalidOperationException("A pharmacy user must be signed in.");

@@ -2,6 +2,9 @@ namespace BusinessOS.Pharmacy.Application.Abstractions.Purchasing;
 
 public interface IPurchasingService
 {
+    Task<string> ReversePostedPurchaseAsync(ReversePostedPurchaseRequest request,
+        CancellationToken cancellationToken = default) =>
+        Task.FromException<string>(new NotSupportedException("Posted purchase correction is unavailable."));
     Task<IReadOnlyList<PurchaseReturnCandidate>> GetReturnCandidatesAsync(
         string orderId, CancellationToken cancellationToken = default) =>
         Task.FromResult<IReadOnlyList<PurchaseReturnCandidate>>([]);
@@ -277,3 +280,5 @@ public sealed record PurchaseReturnCandidate(
     string InvoiceId, string InvoiceNumber, string ReceiptLineId, string ReceiptNumber,
     string BatchId, string MedicineName, string? BatchNumber, DateOnly? Expiry,
     decimal AvailableQuantity, bool HasLandedCost);
+
+public sealed record ReversePostedPurchaseRequest(string OrderId, string IdempotencyKey, string Reason);

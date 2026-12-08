@@ -97,7 +97,7 @@ public sealed class PharmacyReportService : IPharmacyReportService
         var purchases = await context.Set<PurchaseInvoiceEntity>()
             .AsNoTracking()
             .Include(x => x.Supplier)
-            .Where(x => x.InvoiceDate >= range.From && x.InvoiceDate <= range.To)
+            .Where(x => x.Status != "cancelled" && x.InvoiceDate >= range.From && x.InvoiceDate <= range.To)
             .OrderByDescending(x => x.InvoiceDate)
             .ThenByDescending(x => x.Id)
             .ToListAsync(cancellationToken);
