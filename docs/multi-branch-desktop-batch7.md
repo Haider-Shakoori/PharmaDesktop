@@ -145,3 +145,7 @@ The explicit `ConnectedBranchReadServices` composition now connects protected sc
 ## Batch 7C — scoped sync generation fence
 
 The signed workspace now exposes its verified revision. `ConnectedBranchSyncScope` derives a generation from the live signed branch and current staff session. The sidecar's active authority includes the generation; its durable checkpoint key remains unchanged. A delayed page from before A→B→A cannot overwrite the new selection. Duplicate server identities reject an entire page. Regression fixtures exercise same-branch re-selection and preserve checkpoints. This does not authorize operational pushes or modify the tenant-wide outbox; operational materialization and exact acknowledgement integration remain outstanding. Legacy preview scopes without a generation remain only for compatibility with existing isolated fixtures.
+
+### Exact original sale acknowledgement
+
+`BranchOriginalSaleOutbox` selects only pending completed sales whose exact persisted actor, tenant, local sale, location and key match the current signed scope and active database. It preserves the original payload and rejects altered, unowned or unsupported work. Acknowledgement checks the exact outbox record again in a SQLite write transaction and commits while holding the workspace lock. No deletion, legacy repair or reattribution is performed. It remains explicitly composed rather than registered in normal startup; verified transport/token binding, end-to-end scoped push/pull orchestration and operational materialization are still required.
