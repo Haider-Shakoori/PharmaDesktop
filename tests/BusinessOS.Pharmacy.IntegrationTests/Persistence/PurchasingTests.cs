@@ -1,5 +1,6 @@
 using BusinessOS.Pharmacy.Application.Abstractions.Authentication;
 using BusinessOS.Pharmacy.Application.Abstractions.Inventory;
+using BusinessOS.Pharmacy.Application.Abstractions.Licensing;
 using BusinessOS.Pharmacy.Application.Abstractions.Medicines;
 using BusinessOS.Pharmacy.Application.Abstractions.Persistence;
 using BusinessOS.Pharmacy.Application.Abstractions.Purchasing;
@@ -820,6 +821,57 @@ public sealed class PurchasingTests
         }
     }
 
+    [Fact]
+    public async Task Standalone_return_posts_exact_debt_and_stock_once_without_mutating_receipt()
+    {
+        var root = CreateTemporaryRoot();
+        try
+        {
+            await using var provider = BuildProvider(root, standalone: true);
+            await InitializeAsync(provider);
+            var purchasing = provider.GetRequiredService<IPurchasingService>();
+            var inventory = provider.GetRequiredService<IInventoryService>();
+            await inventory.EnsureDefaultsAsync();
+            var supplier = await CreateSupplierAsync(provider, paymentTermsDays: 30);
+            var medicine = await CreateMedicineAsync(provider, "RETURN-001", "Return Medicine");
+            var orderId = await purchasing.CompletePurchaseAsync(new CompletePurchaseRequest(
+                supplier, new DateOnly(2026, 10, 6), "AFN", null, 0m, "cash", null, null,
+                [new CompletePurchaseLineRequest(medicine, 10m, 20m, DiscountAmount: 10m,
+                    LandedCostAllocated: 5m, BatchNumber: "RETURN-LOT", ExpiresAt: new DateOnly(2035, 1, 1), SalePrice: 30m)]));
+            var original = (await purchasing.GetOrderAsync(orderId))!;
+            var receipt = Assert.Single(original.Receipts);
+            var invoice = Assert.Single(original.Invoices);
+            var batch = Assert.Single(await inventory.SearchBatchesAsync(new InventoryBatchFilter(Search: "RETURN-LOT", Take: 20)));
+            var request = new PurchaseReturnPreviewRequest(invoice.Id, Assert.Single(receipt.Lines).Id, batch.Id, 2m, false);
+            var preview = await purchasing.PreviewReturnAsync(request);
+            var command = new PostPurchaseReturnRequest(request, preview, Guid.NewGuid().ToString(), "Supplier return");
+            var id = await purchasing.PostReturnAsync(command);
+            Assert.Equal(id, await purchasing.PostReturnAsync(command));
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                purchasing.PostReturnAsync(command with { Reason = "Changed" }));
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                purchasing.PostReturnAsync(command with { IdempotencyKey = Guid.NewGuid().ToString() }));
+            var revised = (await purchasing.GetOrderAsync(orderId))!;
+            Assert.Equal(157m, Assert.Single(revised.Invoices).GrandTotal);
+            Assert.Equal(157m, Assert.Single(revised.Invoices).BalanceDue);
+            Assert.Equal(10m, Assert.Single(Assert.Single(revised.Receipts).Lines).ReceivedQuantity);
+            Assert.Equal(8m, Assert.Single(await inventory.SearchBatchesAsync(new InventoryBatchFilter(Search: "RETURN-LOT", Take: 20))).AvailableQuantity);
+            var paths = provider.GetRequiredService<ApplicationPaths>();
+            await using var db = new SqliteConnection($"Data Source={paths.DatabasePath};Mode=ReadOnly");
+            await db.OpenAsync();
+            await using var query = db.CreateCommand();
+            query.CommandText = "SELECT COUNT(*) FROM stock_movements WHERE movement_type='supplier_return'";
+            Assert.Equal(1L, Convert.ToInt64(await query.ExecuteScalarAsync()));
+            query.CommandText = "SELECT COUNT(*) FROM journal_entries WHERE source_type='purchase_return'";
+            Assert.Equal(1L, Convert.ToInt64(await query.ExecuteScalarAsync()));
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            DeleteTemporaryRoot(root);
+        }
+    }
+
     private static async Task InitializeAsync(ServiceProvider provider)
     {
         await provider.GetRequiredService<ILocalDatabaseInitializer>()
@@ -875,7 +927,7 @@ public sealed class PurchasingTests
                 null));
     }
 
-    private static ServiceProvider BuildProvider(string root, IPurchaseReceiptWriteGate? gate = null)
+    private static ServiceProvider BuildProvider(string root, IPurchaseReceiptWriteGate? gate = null, bool standalone = false)
     {
         var services = new ServiceCollection();
         var paths = new ApplicationPaths(root);
@@ -885,7 +937,8 @@ public sealed class PurchasingTests
         services.AddSingleton<IUserSessionService>(new TestUserSessionService());
         if (gate is not null)
             services.AddSingleton(gate);
-        services.AddBusinessOSPersistence();
+        if (standalone) services.AddSingleton<IStandaloneWriteGuard, TestStandaloneGuard>();
+        services.AddBusinessOSPersistence(isolateCloud: standalone, enforceStandaloneWrites: standalone);
 
         return services.BuildServiceProvider(validateScopes: true);
     }
@@ -901,6 +954,18 @@ public sealed class PurchasingTests
         if (Directory.Exists(root))
         {
             Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private sealed class TestStandaloneGuard : IStandaloneWriteGuard
+    {
+        public int BranchLimit => 1;
+        public void DemandWrite() { }
+        public void DemandRestore(string tenantId, Guid databaseId) { }
+        public void Commit(Action commit, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            commit();
         }
     }
 
