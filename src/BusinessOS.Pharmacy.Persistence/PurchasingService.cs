@@ -1336,6 +1336,60 @@ public sealed class PurchasingService : IPurchasingService
         return payment.Id;
     }
 
+    public async Task<IReadOnlyList<PurchaseReturnCandidate>> GetReturnCandidatesAsync(
+        string orderId, CancellationToken cancellationToken = default)
+    {
+        _permissions.Demand("inventory.adjust");
+        _permissions.Demand("purchases.manage");
+        _permissions.Demand("accounting.manage");
+        _ = CurrentUserId();
+        await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
+        if (context.StandaloneWriteGuard is null) return [];
+        var invoices = await context.Set<PurchaseInvoiceEntity>().AsNoTracking()
+            .Where(x => x.PurchaseOrderId == orderId && x.GoodsReceiptId != null &&
+                x.Currency == "AFN" && x.Status != "cancelled" && x.Status != "draft")
+            .ToListAsync(cancellationToken);
+        var result = new List<PurchaseReturnCandidate>();
+        foreach (var invoice in invoices)
+        {
+            if (!await context.Set<JournalEntryEntity>().AnyAsync(x =>
+                x.IdempotencyKey == "accounting:purchase-invoice:" + invoice.Id &&
+                x.Status == "posted", cancellationToken)) continue;
+            var lines = await context.Set<GoodsReceiptLineEntity>().AsNoTracking()
+                .Include(x => x.Medicine).Include(x => x.GoodsReceipt)
+                .Include(x => x.PurchaseOrderLine)
+                .Where(x => x.GoodsReceiptId == invoice.GoodsReceiptId &&
+                    x.GoodsReceipt.Status == "posted" && x.GoodsReceipt.InventoryPostedAt != null)
+                .ToListAsync(cancellationToken);
+            var batches = await context.Set<ProductBatchEntity>().AsNoTracking()
+                .Include(x => x.StockLocation).ThenInclude(x => x.Branch)
+                .Where(x => x.GoodsReceiptId == invoice.GoodsReceiptId &&
+                    x.SupplierId == invoice.SupplierId && x.Status != "recalled" &&
+                    x.AvailableQuantity > 0m && x.StockLocation.IsActive && x.StockLocation.Branch.IsActive)
+                .ToListAsync(cancellationToken);
+            var ids = batches.Select(x => x.Id).ToList();
+            var movements = await context.Set<StockMovementEntity>().AsNoTracking()
+                .Where(x => ids.Contains(x.ProductBatchId) && x.QuantityDelta > 0m)
+                .ToListAsync(cancellationToken);
+            foreach (var batch in batches)
+            {
+                var incoming = movements.Where(x => x.ProductBatchId == batch.Id).ToArray();
+                if (incoming.Length != 1 || incoming[0].MovementType != "purchase_receipt" ||
+                    incoming[0].SourceId != invoice.GoodsReceiptId ||
+                    incoming[0].QuantityDelta != batch.ReceivedQuantity) continue;
+                var line = lines.SingleOrDefault(x => x.Id == incoming[0].SourceLineId);
+                if (line is null || line.MedicineId != batch.MedicineId ||
+                    line.GoodsReceipt.StockLocationId != batch.StockLocationId ||
+                    line.ReceivedQuantity + line.BonusQuantity != batch.ReceivedQuantity) continue;
+                result.Add(new PurchaseReturnCandidate(invoice.Id, invoice.InvoiceNumber, line.Id,
+                    line.GoodsReceipt.ReceiptNumber, batch.Id, line.Medicine.BrandName,
+                    batch.BatchNumber, batch.ExpiresAt, batch.AvailableQuantity,
+                    line.PurchaseOrderLine.LandedCostAllocated > 0m));
+            }
+        }
+        return result.OrderBy(x => x.MedicineName).ThenBy(x => x.ReceiptNumber).ToArray();
+    }
+
     public async Task<PurchaseReturnPreview> PreviewReturnAsync(
         PurchaseReturnPreviewRequest request, CancellationToken cancellationToken = default)
     {

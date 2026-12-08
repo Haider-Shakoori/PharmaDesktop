@@ -2,6 +2,9 @@ namespace BusinessOS.Pharmacy.Application.Abstractions.Purchasing;
 
 public interface IPurchasingService
 {
+    Task<IReadOnlyList<PurchaseReturnCandidate>> GetReturnCandidatesAsync(
+        string orderId, CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<PurchaseReturnCandidate>>([]);
     Task<string> PostReturnAsync(PostPurchaseReturnRequest request,
         CancellationToken cancellationToken = default) =>
         Task.FromException<string>(new NotSupportedException("Return posting is unavailable."));
@@ -269,3 +272,8 @@ public sealed record PostPurchaseReturnRequest(
     string? RefundMethod = null,
     decimal ConfirmedRefund = 0m,
     string? RefundReference = null);
+
+public sealed record PurchaseReturnCandidate(
+    string InvoiceId, string InvoiceNumber, string ReceiptLineId, string ReceiptNumber,
+    string BatchId, string MedicineName, string? BatchNumber, DateOnly? Expiry,
+    decimal AvailableQuantity, bool HasLandedCost);
