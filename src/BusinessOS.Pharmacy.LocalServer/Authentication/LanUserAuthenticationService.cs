@@ -3,6 +3,7 @@ using BusinessOS.Pharmacy.Application.Abstractions.Networking;
 using BusinessOS.Pharmacy.Application.Abstractions.Time;
 using BusinessOS.Pharmacy.Domain.Authentication;
 using BusinessOS.Pharmacy.Licensing;
+using BusinessOS.Pharmacy.LocalServer.Security;
 using BusinessOS.Pharmacy.LocalServer.Api;
 
 namespace BusinessOS.Pharmacy.LocalServer.Authentication;
@@ -18,6 +19,7 @@ public sealed class LanUserAuthenticationService
     private readonly ILicenseService _licenseService;
     private readonly ILocalLanCredentialStore _credentials;
     private readonly IClock _clock;
+    private readonly LanBranchScopePreview? _branchPreview;
 
     public LanUserAuthenticationService(
         IDesktopSessionClient cloudSessions,
@@ -26,7 +28,8 @@ public sealed class LanUserAuthenticationService
         IOfflinePasswordVerifier passwordVerifier,
         ILicenseService licenseService,
         ILocalLanCredentialStore credentials,
-        IClock clock)
+        IClock clock,
+        LanBranchScopePreview? branchPreview = null)
     {
         _cloudSessions = cloudSessions;
         _activationStore = activationStore;
@@ -35,6 +38,7 @@ public sealed class LanUserAuthenticationService
         _licenseService = licenseService;
         _credentials = credentials;
         _clock = clock;
+        _branchPreview = branchPreview;
     }
 
     public async Task<LocalLoginResponse> LoginAsync(
@@ -71,7 +75,7 @@ public sealed class LanUserAuthenticationService
                 now,
                 cancellationToken);
         }
-        catch (LicenseApiException exception) when (exception.IsRetryable)
+        catch (LicenseApiException exception) when (exception.IsRetryable && _branchPreview is null)
         {
             return await LoginOfflineAsync(
                 entitlement,
@@ -108,10 +112,20 @@ public sealed class LanUserAuthenticationService
         var signed = _signedSessionVerifier.Verify(envelope.Data.AccessToken);
         ValidateCloudUser(signed, envelope.Data.User, activation, entitlement);
 
-        var offlinePassword = _passwordVerifier.Create(password);
         var identityValidUntil = signed.ExpiresAt < entitlement.ExpiresAt
             ? signed.ExpiresAt
             : entitlement.ExpiresAt;
+        if (_branchPreview is not null)
+        {
+            var state = new DesktopSessionState(envelope.Data.AccessToken, signed, envelope.ServerTime, now, null);
+            await _branchPreview.VerifyAsync(state, cancellationToken);
+            return await CreateLocalSessionAsync(terminalId, terminalSecret, signed.UserId, signed.TenantId,
+                signed.Name, signed.Email, signed.Roles, signed.Permissions, now,
+                identityValidUntil < now.AddMinutes(5) ? identityValidUntil : now.AddMinutes(5),
+                cancellationToken, state);
+        }
+
+        var offlinePassword = _passwordVerifier.Create(password);
 
         await _credentials.UpsertUserAsync(
             new CachedLanUser(
@@ -207,7 +221,8 @@ public sealed class LanUserAuthenticationService
         IReadOnlySet<string> permissions,
         DateTimeOffset now,
         DateTimeOffset validUntil,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        DesktopSessionState? branchCloud = null)
     {
         var lifetime = validUntil - now;
         if (lifetime > MaximumLocalSessionLifetime)
@@ -239,6 +254,9 @@ public sealed class LanUserAuthenticationService
             terminalSecret,
             lifetime,
             cancellationToken);
+
+        if (branchCloud is not null)
+            (_branchPreview ?? throw new InvalidOperationException("Branch preview is not enabled.")).Attach(session.Principal, branchCloud);
 
         return new LocalLoginResponse(
             session.SessionToken,

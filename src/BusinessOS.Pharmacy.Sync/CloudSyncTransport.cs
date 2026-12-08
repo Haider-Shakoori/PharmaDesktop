@@ -34,7 +34,18 @@ public sealed record CloudSyncPushAcknowledgement(
     string? Message,
     bool Retryable,
     string? ServerId,
-    DateTimeOffset? ServerUpdatedAt);
+    DateTimeOffset? ServerUpdatedAt)
+{
+    public bool RequiresReconciliation { get; init; }
+    public CloudSyncBranchAdjustmentReceipt? BranchAdjustmentReceipt { get; init; }
+}
+
+/// <summary>Opaque scoped transport evidence; never authority to accept a local row without signature verification.</summary>
+public sealed record CloudSyncBranchAdjustmentReceipt(
+    string LocalId, string ServerId, string IdempotencyKey, string AcceptanceId, string AcceptanceReceipt)
+{
+    public override string ToString() => "[Opaque branch adjustment receipt]";
+}
 
 public sealed record CloudSyncPullPage(
     string Stream,

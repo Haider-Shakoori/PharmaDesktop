@@ -150,7 +150,15 @@ public sealed record CompletePurchaseRequest(
     string PaymentMethod,
     string? PaymentReference,
     string? PaymentNotes,
-    IReadOnlyList<CompletePurchaseLineRequest> Lines);
+    IReadOnlyList<CompletePurchaseLineRequest> Lines)
+{
+    // Required only when branch authority is explicitly enabled. Use one random
+    // value for the original command and its retries. The caller must durably
+    // store the ID together with the pending request before submission; a changed
+    // order is a new explicit operation and must use a new ID. Until the UI does
+    // this, the branch purchase path must remain disabled.
+    public Guid? BranchOperationId { get; init; }
+}
 
 public sealed record CompletePurchaseLineRequest(
     string MedicineId,

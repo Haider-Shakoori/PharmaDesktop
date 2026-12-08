@@ -1,3 +1,8 @@
+using System.Security.Cryptography;
+using System.Text;
+using BusinessOS.Pharmacy.Application.Abstractions.Branches;
+using BusinessOS.Pharmacy.Application.Abstractions.Time;
+using Microsoft.EntityFrameworkCore;
 using BusinessOS.Pharmacy.Application.Abstractions.Authentication;
 using BusinessOS.Pharmacy.Application.Abstractions.Inventory;
 using BusinessOS.Pharmacy.Application.Abstractions.Medicines;
@@ -14,6 +19,157 @@ namespace BusinessOS.Pharmacy.IntegrationTests.Persistence;
 
 public sealed class InventoryBatchTests
 {
+    [Fact]
+    public async Task Connected_Branch_opening_stock_checks_location_and_rolls_back_scope_change_at_commit()
+    {
+        var root = CreateTemporaryRoot();
+        try
+        {
+            await using var provider = BuildProvider(root);
+            var identity = await provider.GetRequiredService<ILocalDatabaseInitializer>()
+                .InitializeAsync("tenant-inventory");
+            var legacy = provider.GetRequiredService<IInventoryService>();
+            await legacy.EnsureDefaultsAsync();
+            var locations = await legacy.GetReferenceDataAsync();
+            var location = Assert.Single(locations.Locations);
+            var branch = Assert.Single(locations.Branches);
+            var medicine = await CreateMedicineAsync(provider.GetRequiredService<IMedicineCatalogService>(), "BR-OPEN", "Branch stock");
+            var scope = new BranchInventoryWriteScope("user-inventory", new BranchReadScope(
+                identity.TenantId, branch.Id, identity.DatabaseInstanceId, Guid.NewGuid(),
+                new HashSet<string>(StringComparer.Ordinal) { location.Id }));
+            var gate = new BranchGate(scope);
+            var protection = new SyntheticStageProtection();
+            var inventory = new InventoryService(provider.GetRequiredService<IDbContextFactory<PharmacyDbContext>>(),
+                provider.GetRequiredService<IPermissionAuthorizer>(), provider.GetRequiredService<IUserSessionService>(),
+                provider.GetRequiredService<ILocalSequenceService>(), provider.GetRequiredService<IClock>(),
+                provider.GetRequiredService<StockLedger>(), branchWrites: gate, stagingProtection: protection);
+            var expiry = new DateOnly(2027, 1, 1);
+
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => inventory.EnsureDefaultsAsync());
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => inventory.GetReferenceDataAsync());
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+                OpenAsync(inventory, medicine, "foreign-location", "SCOPED-LOT", expiry, 5m));
+
+            gate.SwitchAtCommit = true;
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+                OpenAsync(inventory, medicine, location.Id, "SCOPED-LOT", expiry, 5m));
+            gate.SwitchAtCommit = false;
+
+            var batch = await OpenAsync(inventory, medicine, location.Id, "SCOPED-LOT", expiry, 2m);
+            var detail = await legacy.GetBatchAsync(batch);
+            Assert.Equal(2m, detail!.Batch.AvailableQuantity);
+            Assert.Single(detail.Movements);
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => inventory.GetBatchAsync(batch));
+
+            var status = new ChangeBatchStatusRequest(batch, "quarantined", "Review this batch");
+            gate.DenyOperation = BranchInventoryWriteOperation.BatchStatus;
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => inventory.ChangeBatchStatusAsync(status));
+            gate.DenyOperation = null;
+            gate.SwitchAtCommit = true;
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => inventory.ChangeBatchStatusAsync(status));
+            Assert.Equal("active", (await legacy.GetBatchAsync(batch))!.Batch.Status);
+            gate.SwitchAtCommit = false;
+            await inventory.ChangeBatchStatusAsync(status);
+            Assert.Equal("quarantined", (await legacy.GetBatchAsync(batch))!.Batch.Status);
+            await inventory.ChangeBatchStatusAsync(new ChangeBatchStatusRequest(batch, "active", "Review is complete"));
+            var adjust = new InventoryAdjustmentRequest(batch, 1m, "count_correction", "Verified count");
+            gate.DenyOperation = BranchInventoryWriteOperation.Adjustment;
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => inventory.AdjustAsync(adjust));
+            gate.DenyOperation = null;
+            gate.SwitchAtCommit = true;
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => inventory.AdjustAsync(adjust));
+            gate.SwitchAtCommit = false;
+            Assert.Equal(2m, (await legacy.GetBatchAsync(batch))!.Batch.AvailableQuantity);
+
+            await using var sqlite = new SqliteConnection($"Data Source={new ApplicationPaths(root).DatabasePath}");
+            await sqlite.OpenAsync();
+            await using var check = sqlite.CreateCommand();
+            check.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='branch_inventory_pending_adjustments';";
+            Assert.Equal(0L, Convert.ToInt64(await check.ExecuteScalarAsync()));
+
+            protection.WrongDatabase = true;
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => inventory.AdjustAsync(adjust));
+            protection.WrongDatabase = false;
+            protection.SerializationFails = true;
+            await Assert.ThrowsAsync<InvalidOperationException>(() => inventory.AdjustAsync(adjust));
+            protection.SerializationFails = false;
+            Assert.Equal(2m, (await legacy.GetBatchAsync(batch))!.Batch.AvailableQuantity);
+            Assert.Equal(0L, Convert.ToInt64(await check.ExecuteScalarAsync()));
+
+            var adjusted = await inventory.AdjustAsync(adjust);
+            Assert.Equal(3m, adjusted.BalanceAfter);
+            check.CommandText = "SELECT COUNT(*) FROM branch_inventory_pending_adjustments WHERE tenant_id=$tenant AND branch_id=$branch AND stock_location_id=$location AND user_id='user-inventory';";
+            check.Parameters.AddWithValue("$tenant", identity.TenantId);
+            check.Parameters.AddWithValue("$branch", branch.Id);
+            check.Parameters.AddWithValue("$location", location.Id);
+            Assert.Equal(1L, Convert.ToInt64(await check.ExecuteScalarAsync()));
+            check.Parameters.Clear();
+            check.CommandText = "SELECT payload FROM branch_inventory_pending_adjustments;";
+            var original = Assert.IsType<string>(await check.ExecuteScalarAsync());
+            var digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(original)));
+            check.CommandText = "SELECT original_payload_sha256 FROM branch_inventory_adjustment_staging_evidence;";
+            Assert.Equal(digest, Assert.IsType<string>(await check.ExecuteScalarAsync()));
+            check.CommandText = "SELECT protected_evidence FROM branch_inventory_adjustment_staging_evidence;";
+            Assert.Equal(SyntheticStageProtection.Opaque, Assert.IsType<byte[]>(await check.ExecuteScalarAsync()));
+            check.CommandText = """
+                CREATE TRIGGER reject_evidence BEFORE INSERT ON branch_inventory_adjustment_staging_evidence
+                BEGIN SELECT RAISE(ABORT, 'synthetic protected write failure'); END;
+                """;
+            await check.ExecuteNonQueryAsync();
+            await Assert.ThrowsAsync<SqliteException>(() => inventory.AdjustAsync(adjust));
+            Assert.Equal(3m, (await legacy.GetBatchAsync(batch))!.Batch.AvailableQuantity);
+            check.CommandText = "SELECT payload FROM branch_inventory_pending_adjustments;";
+            Assert.Equal(original, Assert.IsType<string>(await check.ExecuteScalarAsync()));
+            check.CommandText = "SELECT COUNT(*) FROM branch_inventory_pending_adjustments;";
+            Assert.Equal(1L, Convert.ToInt64(await check.ExecuteScalarAsync()));
+            check.CommandText = "SELECT COUNT(*) FROM branch_inventory_adjustment_staging_evidence;";
+            Assert.Equal(1L, Convert.ToInt64(await check.ExecuteScalarAsync()));
+            check.CommandText = "SELECT COUNT(*) FROM cloud_sync_outbox WHERE event_type='inventory.adjusted';";
+            Assert.Equal(0L, Convert.ToInt64(await check.ExecuteScalarAsync()));
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            DeleteTemporaryRoot(root);
+        }
+    }
+
+    private sealed class SyntheticStageProtection : IBranchInventoryAdjustmentStagingProtection
+    {
+        public static readonly byte[] Opaque = [42, 80, 99];
+        public bool WrongDatabase { get; set; }
+        public bool SerializationFails { get; set; }
+        public VerifiedInventoryAdjustmentStage DemandCurrent(InventoryAdjustmentStagingBinding exact)
+        {
+            var now = DateTimeOffset.UtcNow;
+            return new(WrongDatabase ? exact with { DatabaseInstanceId = Guid.NewGuid() } : exact,
+                new string('a', 64), now, now.AddSeconds(-1), now.AddMinutes(1));
+        }
+
+        public byte[] Protect(VerifiedInventoryAdjustmentStage verified) => SerializationFails
+            ? throw new InvalidOperationException("Synthetic serializer failure.")
+            : Opaque;
+    }
+
+    private sealed class BranchGate(BranchInventoryWriteScope scope) : IBranchInventoryWriteAuthority
+    {
+        private BranchInventoryWriteScope _scope = scope;
+        public bool SwitchAtCommit { get; set; }
+
+        public BranchInventoryWriteOperation? DenyOperation { get; set; }
+
+        public BranchInventoryWriteScope DemandCurrent(BranchInventoryWriteOperation operation) =>
+            operation == DenyOperation ? throw new UnauthorizedAccessException() : _scope;
+
+        public void Commit(BranchInventoryWriteOperation operation, BranchInventoryWriteScope expected, Action commit, CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (SwitchAtCommit)
+                _scope = _scope with { Branch = _scope.Branch with { AccessStamp = Guid.NewGuid() } };
+            commit();
+        }
+    }
+
     [Fact]
     public async Task Inventory_defaults_and_opening_stock_create_audited_batch()
     {

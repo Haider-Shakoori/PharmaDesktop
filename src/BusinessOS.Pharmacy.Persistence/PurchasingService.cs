@@ -1,12 +1,15 @@
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using BusinessOS.Pharmacy.Application.Abstractions.Authentication;
 using BusinessOS.Pharmacy.Application.Abstractions.Persistence;
 using BusinessOS.Pharmacy.Application.Abstractions.Purchasing;
 using BusinessOS.Pharmacy.Application.Abstractions.Time;
+using BusinessOS.Pharmacy.Domain.Authentication;
 using BusinessOS.Pharmacy.Persistence.Entities;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Data.Sqlite;
 
 namespace BusinessOS.Pharmacy.Persistence;
 
@@ -24,6 +27,7 @@ public sealed class PurchasingService : IPurchasingService
     private readonly IClock _clock;
     private readonly StockLedger _ledger;
     private readonly IPurchaseReceiptWriteGate? _receiptWriteGate;
+    private readonly IBranchPurchaseReceiptAuthority? _branchAuthority;
 
     public PurchasingService(
         IDbContextFactory<PharmacyDbContext> contextFactory,
@@ -31,7 +35,8 @@ public sealed class PurchasingService : IPurchasingService
         IUserSessionService sessions,
         IClock clock,
         StockLedger ledger,
-        IPurchaseReceiptWriteGate? receiptWriteGate = null)
+        IPurchaseReceiptWriteGate? receiptWriteGate = null,
+        IBranchPurchaseReceiptAuthority? branchAuthority = null)
     {
         _contextFactory = contextFactory;
         _permissions = permissions;
@@ -39,6 +44,7 @@ public sealed class PurchasingService : IPurchasingService
         _clock = clock;
         _ledger = ledger;
         _receiptWriteGate = receiptWriteGate;
+        _branchAuthority = branchAuthority;
     }
 
     public async Task<PurchaseReferenceData> GetReferenceDataAsync(
@@ -47,6 +53,11 @@ public sealed class PurchasingService : IPurchasingService
         _permissions.Demand("purchases.manage");
 
         await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
+
+        var session = _sessions.Current;
+        var branch = _branchAuthority?.DemandCurrentPurchase();
+        if (branch is not null)
+            await VerifyBranchDatabaseAsync(context, branch, session, "purchases.manage", false, cancellationToken);
 
         var suppliers = await context.Set<SupplierEntity>()
             .AsNoTracking()
@@ -75,10 +86,13 @@ public sealed class PurchasingService : IPurchasingService
                 x.ExpiryTrackingRequired))
             .ToListAsync(cancellationToken);
 
-        var locations = await context.Set<StockLocationEntity>()
+        var locationQuery = context.Set<StockLocationEntity>()
             .AsNoTracking()
             .Include(x => x.Branch)
-            .Where(x => x.IsActive && x.Branch.IsActive)
+            .Where(x => x.IsActive && x.Branch.IsActive);
+        if (branch is not null)
+            locationQuery = locationQuery.Where(x => x.Id == branch.StockLocationId && x.BranchId == branch.BranchId);
+        var locations = await locationQuery
             .OrderByDescending(x => x.IsDefault)
             .ThenBy(x => x.Name)
             .Select(x => new PurchaseStockLocationReferenceItem(
@@ -88,6 +102,7 @@ public sealed class PurchasingService : IPurchasingService
                 x.IsDefault))
             .ToListAsync(cancellationToken);
 
+        if (branch is not null) RecheckBranchScope(branch, session, "purchases.manage", false);
         return new PurchaseReferenceData(suppliers, medicines, locations);
     }
 
@@ -96,6 +111,7 @@ public sealed class PurchasingService : IPurchasingService
         CancellationToken cancellationToken = default)
     {
         _permissions.Demand("purchases.manage");
+        if (_branchAuthority is not null) throw BranchDenied();
 
         var take = Math.Clamp(filter.Take, 1, 1000);
         var search = NormalizeOptional(filter.Search, 255);
@@ -146,6 +162,7 @@ public sealed class PurchasingService : IPurchasingService
         CancellationToken cancellationToken = default)
     {
         _permissions.Demand("purchases.manage");
+        if (_branchAuthority is not null) throw BranchDenied();
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
 
         await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
@@ -261,6 +278,7 @@ public sealed class PurchasingService : IPurchasingService
         CancellationToken cancellationToken = default)
     {
         _permissions.Demand("purchases.manage");
+        if (_branchAuthority is not null) throw BranchDenied();
         ValidateOrder(request);
 
         var actorId = CurrentUserId();
@@ -382,6 +400,14 @@ public sealed class PurchasingService : IPurchasingService
             throw new ArgumentOutOfRangeException(nameof(request.Lines));
         }
 
+        if (_branchAuthority is not null)
+        {
+            // Own an immutable snapshot for both fingerprinting and the later writes.
+            request = request with { Lines = request.Lines.ToArray() };
+            if (request.BranchOperationId is not { } op || op == Guid.Empty)
+                throw new ArgumentException("A stable operation ID is required for a branch purchase.", nameof(request));
+        }
+
         if (!PaymentMethods.Contains(request.PaymentMethod))
         {
             throw new ArgumentException("Unsupported supplier payment method.", nameof(request.PaymentMethod));
@@ -411,17 +437,45 @@ public sealed class PurchasingService : IPurchasingService
         var actorId = CurrentUserId();
         var now = _clock.UtcNow;
         var currency = request.Currency.Trim().ToUpperInvariant();
+        var session = _sessions.Current;
+        var branch = _branchAuthority?.DemandCurrentPurchase();
+        var includesPayment = request.PaymentAmount > 0m;
 
         await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
         await using var transaction = await InventoryWriteTransaction.BeginAsync(context, cancellationToken);
+        BranchPurchaseReplay? replay = null;
+        if (branch is not null)
+        {
+            if (session?.UserId != actorId) throw BranchDenied();
+            await VerifyBranchDatabaseAsync(context, branch, session, "purchases.manage", includesPayment, cancellationToken);
+            replay = BuildBranchPurchaseReplay(branch, request);
+            var existing = await context.Set<GoodsReceiptEntity>().AsNoTracking()
+                .Where(x => x.Id == replay.ReceiptId)
+                .Select(x => new { x.PurchaseOrderId, x.IdempotencyKey, x.StockLocationId, x.CreatedBy, x.Status, x.InventoryPostedAt })
+                .SingleOrDefaultAsync(cancellationToken);
+
+            if (existing is not null)
+            {
+                if (!StringComparer.Ordinal.Equals(existing.IdempotencyKey, replay.Fingerprint) ||
+                    existing.StockLocationId != branch.StockLocationId || existing.CreatedBy != actorId ||
+                    existing.Status != "posted" || existing.InventoryPostedAt is null)
+                    throw BranchDenied();
+
+                await CommitPurchaseAsync(context, transaction, branch, session, "purchases.manage", includesPayment, cancellationToken);
+                return existing.PurchaseOrderId;
+            }
+        }
 
         var supplier = await context.Set<SupplierEntity>()
             .SingleOrDefaultAsync(x => x.Id == request.SupplierId && x.IsActive, cancellationToken)
             ?? throw new InvalidOperationException("Supplier was not found or is inactive.");
 
-        var stockLocation = await context.Set<StockLocationEntity>()
+        var locationQuery = context.Set<StockLocationEntity>()
             .Include(x => x.Branch)
-            .Where(x => x.IsActive && x.Branch.IsActive)
+            .Where(x => x.IsActive && x.Branch.IsActive);
+        if (branch is not null)
+            locationQuery = locationQuery.Where(x => x.Id == branch.StockLocationId && x.BranchId == branch.BranchId);
+        var stockLocation = await locationQuery
             .OrderByDescending(x => x.IsDefault)
             .ThenBy(x => x.Name)
             .FirstOrDefaultAsync(cancellationToken)
@@ -514,7 +568,8 @@ public sealed class PurchasingService : IPurchasingService
 
         var receipt = new GoodsReceiptEntity
         {
-            Id = Guid.CreateVersion7().ToString(),
+            Id = replay?.ReceiptId ?? Guid.CreateVersion7().ToString(),
+            IdempotencyKey = replay?.Fingerprint,
             PurchaseOrderId = order.Id,
             SupplierId = supplier.Id,
             ReceiptNumber = CreateDocumentNumber("GRN", now),
@@ -581,6 +636,9 @@ public sealed class PurchasingService : IPurchasingService
                          x.StockLocationId == stockLocation.Id &&
                          x.BatchKey == batchKey,
                     cancellationToken);
+
+            if (branch is not null && batch is not null && batch.BranchId != branch.BranchId)
+                throw BranchDenied();
 
             if (batch is null)
             {
@@ -705,10 +763,7 @@ public sealed class PurchasingService : IPurchasingService
         await context.SaveChangesAsync(cancellationToken);
         await QueuePostedReceiptAsync(context, receipt, stockLocation, cancellationToken);
         await context.SaveChangesAsync(cancellationToken);
-        if (_receiptWriteGate is null)
-            await InventoryWriteTransaction.CommitAsync(context, transaction, cancellationToken);
-        else
-            _receiptWriteGate.Commit(() => InventoryWriteTransaction.Commit(context, transaction, cancellationToken), cancellationToken);
+        await CommitPurchaseAsync(context, transaction, branch, session, "purchases.manage", includesPayment, cancellationToken);
         return order.Id;
     }
 
@@ -717,6 +772,7 @@ public sealed class PurchasingService : IPurchasingService
         CancellationToken cancellationToken = default)
     {
         _permissions.Demand("purchases.manage");
+        if (_branchAuthority is not null) throw BranchDenied();
         ArgumentException.ThrowIfNullOrWhiteSpace(orderId);
 
         await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
@@ -743,6 +799,7 @@ public sealed class PurchasingService : IPurchasingService
         CancellationToken cancellationToken = default)
     {
         _permissions.Demand("purchases.approve");
+        if (_branchAuthority is not null) throw BranchDenied();
         ArgumentException.ThrowIfNullOrWhiteSpace(orderId);
 
         var actorId = CurrentUserId();
@@ -772,6 +829,7 @@ public sealed class PurchasingService : IPurchasingService
         CancellationToken cancellationToken = default)
     {
         _permissions.Demand("purchases.manage");
+        if (_branchAuthority is not null) throw BranchDenied();
         ArgumentException.ThrowIfNullOrWhiteSpace(orderId);
 
         await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
@@ -805,6 +863,7 @@ public sealed class PurchasingService : IPurchasingService
         CancellationToken cancellationToken = default)
     {
         _permissions.Demand("purchases.manage");
+        if (_branchAuthority is not null) throw BranchDenied();
         ArgumentException.ThrowIfNullOrWhiteSpace(orderId);
         ValidateReceipt(request);
 
@@ -947,9 +1006,27 @@ public sealed class PurchasingService : IPurchasingService
 
         _receiptWriteGate?.DemandAdmission();
         var actorId = CurrentUserId();
+        var session = _sessions.Current;
+        var branch = _branchAuthority?.DemandCurrentPurchase();
 
         await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
         await using var transaction = await InventoryWriteTransaction.BeginAsync(context, cancellationToken);
+
+        if (branch is not null)
+        {
+            if (session?.UserId != actorId || stockLocationId != branch.StockLocationId)
+                throw BranchDenied();
+            await VerifyBranchDatabaseAsync(context, branch, session, "inventory.manage", false, cancellationToken);
+            // Pending receipts are captured against a branch-less order. A destination supplied
+            // by the caller does not prove that the original order and receipt belong to it.
+            // Allow an acknowledgement for an already-posted original receipt only.
+            if (!await context.Set<GoodsReceiptEntity>().AsNoTracking().AnyAsync(x =>
+                x.Id == receiptId && x.StockLocationId == branch.StockLocationId &&
+                x.CreatedBy == actorId && x.Status == "posted" && x.InventoryPostedAt != null, cancellationToken))
+                throw BranchDenied();
+            await CommitPurchaseAsync(context, transaction, branch, session, "inventory.manage", false, cancellationToken);
+            return;
+        }
 
         var receipt = await context.Set<GoodsReceiptEntity>()
             .Include(x => x.Lines)
@@ -1107,11 +1184,119 @@ public sealed class PurchasingService : IPurchasingService
         await context.SaveChangesAsync(cancellationToken);
         await QueuePostedReceiptAsync(context, receipt, location, cancellationToken);
         await context.SaveChangesAsync(cancellationToken);
-        if (_receiptWriteGate is null)
-            await InventoryWriteTransaction.CommitAsync(context, transaction, cancellationToken);
-        else
-            _receiptWriteGate.Commit(() => InventoryWriteTransaction.Commit(context, transaction, cancellationToken), cancellationToken);
+        await CommitPurchaseAsync(context, transaction, null, null, "inventory.manage", false, cancellationToken);
     }
+
+    // The immutable PK is the operation index, independent of branch/user, so using
+    // the same retry ID after changing scope cannot silently create a second receipt.
+    // Other installed workflows generate v7 receipt IDs and cannot claim this v8 namespace.
+    private static BranchPurchaseReplay BuildBranchPurchaseReplay(BranchPurchaseReceiptScope branch,
+        CompletePurchaseRequest request)
+    {
+        var operationId = request.BranchOperationId!.Value;
+        var idHash = SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            Domain = "darmaltoon-branch-quick-purchase-receipt-v1",
+            branch.TenantId,
+            Operation = operationId
+        }));
+        idHash[6] = (byte)((idHash[6] & 0x0f) | 0x80);
+        idHash[8] = (byte)((idHash[8] & 0x3f) | 0x80);
+        var fingerprint = SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            Domain = "darmaltoon-branch-quick-purchase-binding-v1",
+            branch.TenantId,
+            branch.DatabaseInstanceId,
+            branch.UserId,
+            branch.ActivationId,
+            branch.DeviceId,
+            branch.BranchId,
+            branch.StockLocationId,
+            Operation = operationId,
+            request.SupplierId,
+            request.OrderDate,
+            Currency = request.Currency.Trim().ToUpperInvariant(),
+            Notes = NormalizeOptional(request.Notes, 2000),
+            PaymentAmount = ScaleMoney(request.PaymentAmount).ToString("F4", CultureInfo.InvariantCulture),
+            PaymentMethod = request.PaymentMethod.Trim().ToLowerInvariant(),
+            PaymentReference = NormalizeOptional(request.PaymentReference, 160),
+            PaymentNotes = NormalizeOptional(request.PaymentNotes, 2000),
+            Lines = request.Lines.Select(x => new
+            {
+                x.MedicineId,
+                Quantity = ScaleQuantity(x.Quantity).ToString("F4", CultureInfo.InvariantCulture),
+                UnitCost = ScaleMoney(x.UnitCost).ToString("F4", CultureInfo.InvariantCulture),
+                DiscountAmount = ScaleMoney(x.DiscountAmount).ToString("F4", CultureInfo.InvariantCulture),
+                LandedCostAllocated = ScaleMoney(x.LandedCostAllocated).ToString("F4", CultureInfo.InvariantCulture),
+                BatchNumber = NormalizeOptional(x.BatchNumber, 120),
+                x.ExpiresAt,
+                SalePrice = x.SalePrice is null ? null : ScaleMoney(x.SalePrice.Value).ToString("F4", CultureInfo.InvariantCulture)
+            }).ToArray()
+        }));
+
+        return new BranchPurchaseReplay(new Guid(idHash.AsSpan(0, 16), bigEndian: true).ToString(),
+            $"branch-quick-purchase-v1:{Convert.ToHexString(fingerprint)}");
+    }
+
+    private sealed record BranchPurchaseReplay(string ReceiptId, string Fingerprint);
+
+    private async Task CommitPurchaseAsync(PharmacyDbContext context, SqliteTransaction transaction,
+        BranchPurchaseReceiptScope? branch, UserSessionSnapshot? session, string permission, bool includesPayment,
+        CancellationToken ct)
+    {
+        if (branch is null)
+        {
+            if (_receiptWriteGate is null)
+                await InventoryWriteTransaction.CommitAsync(context, transaction, ct);
+            else
+                _receiptWriteGate.Commit(() => InventoryWriteTransaction.Commit(context, transaction, ct), ct);
+            return;
+        }
+
+        await VerifyBranchDatabaseAsync(context, branch, session, permission, includesPayment, ct);
+        // Enter the existing receipt gate first; recheck branch + session inside both gates.
+        void CommitUnderBranchAuthority() => _branchAuthority!.CommitPurchase(branch, () =>
+        {
+            ct.ThrowIfCancellationRequested();
+            RecheckBranchScope(branch, session, permission, includesPayment);
+            InventoryWriteTransaction.Commit(context, transaction, ct);
+        }, ct);
+        if (_receiptWriteGate is null) CommitUnderBranchAuthority();
+        else _receiptWriteGate.Commit(CommitUnderBranchAuthority, ct);
+    }
+
+    private async Task VerifyBranchDatabaseAsync(PharmacyDbContext context, BranchPurchaseReceiptScope branch,
+        UserSessionSnapshot? session, string permission, bool includesPayment, CancellationToken ct)
+    {
+        RecheckBranchScope(branch, session, permission, includesPayment);
+        var db = await context.Set<LocalDatabaseIdentityEntity>().AsNoTracking().SingleOrDefaultAsync(x => x.Id == 1, ct);
+        if (db is null || db.TenantId != branch.TenantId || db.DatabaseInstanceId != branch.DatabaseInstanceId ||
+            !await context.Set<StockLocationEntity>().AsNoTracking().AnyAsync(x =>
+                x.Id == branch.StockLocationId && x.BranchId == branch.BranchId && x.IsActive && x.Branch.IsActive, ct))
+            throw BranchDenied();
+    }
+
+    private void RecheckBranchScope(BranchPurchaseReceiptScope expected, UserSessionSnapshot? session,
+        string permission, bool includesPayment)
+    {
+        var scope = _branchAuthority!.DemandCurrentPurchase();
+        var active = _sessions.Current;
+        if (scope != expected || session is null || active is null ||
+            expected.DatabaseInstanceId == Guid.Empty || expected.AccessStamp == Guid.Empty ||
+            string.IsNullOrWhiteSpace(expected.TenantId) || string.IsNullOrWhiteSpace(expected.UserId) ||
+            string.IsNullOrWhiteSpace(expected.ActivationId) || string.IsNullOrWhiteSpace(expected.DeviceId) ||
+            string.IsNullOrWhiteSpace(expected.BranchId) || string.IsNullOrWhiteSpace(expected.StockLocationId) ||
+            session.UserId != expected.UserId || session.TenantId != expected.TenantId ||
+            session.ActivationId != expected.ActivationId || session.DeviceId != expected.DeviceId ||
+            active.UserId != expected.UserId || active.TenantId != expected.TenantId ||
+            active.ActivationId != expected.ActivationId || active.DeviceId != expected.DeviceId ||
+            active.ExpiresAt <= _clock.UtcNow || !active.Permissions.Contains(permission) ||
+            (includesPayment && !active.Permissions.Contains("purchases.pay")))
+            throw BranchDenied();
+    }
+
+    private static UnauthorizedAccessException BranchDenied() =>
+        new("The current branch session does not authorize this purchase operation.");
 
     private async Task QueuePostedReceiptAsync(
         PharmacyDbContext context, GoodsReceiptEntity receipt,
@@ -1134,6 +1319,7 @@ public sealed class PurchasingService : IPurchasingService
         CancellationToken cancellationToken = default)
     {
         _permissions.Demand("purchases.manage");
+        if (_branchAuthority is not null) throw BranchDenied();
         ArgumentException.ThrowIfNullOrWhiteSpace(orderId);
         ValidateInvoice(request);
 
@@ -1219,6 +1405,7 @@ public sealed class PurchasingService : IPurchasingService
         CancellationToken cancellationToken = default)
     {
         _permissions.Demand("purchases.pay");
+        if (_branchAuthority is not null) throw BranchDenied();
         ArgumentException.ThrowIfNullOrWhiteSpace(invoiceId);
         ValidatePayment(request);
 

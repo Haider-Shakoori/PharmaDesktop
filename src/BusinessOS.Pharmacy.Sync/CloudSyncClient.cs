@@ -8,7 +8,15 @@ using BusinessOS.Pharmacy.Application.Abstractions.Sync;
 
 namespace BusinessOS.Pharmacy.Sync;
 
-public sealed class CloudSyncClient : ICloudSyncTransport, IDisposable
+public sealed record BranchServerBatchIdentity(string Revision, string BranchId, string StockLocationId, string ServerBatchId);
+
+public interface IBranchBatchIdentitySource
+{
+    Task<BranchServerBatchIdentity> ReadBranchBatchIdentityAsync(string accessToken, BranchSyncScope scope,
+        string locationId, string batchId, CancellationToken cancellationToken = default);
+}
+
+public sealed partial class CloudSyncClient : ICloudSyncTransport, IBranchCloudSyncTransport, IBranchBatchIdentitySource, IBranchBatchApprovalTransport, IDisposable
 {
     private static readonly JsonSerializerOptions JsonOptions =
         new(JsonSerializerDefaults.Web);
@@ -90,33 +98,59 @@ public sealed class CloudSyncClient : ICloudSyncTransport, IDisposable
             envelope.ServerTime);
     }
 
-    public async Task<IReadOnlyList<CloudSyncPushAcknowledgement>> PushAsync(
-        string accessToken,
-        IReadOnlyList<CloudSyncOutboxItem> events,
-        CancellationToken cancellationToken = default)
+    public Task<IReadOnlyList<CloudSyncPushAcknowledgement>> PushAsync(
+        string accessToken, IReadOnlyList<CloudSyncOutboxItem> events, CancellationToken cancellationToken = default) =>
+        PushCoreAsync(accessToken, events, null, cancellationToken);
+
+    public Task<IReadOnlyList<CloudSyncPushAcknowledgement>> PushBranchAsync(
+        string accessToken, string revision, IReadOnlyList<CloudSyncOutboxItem> events, CancellationToken cancellationToken = default) =>
+        PushCoreAsync(accessToken, events, BranchSyncScope.RequireRevision(revision), cancellationToken);
+
+    private async Task<IReadOnlyList<CloudSyncPushAcknowledgement>> PushCoreAsync(
+        string accessToken, IReadOnlyList<CloudSyncOutboxItem> events, string? revision, CancellationToken cancellationToken)
     {
         if (events.Count == 0)
             return [];
 
+        var scopedAdjustments = new Dictionary<string, string>(StringComparer.Ordinal);
         var payloadEvents = new List<PushEvent>(events.Count);
         foreach (var item in events)
         {
             using var document = JsonDocument.Parse(item.PayloadJson);
+            if (IsBranchAdjustment(item.EventType, document.RootElement))
+            {
+                if (revision is null)
+                    throw new CloudSyncAuthorizationException("A scoped inventory adjustment cannot use legacy sync.");
+                RequireUniqueFields(document.RootElement);
+                if (ReadIdentity(document.RootElement, "protocol", 64) != "branch_inventory_adjustment_v1" ||
+                    ReadIdentity(document.RootElement, "idempotency_key", 191) != item.IdempotencyKey ||
+                    !scopedAdjustments.TryAdd(item.IdempotencyKey, ReadIdentity(document.RootElement, "local_id", 128)))
+                    throw InvalidPushResponse();
+            }
             payloadEvents.Add(new PushEvent(
                 item.IdempotencyKey,
                 item.EventType,
                 document.RootElement.Clone()));
         }
 
+        if (scopedAdjustments.Count > 0 &&
+            payloadEvents.Select(item => item.IdempotencyKey).Distinct(StringComparer.Ordinal).Count() != payloadEvents.Count)
+            throw InvalidPushResponse();
+
         using var request = CreateRequest(
             HttpMethod.Post,
             _options.PushPath,
-            accessToken);
+            accessToken, revision);
         request.Content = JsonContent.Create(
             new PushRequest(payloadEvents),
             options: JsonOptions);
 
         using var response = await SendAsync(request, cancellationToken);
+        if (revision is not null)
+        {
+            return await ReadBranchPushResponseAsync(response.Content, payloadEvents, scopedAdjustments, cancellationToken);
+        }
+
         var envelope = await response.Content.ReadFromJsonAsync<PushEnvelope>(
             JsonOptions,
             cancellationToken)
@@ -124,24 +158,144 @@ public sealed class CloudSyncClient : ICloudSyncTransport, IDisposable
                 "The Darmaltoon cloud sync server returned an empty push response.",
                 retryable: true);
 
-        return envelope.Data.Results
-            .Select(x => new CloudSyncPushAcknowledgement(
-                x.IdempotencyKey,
-                x.Status,
-                x.Code,
-                x.Message,
-                x.Retryable,
-                x.ServerId,
-                x.ServerUpdatedAt))
-            .ToList();
+        return envelope.Data.Results.Select(ToPushAcknowledgement).ToList();
     }
 
-    public async Task<CloudSyncPullPage> PullAsync(
-        string accessToken,
-        string stream,
-        string? cursor,
-        int limit,
-        CancellationToken cancellationToken = default)
+    private const int MaxBranchPushResponseBytes = 256 * 1024;
+
+    private async Task<IReadOnlyList<CloudSyncPushAcknowledgement>> ReadBranchPushResponseAsync(
+        HttpContent content, IReadOnlyList<PushEvent> sent, IReadOnlyDictionary<string, string> scopedAdjustments,
+        CancellationToken cancellationToken)
+    {
+        if (content.Headers.ContentLength > MaxBranchPushResponseBytes) throw BranchPushBodyTooLarge();
+
+        // The HttpClient timeout only covers headers in ResponseHeadersRead mode.
+        // Bound the actual decoded body as well as the declared length.
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(_options.TimeoutSeconds));
+        var buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(MaxBranchPushResponseBytes + 1);
+        try
+        {
+            await using var stream = await content.ReadAsStreamAsync(deadline.Token);
+            var count = 0;
+            while (true)
+            {
+                var read = await stream.ReadAsync(buffer.AsMemory(count, MaxBranchPushResponseBytes + 1 - count), deadline.Token);
+                if (read == 0) break;
+                count += read;
+                if (count > MaxBranchPushResponseBytes) throw BranchPushBodyTooLarge();
+            }
+
+            deadline.Token.ThrowIfCancellationRequested();
+            using var document = JsonDocument.Parse(buffer.AsMemory(0, count));
+            return ReadBranchPushResults(document.RootElement, sent, scopedAdjustments);
+        }
+        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested && deadline.IsCancellationRequested)
+        {
+            throw new CloudSyncTransportException("Darmaltoon branch acknowledgement body timed out.", true, ex);
+        }
+        catch (JsonException ex)
+        {
+            throw new CloudSyncTransportException("Darmaltoon returned an invalid branch acknowledgement.", false, ex);
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
+        }
+    }
+
+    private static CloudSyncTransportException BranchPushBodyTooLarge() =>
+        new("Darmaltoon branch acknowledgement exceeds the response size limit.", false);
+
+    private static IReadOnlyList<CloudSyncPushAcknowledgement> ReadBranchPushResults(
+        JsonElement envelope, IReadOnlyList<PushEvent> sent, IReadOnlyDictionary<string, string> scopedAdjustments)
+    {
+        RequireUniqueFields(envelope);
+        if (!envelope.TryGetProperty("data", out var data)) throw InvalidPushResponse();
+        RequireUniqueFields(data);
+        if (!data.TryGetProperty("results", out var results) || results.ValueKind != JsonValueKind.Array)
+            throw InvalidPushResponse();
+
+        var parsed = new List<CloudSyncPushAcknowledgement>();
+        var remaining = sent.Select(item => item.IdempotencyKey).ToHashSet(StringComparer.Ordinal);
+        foreach (var row in results.EnumerateArray())
+        {
+            RequireUniqueFields(row);
+            var response = row.Deserialize<PushResult>(JsonOptions) ?? throw InvalidPushResponse();
+            var properties = row.EnumerateObject().Select(property => property.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var hasReceiptFields = properties.Contains("acceptance_id") || properties.Contains("acceptance_receipt");
+            if (scopedAdjustments.Count > 0 && !remaining.Remove(ReadIdentity(row, "idempotency_key", 191)))
+                throw InvalidPushResponse();
+            var acknowledgement = ToPushAcknowledgement(response);
+            if (scopedAdjustments.Count > 0 && scopedAdjustments.TryGetValue(response.IdempotencyKey, out var localId))
+            {
+                var status = ReadIdentity(row, "status", 32);
+                if (status == "accepted")
+                {
+                    if (response.Retryable || response.RequiresReconciliation ||
+                        ReadIdentity(row, "local_id", 128) != localId ||
+                        ReadIdentity(row, "aggregate_type", 64) != "inventory_adjustment")
+                        throw InvalidPushResponse();
+                    var serverId = ReadIdentity(row, "server_id", 128);
+                    acknowledgement = acknowledgement with
+                    {
+                        BranchAdjustmentReceipt = new CloudSyncBranchAdjustmentReceipt(localId, serverId,
+                            response.IdempotencyKey, ReadIdentity(row, "acceptance_id", 128),
+                            ReadIdentity(row, "acceptance_receipt", 8192)),
+                    };
+                }
+                else if (hasReceiptFields || string.Equals(status, "accepted", StringComparison.OrdinalIgnoreCase))
+                    throw InvalidPushResponse();
+            }
+            else if (hasReceiptFields)
+                throw InvalidPushResponse();
+
+            parsed.Add(acknowledgement);
+        }
+
+        if (scopedAdjustments.Count > 0 && remaining.Count != 0) throw InvalidPushResponse();
+        return parsed;
+    }
+
+    private static bool IsBranchAdjustment(string eventType, JsonElement payload) =>
+        eventType == "inventory.adjusted" && payload.ValueKind == JsonValueKind.Object &&
+        payload.EnumerateObject().Any(field => field.NameEquals("branch_id") || field.NameEquals("server_product_batch_id") ||
+            (field.NameEquals("protocol") && field.Value.ValueKind == JsonValueKind.String &&
+                field.Value.GetString() == "branch_inventory_adjustment_v1"));
+
+    private static void RequireUniqueFields(JsonElement node)
+    {
+        if (node.ValueKind != JsonValueKind.Object) throw InvalidPushResponse();
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (node.EnumerateObject().Any(field => !names.Add(field.Name))) throw InvalidPushResponse();
+    }
+
+    private static string ReadIdentity(JsonElement node, string key, int maxLength)
+    {
+        if (node.TryGetProperty(key, out var field) && field.ValueKind == JsonValueKind.String &&
+            field.GetString() is { Length: > 0 } value && value.Length <= maxLength &&
+            value.All(c => !char.IsWhiteSpace(c) && !char.IsControl(c)))
+            return value;
+        throw InvalidPushResponse();
+    }
+
+    private static CloudSyncTransportException InvalidPushResponse() =>
+        new("Darmaltoon branch inventory adjustment acknowledgement is incomplete or ambiguous.", false);
+
+    private static CloudSyncPushAcknowledgement ToPushAcknowledgement(PushResult x) =>
+        new(x.IdempotencyKey, x.Status, x.Code, x.Message, x.Retryable, x.ServerId, x.ServerUpdatedAt)
+        { RequiresReconciliation = x.RequiresReconciliation };
+
+    public Task<CloudSyncPullPage> PullAsync(
+        string accessToken, string stream, string? cursor, int limit, CancellationToken cancellationToken = default) =>
+        PullCoreAsync(accessToken, stream, cursor, limit, null, cancellationToken);
+
+    public Task<CloudSyncPullPage> PullBranchAsync(
+        string accessToken, string revision, string stream, string? cursor, int limit, CancellationToken cancellationToken = default) =>
+        PullCoreAsync(accessToken, stream, cursor, limit, BranchSyncScope.RequireRevision(revision), cancellationToken);
+
+    private async Task<CloudSyncPullPage> PullCoreAsync(
+        string accessToken, string stream, string? cursor, int limit, string? revision, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(stream);
         limit = Math.Clamp(limit, 1, 250);
@@ -153,12 +307,12 @@ public sealed class CloudSyncClient : ICloudSyncTransport, IDisposable
         using var request = CreateRequest(
             HttpMethod.Get,
             path,
-            accessToken);
+            accessToken, revision);
 
         using var response = await SendAsync(request, cancellationToken);
-        var envelope = await response.Content.ReadFromJsonAsync<PullEnvelope>(
-            JsonOptions,
-            cancellationToken)
+        var envelope = (revision is not null
+            ? await ReadBoundedBranchPullAsync(response.Content, cancellationToken)
+            : await response.Content.ReadFromJsonAsync<PullEnvelope>(JsonOptions, cancellationToken))
             ?? throw new CloudSyncTransportException(
                 "The Darmaltoon cloud sync server returned an empty pull response.",
                 retryable: true);
@@ -170,6 +324,9 @@ public sealed class CloudSyncClient : ICloudSyncTransport, IDisposable
             throw new CloudSyncTransportException(
                 "The Darmaltoon cloud sync server returned the wrong synchronization stream.",
                 retryable: false);
+
+        if (revision is not null && (envelope.Data.Protocol != "branch_sync_v1" || envelope.Data.ScopeRevision != revision))
+            throw new CloudSyncAuthorizationException("The server did not confirm the requested branch scope.");
 
         var records = new List<CloudSyncRemoteRecord>(
             envelope.Data.Data.Count);
@@ -213,10 +370,112 @@ public sealed class CloudSyncClient : ICloudSyncTransport, IDisposable
             envelope.ServerTime);
     }
 
+    private async Task<PullEnvelope?> ReadBoundedBranchPullAsync(HttpContent content, CancellationToken ct)
+    {
+        const int limit = 1024 * 1024;
+        if (content.Headers.ContentLength > limit) throw TooLarge();
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(_options.TimeoutSeconds));
+        var bytes = System.Buffers.ArrayPool<byte>.Shared.Rent(limit + 1);
+        try
+        {
+            await using var stream = await content.ReadAsStreamAsync(deadline.Token);
+            var total = 0;
+            while (true)
+            {
+                var read = await stream.ReadAsync(bytes.AsMemory(total, limit + 1 - total), deadline.Token);
+                if (read == 0) break;
+                total += read;
+                if (total > limit) throw TooLarge();
+            }
+            deadline.Token.ThrowIfCancellationRequested();
+            return JsonSerializer.Deserialize<PullEnvelope>(bytes.AsSpan(0, total), JsonOptions);
+        }
+        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested && deadline.IsCancellationRequested)
+        {
+            throw new CloudSyncTransportException("The scoped inventory response timed out.", true, ex);
+        }
+        catch (JsonException ex)
+        {
+            throw new CloudSyncTransportException("The scoped inventory response was invalid.", false, ex);
+        }
+        finally { System.Buffers.ArrayPool<byte>.Shared.Return(bytes, clearArray: true); }
+
+        static CloudSyncTransportException TooLarge() =>
+            new("The scoped inventory response exceeded its size limit.", false);
+    }
+
+    // Authenticated server identity only. This does not establish local batch lineage.
+    public async Task<BranchServerBatchIdentity> ReadBranchBatchIdentityAsync(
+        string accessToken, BranchSyncScope scope, string locationId, string batchId,
+        CancellationToken cancellationToken = default)
+    {
+        if (!ExactUlid(scope.BranchId) || !ExactUlid(locationId) || !ExactUlid(batchId) ||
+            !scope.IncludesLocation(locationId))
+            throw new CloudSyncAuthorizationException("The requested batch is outside the exact branch scope.");
+
+        var path = $"api/v1/desktop/branches/{scope.BranchId}/locations/{locationId}/inventory-batches/{batchId}/identity";
+        using var request = CreateRequest(HttpMethod.Get, path, accessToken, scope.Revision);
+        using var response = await SendAsync(request, cancellationToken);
+        const int limit = 4096;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(_options.TimeoutSeconds));
+        if (response.Content.Headers.ContentLength > limit)
+            throw new CloudSyncTransportException("The batch identity response exceeded its size limit.", false);
+        try
+        {
+            await using var stream = await response.Content.ReadAsStreamAsync(deadline.Token);
+            var bytes = new byte[limit + 1];
+            var total = 0;
+            while (true)
+            {
+                var read = await stream.ReadAsync(bytes.AsMemory(total), deadline.Token);
+                if (read == 0) break;
+                total += read;
+                if (total > limit)
+                    throw new CloudSyncTransportException("The batch identity response exceeded its size limit.", false);
+            }
+
+            deadline.Token.ThrowIfCancellationRequested();
+            using var json = JsonDocument.Parse(bytes.AsMemory(0, total), new JsonDocumentOptions { MaxDepth = 3 });
+            var outer = json.RootElement;
+            if (outer.ValueKind != JsonValueKind.Object || outer.EnumerateObject().Count() != 1 ||
+                !outer.TryGetProperty("data", out var row) || row.ValueKind != JsonValueKind.Object)
+                throw InvalidBatchIdentity();
+            var fields = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var pair in row.EnumerateObject())
+                if (pair.Value.ValueKind != JsonValueKind.String || !fields.TryAdd(pair.Name, pair.Value.GetString()!))
+                    throw InvalidBatchIdentity();
+
+            if (fields.Count != 5 || fields.GetValueOrDefault("protocol") != "desktop_branch_batch_identity_v1" ||
+                fields.GetValueOrDefault("scope_revision") != scope.Revision ||
+                fields.GetValueOrDefault("branch_id") != scope.BranchId ||
+                fields.GetValueOrDefault("stock_location_id") != locationId || fields.GetValueOrDefault("id") != batchId)
+                throw InvalidBatchIdentity();
+            return new(scope.Revision, scope.BranchId, locationId, batchId);
+        }
+        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested && deadline.IsCancellationRequested)
+        {
+            throw new CloudSyncTransportException("The batch identity response timed out.", true, ex);
+        }
+        catch (JsonException)
+        {
+            throw InvalidBatchIdentity();
+        }
+    }
+
+    private static bool ExactUlid(string value) => value is { Length: 26 } && value[0] is >= '0' and <= '7' &&
+        (value == value.ToUpperInvariant() || value == value.ToLowerInvariant()) &&
+        value.All(c => "0123456789ABCDEFGHJKMNPQRSTVWXYZ".Contains(char.ToUpperInvariant(c)));
+
+    private static CloudSyncAuthorizationException InvalidBatchIdentity() =>
+        new("The server did not confirm the exact scoped batch identity.");
+
     private HttpRequestMessage CreateRequest(
         HttpMethod method,
         string path,
-        string accessToken)
+        string accessToken,
+        string? revision = null)
     {
         if (string.IsNullOrWhiteSpace(accessToken))
             throw new CloudSyncAuthorizationException(
@@ -227,6 +486,8 @@ public sealed class CloudSyncClient : ICloudSyncTransport, IDisposable
             new MediaTypeWithQualityHeaderValue("application/json"));
         request.Headers.Authorization =
             new AuthenticationHeaderValue("Bearer", accessToken);
+        if (revision is not null)
+            request.Headers.Add("X-Darmaltoon-Branch-Scope", revision);
         return request;
     }
 
@@ -370,7 +631,9 @@ public sealed class CloudSyncClient : ICloudSyncTransport, IDisposable
         [property: JsonPropertyName("server_id")]
         string? ServerId,
         [property: JsonPropertyName("server_updated_at")]
-        DateTimeOffset? ServerUpdatedAt);
+        DateTimeOffset? ServerUpdatedAt,
+        [property: JsonPropertyName("requires_reconciliation")]
+        bool RequiresReconciliation);
 
     private sealed record PullEnvelope(
         [property: JsonPropertyName("data")]
@@ -386,5 +649,9 @@ public sealed class CloudSyncClient : ICloudSyncTransport, IDisposable
         [property: JsonPropertyName("next_cursor")]
         string? NextCursor,
         [property: JsonPropertyName("has_more")]
-        bool HasMore);
+        bool HasMore,
+        [property: JsonPropertyName("scope_revision")]
+        string? ScopeRevision,
+        [property: JsonPropertyName("protocol")]
+        string? Protocol);
 }

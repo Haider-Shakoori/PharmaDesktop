@@ -6,6 +6,7 @@ using BusinessOS.Pharmacy.Application.Abstractions.Time;
 using BusinessOS.Pharmacy.Application.Abstractions.Sync;
 using BusinessOS.Pharmacy.Domain.Authentication;
 using BusinessOS.Pharmacy.Persistence.Entities;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 
 namespace BusinessOS.Pharmacy.Persistence;
@@ -21,6 +22,7 @@ public sealed class PosService : IPosService
     private readonly IClock _clock;
     private readonly StockLedger _ledger;
     private readonly ICloudSyncChangeSignal? _cloudSignal;
+    private readonly IBranchPosWriteAuthority? _branchAuthority;
 
     public PosService(
         IDbContextFactory<PharmacyDbContext> contextFactory,
@@ -28,7 +30,8 @@ public sealed class PosService : IPosService
         IUserSessionService sessions,
         IClock clock,
         StockLedger ledger,
-        ICloudSyncChangeSignal? cloudSignal = null)
+        ICloudSyncChangeSignal? cloudSignal = null,
+        IBranchPosWriteAuthority? branchAuthority = null)
     {
         _contextFactory = contextFactory;
         _permissions = permissions;
@@ -36,6 +39,7 @@ public sealed class PosService : IPosService
         _clock = clock;
         _ledger = ledger;
         _cloudSignal = cloudSignal;
+        _branchAuthority = branchAuthority;
     }
 
     public async Task<PosReferenceData> GetReferenceDataAsync(
@@ -44,11 +48,18 @@ public sealed class PosService : IPosService
         _permissions.Demand("pos.sell");
 
         await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
+        var session = _sessions.Current;
+        var branch = _branchAuthority?.DemandCurrentPos();
+        if (branch is not null)
+            await VerifyBranchDatabaseAsync(context, branch, session, null, cancellationToken);
+
+        var branchId = branch?.BranchId;
+        var locationIds = branch?.AllowedLocationIds.ToArray() ?? [];
 
         var locations = await context.Set<StockLocationEntity>()
             .AsNoTracking()
             .Include(x => x.Branch)
-            .Where(x => x.IsActive && x.Branch.IsActive)
+            .Where(x => x.IsActive && x.Branch.IsActive && (branchId == null || (x.BranchId == branchId && locationIds.Contains(x.Id))))
             .OrderByDescending(x => x.IsDefault)
             .ThenBy(x => x.Name)
             .Select(x => new PosStockLocationItem(
@@ -70,6 +81,7 @@ public sealed class PosService : IPosService
                 x.CreditLimit))
             .ToListAsync(cancellationToken);
 
+        RecheckBranchScope(branch, session);
         return new PosReferenceData(locations, customers);
     }
 
@@ -98,6 +110,11 @@ public sealed class PosService : IPosService
         var pattern = $"%{queryText}%";
 
         await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
+        var session = _sessions.Current;
+        var branch = _branchAuthority?.DemandCurrentPos();
+        if (branch is not null)
+            await VerifyBranchDatabaseAsync(context, branch, session, filter.StockLocationId, cancellationToken);
+        var branchId = branch?.BranchId;
 
         var locationExists = await context.Set<StockLocationEntity>()
             .AsNoTracking()
@@ -126,6 +143,7 @@ public sealed class PosService : IPosService
                 context.Set<ProductBatchEntity>().Any(batch =>
                     batch.MedicineId == x.Id &&
                     batch.StockLocationId == filter.StockLocationId &&
+                    (branchId == null || batch.BranchId == branchId) &&
                     batch.Status == "active" &&
                     batch.AvailableQuantity > 0m &&
                     batch.SalePrice != null &&
@@ -157,6 +175,7 @@ public sealed class PosService : IPosService
             .Where(x =>
                 medicineIds.Contains(x.MedicineId) &&
                 x.StockLocationId == filter.StockLocationId &&
+                (branchId == null || x.BranchId == branchId) &&
                 x.Status == "active" &&
                 x.AvailableQuantity > 0m &&
                 x.SalePrice != null &&
@@ -218,6 +237,7 @@ public sealed class PosService : IPosService
                     x.ExpiresAt)).ToList()));
         }
 
+        RecheckBranchScope(branch, session);
         return result;
     }
 
@@ -235,6 +255,10 @@ public sealed class PosService : IPosService
         var from = StockLedger.BusinessDate(_clock.UtcNow).AddDays(-(days - 1));
 
         await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
+        var session = _sessions.Current;
+        var branch = _branchAuthority?.DemandCurrentPos();
+        if (branch is not null)
+            await VerifyBranchDatabaseAsync(context, branch, session, stockLocationId, cancellationToken);
 
         var locationExists = await context.Set<StockLocationEntity>()
             .AsNoTracking()
@@ -247,7 +271,9 @@ public sealed class PosService : IPosService
             throw new InvalidOperationException("Stock location was not found or is inactive.");
         }
 
-        var quantities = await context.Set<SaleLineEntity>()
+        var permittedLines = branch is null ? context.Set<SaleLineEntity>().AsQueryable()
+            : ScopeSales(context.Set<SaleEntity>(), branch).SelectMany(sale => sale.Lines);
+        var quantities = await permittedLines
             .AsNoTracking()
             .Where(line =>
                 line.Sale.StockLocationId == stockLocationId &&
@@ -283,7 +309,7 @@ public sealed class PosService : IPosService
             })
             .ToDictionaryAsync(x => x.Id, cancellationToken);
 
-        var lastPrices = await context.Set<SaleLineEntity>()
+        var lastPrices = await permittedLines
             .AsNoTracking()
             .Where(line =>
                 line.Sale.StockLocationId == stockLocationId &&
@@ -301,6 +327,7 @@ public sealed class PosService : IPosService
             })
             .ToDictionaryAsync(x => x.MedicineId, x => x.Price, cancellationToken);
 
+        RecheckBranchScope(branch, session);
         return quantities
             .Where(x => medicines.ContainsKey(x.MedicineId))
             .Select(x =>
@@ -337,15 +364,40 @@ public sealed class PosService : IPosService
             context,
             cancellationToken);
 
-        var existing = await QuerySale(context)
+        var branch = _branchAuthority?.DemandCurrentPos();
+        if (branch is not null)
+        {
+            await VerifyBranchDatabaseAsync(context, branch, session, request.StockLocationId, cancellationToken);
+        }
+
+        var replayExists = false;
+        if (branch is not null)
+        {
+            // An idempotency key is global. Inspect only its routing metadata
+            // before materializing the sale or customer details.
+            var replay = await context.Set<SaleEntity>().AsNoTracking()
+                .Where(x => x.IdempotencyKey == idempotencyKey)
+                .Select(x => new { x.StockLocationId, x.StockLocation.BranchId, x.CreatedBy, x.Status })
+                .SingleOrDefaultAsync(cancellationToken);
+            replayExists = replay is not null;
+            if (replay is not null && (replay.StockLocationId != request.StockLocationId ||
+                replay.BranchId != branch.BranchId || replay.CreatedBy != actorId || replay.Status != "completed"))
+                throw BranchDenied();
+        }
+
+        var existing = await ScopeSales(QuerySale(context), branch)
             .AsNoTracking()
             .SingleOrDefaultAsync(
                 x => x.IdempotencyKey == idempotencyKey,
                 cancellationToken);
 
+        if (replayExists && existing is null) throw BranchDenied();
+
         if (existing is not null)
         {
-            await InventoryWriteTransaction.CommitAsync(context, transaction, cancellationToken);
+            VerifySaleAllocations(existing, branch);
+            await CommitCheckoutAsync(context, transaction, branch, session, cancellationToken);
+            RecheckBranchScope(branch, session);
             return ToDetail(existing, session);
         }
 
@@ -388,10 +440,12 @@ public sealed class PosService : IPosService
                 "A prescription reference is required for prescription-only medicines.");
         }
 
+        var selectedBranchId = branch?.BranchId;
         var eligibleBatches = await context.Set<ProductBatchEntity>()
             .Where(x =>
                 medicineIds.Contains(x.MedicineId) &&
                 x.StockLocationId == location.Id &&
+                (selectedBranchId == null || x.BranchId == selectedBranchId) &&
                 x.Status == "active" &&
                 x.AvailableQuantity > 0m &&
                 x.SalePrice != null &&
@@ -740,14 +794,18 @@ public sealed class PosService : IPosService
         });
 
         await context.SaveChangesAsync(cancellationToken);
-        await InventoryWriteTransaction.CommitAsync(context, transaction, cancellationToken);
+        await CommitCheckoutAsync(context, transaction, branch, session, cancellationToken);
         _cloudSignal?.Notify();
 
         await using var readContext = await _contextFactory.CreateDbContextAsync(cancellationToken);
-        var completed = await QuerySale(readContext)
+        if (branch is not null)
+            await VerifyBranchDatabaseAsync(readContext, branch, session, location.Id, cancellationToken);
+        var completed = await ScopeSales(QuerySale(readContext), branch)
             .AsNoTracking()
             .SingleAsync(x => x.Id == sale.Id, cancellationToken);
 
+        VerifySaleAllocations(completed, branch);
+        RecheckBranchScope(branch, session);
         return ToDetail(completed, session);
     }
 
@@ -763,13 +821,16 @@ public sealed class PosService : IPosService
         var paymentStatus = NormalizeOptional(filter.PaymentStatus, 32)?.ToLowerInvariant();
 
         await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
+        var session = _sessions.Current;
+        var branch = _branchAuthority?.DemandCurrentPos();
+        if (branch is not null)
+            await VerifyBranchDatabaseAsync(context, branch, session, null, cancellationToken);
 
-        var query = context.Set<SaleEntity>()
+        var query = ScopeSales(context.Set<SaleEntity>()
             .AsNoTracking()
             .Include(x => x.Customer)
             .Include(x => x.StockLocation)
-            .Where(x => x.Status == "completed")
-            .AsQueryable();
+            .Where(x => x.Status == "completed"), branch);
 
         if (filter.From is not null)
         {
@@ -797,7 +858,7 @@ public sealed class PosService : IPosService
                       EF.Functions.Like(x.Customer.Phone, pattern)))));
         }
 
-        return await query
+        var result = await query
             .OrderByDescending(x => x.BusinessDate)
             .ThenByDescending(x => x.Id)
             .Take(take)
@@ -814,6 +875,8 @@ public sealed class PosService : IPosService
                 x.DueTotal,
                 x.ChangeTotal))
             .ToListAsync(cancellationToken);
+        RecheckBranchScope(branch, session);
+        return result;
     }
 
     public async Task<SaleDetail?> GetSaleAsync(
@@ -824,14 +887,91 @@ public sealed class PosService : IPosService
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
 
         await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
-        var sale = await QuerySale(context)
+        var session = _sessions.Current;
+        var branch = _branchAuthority?.DemandCurrentPos();
+        if (branch is not null)
+            await VerifyBranchDatabaseAsync(context, branch, session, null, cancellationToken);
+        var sale = await ScopeSales(QuerySale(context), branch)
             .AsNoTracking()
             .SingleOrDefaultAsync(x => x.Id == id, cancellationToken);
 
+        if (sale is not null) VerifySaleAllocations(sale, branch);
+        RecheckBranchScope(branch, session);
         return sale is null
             ? null
-            : ToDetail(sale, _sessions.Current);
+            : ToDetail(sale, session);
     }
+
+    private async Task CommitCheckoutAsync(PharmacyDbContext context, SqliteTransaction transaction,
+        BranchPosWriteScope? branch, UserSessionSnapshot session, CancellationToken ct)
+    {
+        if (branch is null)
+        {
+            await InventoryWriteTransaction.CommitAsync(context, transaction, ct);
+            return;
+        }
+
+        _branchAuthority!.CommitPos(branch, () =>
+        {
+            RecheckBranchScope(branch, session);
+            InventoryWriteTransaction.Commit(context, transaction, ct);
+        }, ct);
+    }
+
+    private async Task VerifyBranchDatabaseAsync(PharmacyDbContext context, BranchPosWriteScope scope,
+        UserSessionSnapshot? session, string? locationId, CancellationToken ct)
+    {
+        RecheckBranchScope(scope, session);
+        var identity = await context.Set<LocalDatabaseIdentityEntity>().AsNoTracking()
+            .SingleOrDefaultAsync(x => x.Id == 1, ct);
+        if (identity is null || identity.TenantId != scope.TenantId || identity.DatabaseInstanceId != scope.DatabaseInstanceId ||
+            !await context.Set<BranchEntity>().AsNoTracking().AnyAsync(x => x.Id == scope.BranchId && x.IsActive, ct))
+            throw BranchDenied();
+        if (locationId is not null && (!scope.AllowedLocationIds.Contains(locationId) ||
+            !await context.Set<StockLocationEntity>().AsNoTracking().AnyAsync(x =>
+                x.Id == locationId && x.BranchId == scope.BranchId && x.IsActive, ct)))
+            throw BranchDenied();
+    }
+
+    private void RecheckBranchScope(BranchPosWriteScope? expected, UserSessionSnapshot? session)
+    {
+        if (expected is null) return;
+        var current = _branchAuthority!.DemandCurrentPos();
+        var activeSession = _sessions.Current;
+        if (session is null || activeSession is null || expected.DatabaseInstanceId == Guid.Empty ||
+            expected.AccessStamp == Guid.Empty || string.IsNullOrWhiteSpace(expected.BranchId) ||
+            current.TenantId != expected.TenantId || current.DatabaseInstanceId != expected.DatabaseInstanceId ||
+            current.BranchId != expected.BranchId || current.AccessStamp != expected.AccessStamp ||
+            current.UserId != expected.UserId || current.ActivationId != expected.ActivationId ||
+            current.DeviceId != expected.DeviceId || !expected.AllowedLocationIds.SetEquals(current.AllowedLocationIds) ||
+            session.UserId != expected.UserId || session.TenantId != expected.TenantId ||
+            session.ActivationId != expected.ActivationId || session.DeviceId != expected.DeviceId ||
+            activeSession.UserId != session.UserId || activeSession.TenantId != session.TenantId ||
+            activeSession.ActivationId != session.ActivationId || activeSession.DeviceId != session.DeviceId ||
+            activeSession.ExpiresAt <= _clock.UtcNow || !activeSession.Permissions.Contains("pos.sell"))
+            throw BranchDenied();
+    }
+
+    private static IQueryable<SaleEntity> ScopeSales(IQueryable<SaleEntity> query, BranchPosWriteScope? branch)
+    {
+        if (branch is null) return query;
+        var allowed = branch.AllowedLocationIds.ToArray();
+        var branchId = branch.BranchId;
+        return query.Where(x => x.StockLocation.BranchId == branchId && x.StockLocation.IsActive &&
+            allowed.Contains(x.StockLocationId) &&
+            !x.Lines.Any(line => line.Allocations.Any(allocation =>
+                allocation.ProductBatch.BranchId != branchId || allocation.ProductBatch.StockLocationId != x.StockLocationId)));
+    }
+
+    private static void VerifySaleAllocations(SaleEntity sale, BranchPosWriteScope? branch)
+    {
+        if (branch is not null && sale.Lines.SelectMany(x => x.Allocations).Any(x =>
+            x.ProductBatch.BranchId != branch.BranchId || x.ProductBatch.StockLocationId != sale.StockLocationId))
+            throw BranchDenied();
+    }
+
+    private static UnauthorizedAccessException BranchDenied() =>
+        new("The current branch session does not authorize this POS operation.");
 
     private static IQueryable<SaleEntity> QuerySale(PharmacyDbContext context) =>
         context.Set<SaleEntity>()

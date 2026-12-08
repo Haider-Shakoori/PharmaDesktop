@@ -43,6 +43,18 @@ public partial class App : System.Windows.Application
             return;
         }
 
+        if (e.Args.Contains("--branch-assignment-preview", StringComparer.Ordinal))
+        {
+#if DARMALTOON_BRANCH_ASSIGNMENT_PREVIEW
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            try { BranchAssignmentPreview.Show(); Shutdown(0); }
+            catch { Shutdown(70); }
+#else
+            Shutdown(64);
+#endif
+            return;
+        }
+
         ApplyStoredAppearance();
 
         if (TryHandleInstallVerification(e.Args))
