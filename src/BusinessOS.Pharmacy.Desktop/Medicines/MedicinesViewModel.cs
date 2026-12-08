@@ -203,7 +203,7 @@ public sealed partial class MedicinesViewModel : ObservableObject
                     Translate("Confirm import", "تأیید وارد کردن", "واردول تایید کړئ"),
                     System.Windows.MessageBoxButton.YesNo, System.Windows.MessageBoxImage.Question) != System.Windows.MessageBoxResult.Yes) return;
                 var receipt = await _nativeWorkspace.ImportCsvAsync("medicines", null, content);
-                _cloudCsv = null;
+
                 StatusMessage = Translate(
                     $"Server confirmed: {receipt.Created} created, {receipt.Skipped} skipped. Synchronize to refresh the catalog.",
                     $"سرور تأیید کرد: {receipt.Created} ایجاد، {receipt.Skipped} رد شد. فهرست را همگام‌سازی کنید.",
