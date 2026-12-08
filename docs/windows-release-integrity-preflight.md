@@ -11,3 +11,7 @@ Manifest signature validation and package SHA-256 constrain the download, not th
 A local machine administrator can still replace binaries and local policy enforcement. These controls provide distribution integrity, not a tamper-proof offline system.
 
 The Windows desktop and updater entry points now refuse automatic apply of the older mutable apply plan. Download and verification are not permission to install. Leave the current production release in place; for a future approved deployment use only the signed installer from the approved release channel after verifying publisher, package checksum, backup and rollback. Keep automatic Windows updates disabled until an authenticated, protected apply path passes native acceptance.
+
+## Independent trust preflight
+
+The build now rejects a release public key that equals the committed license public key, noncanonical keys or versions, and floors greater than the build version. The same validation runs on the final packaged configuration. Automated Windows CI tests the preflight with synthetic public bytes without invoking packaging or signing. The generated inventory manifest explicitly remains `production_ready: false`; only independently approved signed-artifact acceptance can authorize distribution. Automatic installer handoff remains disabled.

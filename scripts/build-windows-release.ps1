@@ -26,21 +26,10 @@ if ($RequireAuthenticode -and (
 $releaseKey = ([string]$env:DARMALTOON_RELEASE_PUBLIC_KEY_B64).Trim()
 $releaseMinimum = ([string]$env:DARMALTOON_RELEASE_MINIMUM_VERSION).Trim()
 $releasePins = @()
+. (Join-Path $PSScriptRoot 'release-trust-pins.ps1')
 if ($RequireLicensingV2ReleasePins -or $releaseKey -ne '' -or $releaseMinimum -ne '') {
-    try {
-        $rawReleaseKey = [Convert]::FromBase64String($releaseKey)
-        if ($rawReleaseKey.Length -ne 32 -or [Convert]::ToBase64String($rawReleaseKey) -cne $releaseKey) {
-            throw 'Invalid release key.'
-        }
-    }
-    catch {
-        throw 'Licensing v2 requires an independently approved canonical Ed25519 public key.'
-    }
-    $canonicalVersion = '\A(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8})\z'
-    if ($releaseMinimum -notmatch $canonicalVersion -or $Version -notmatch $canonicalVersion -or
-        [version]$Version -lt [version]$releaseMinimum) {
-        throw 'Licensing v2 requires a trusted minimum version not greater than the build version.'
-    }
+    $committedSettings = Get-Content (Join-Path $PSScriptRoot '../src/BusinessOS.Pharmacy.Desktop/appsettings.json') -Raw | ConvertFrom-Json
+    Assert-IndependentReleasePins -ReleaseKey $releaseKey -MinimumVersion $releaseMinimum -BuildVersion $Version -LicenseKey ([string]$committedSettings.BusinessOS.Licensing.SigningPublicKey)
     $releasePins = @(
         "-p:DarmaltoonReleasePublicKey=$releaseKey",
         "-p:DarmaltoonReleaseMinimumVersion=$releaseMinimum"
@@ -124,6 +113,9 @@ function Set-ReleaseConfiguration([string]$payloadRoot) {
     # Re-read the exact file that will be packaged and validate it again.
     $writtenSettings = Get-Content $settingsPath -Raw | ConvertFrom-Json
     Assert-ReleaseVerificationKeys $writtenSettings
+    if ($releasePins.Count -gt 0) {
+        Assert-IndependentReleasePins -ReleaseKey $releaseKey -MinimumVersion $releaseMinimum -BuildVersion $Version -LicenseKey ([string]$writtenSettings.BusinessOS.Licensing.SigningPublicKey)
+    }
 }
 
 function Find-SignTool {
@@ -246,6 +238,9 @@ $manifest = [ordered]@{
     version = $Version
     runtime = $RuntimeIdentifier
     self_contained = $true
+    release_pins_configured = ($releasePins.Count -gt 0)
+    authenticode_required = [bool]$RequireAuthenticode
+    production_ready = $false
     generated_at = [DateTimeOffset]::UtcNow.ToString("O")
     artifacts = $releaseFiles | ForEach-Object {
         $info = Get-Item $_

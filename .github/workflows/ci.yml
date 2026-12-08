@@ -37,6 +37,9 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "10.0.x"
+      - name: Test independent release trust pins without packaging
+        shell: pwsh
+        run: ./scripts/test-release-trust-pins.ps1
       - name: Build branch-assignment preview
         run: dotnet build src/BusinessOS.Pharmacy.Desktop/BusinessOS.Pharmacy.Desktop.csproj --configuration BranchAssignmentPreview
       - name: Build LAN branch-scope preview
