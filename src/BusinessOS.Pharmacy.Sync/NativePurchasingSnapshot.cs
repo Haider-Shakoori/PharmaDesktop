@@ -8,6 +8,11 @@ public sealed record NativePurchaseLocation(string Id, string Name, string Code)
     public string Label => $"{Name} ({Code})";
 }
 
+public sealed record NativeCorrectionMedicine(string Id, string Name, string? Strength)
+{
+    public string Label => string.Join(" ", new[] { Name, Strength }.Where(x => !string.IsNullOrWhiteSpace(x)));
+}
+
 public sealed record NativeCorrectionDraftLine(string Id, string MedicineId, string Description,
     decimal Quantity, decimal Cost, decimal Discount, decimal Landed,
     string? BatchNumber = null, DateOnly? ManufacturedAt = null, DateOnly? ExpiresAt = null, decimal? SalePrice = null);
@@ -40,6 +45,8 @@ public sealed record NativePurchasingSnapshot(string Revision, string Location,
     IReadOnlyList<NativePurchaseReturnCandidate> Returns)
 {
     public IReadOnlyList<NativeCorrectionDraft> Drafts { get; init; } = [];
+    public IReadOnlyList<NativeCorrectionMedicine> Medicines { get; init; } = [];
+    public DateOnly? BusinessDate { get; init; }
     public static NativePurchasingSnapshot Create(NativeDesktopScope scope, string location,
         IReadOnlyList<JsonElement> orders, IReadOnlyList<JsonElement> invoices,
         IReadOnlyList<JsonElement> receipts, IReadOnlyList<JsonElement> batches)
