@@ -231,7 +231,7 @@ public sealed class CloudSyncClient : ICloudSyncTransport, IDisposable
     public async Task<IReadOnlyList<JsonElement>> ReadNativePurchaseStreamAsync(string token,
         NativeDesktopScope scope, string stream, CancellationToken cancellationToken = default)
     {
-        if (stream is not ("purchase_orders" or "purchase_invoices" or "goods_receipts" or "inventory"))
+        if (stream is not ("purchase_orders" or "purchase_invoices" or "goods_receipts" or "inventory" or "stock_locations"))
             throw new ArgumentException("Unsupported purchasing stream.", nameof(stream));
         if (!scope.ReturnEnabled && !scope.CorrectionEnabled)
             throw new InvalidOperationException("Native purchasing is not enabled.");
@@ -256,7 +256,7 @@ public sealed class CloudSyncClient : ICloudSyncTransport, IDisposable
             {
                 var id = row.GetProperty("id").GetString();
                 if (string.IsNullOrWhiteSpace(id) || id.Length > 64 ||
-                    !scope.Locations.Contains(row.GetProperty("stock_location_id").GetString() ?? ""))
+                    !scope.Locations.Contains(stream == "stock_locations" ? id : row.GetProperty("stock_location_id").GetString() ?? ""))
                     throw new InvalidOperationException("Purchasing record is outside the current stock scope.");
                 if (row.TryGetProperty("is_deleted", out var deleted) && deleted.ValueKind == JsonValueKind.True)
                     rows.Remove(id);
