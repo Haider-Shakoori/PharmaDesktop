@@ -78,6 +78,7 @@ public sealed partial class MedicinesViewModel : ObservableObject
         AddCategoryCommand = new AsyncRelayCommand(AddCategoryAsync, () => !IsBusy);
         AddManufacturerCommand = new AsyncRelayCommand(AddManufacturerAsync, () => !IsBusy);
         ImportValidRowsCommand = new AsyncRelayCommand(ImportPendingCsvAsync, () => CanImportCsv && !IsBusy);
+        RetryServerCsvCommand = new AsyncRelayCommand(RetryServerCsvAsync, () => !IsBusy && HasNativeCsvWorkspace);
 
         NewMedicine();
     }
@@ -104,6 +105,10 @@ public sealed partial class MedicinesViewModel : ObservableObject
     public IAsyncRelayCommand AddCategoryCommand { get; }
     public IAsyncRelayCommand AddManufacturerCommand { get; }
     public IAsyncRelayCommand ImportValidRowsCommand { get; }
+    public IAsyncRelayCommand RetryServerCsvCommand { get; }
+    public bool HasNativeCsvWorkspace => _nativeWorkspace is not null;
+    public string RetryServerCsvLabel => Translate("Retry retained CSV", "تکرار CSV محفوظ", "ساتل شوی CSV بیا هڅه کړئ");
+
 
     public string Title => Translate("Medicines", "ادویه", "درمل");
     public string Subtitle => Translate("Medicine catalog & registration", "فهرست و ثبت ادویه", "د درملو لست او ثبت");
@@ -180,6 +185,21 @@ public sealed partial class MedicinesViewModel : ObservableObject
             $"CSV template saved to {path}.",
             $"قالب CSV ذخیره شد: {path}",
             $"CSV نمونه خوندي شوه: {path}");
+    }
+
+    private async Task RetryServerCsvAsync()
+    {
+        if (_nativeWorkspace is null) return;
+        await ExecuteBusyAsync(async () =>
+        {
+            var receipt = await _nativeWorkspace.RetryCsvAsync("medicines", null);
+            StatusMessage = receipt is null
+                ? Translate("No retained CSV request.", "درخواست CSV محفوظ وجود ندارد.", "ساتل شوې CSV غوښتنه نشته.")
+                : Translate(
+                    $"Server confirmed: {receipt.Created} created, {receipt.Skipped} skipped. Synchronize to refresh records.",
+                    $"سرور تأیید کرد: {receipt.Created} ایجاد، {receipt.Skipped} رد شد. اطلاعات را همگام‌سازی کنید.",
+                    $"سرور تایید کړه: {receipt.Created} جوړ، {receipt.Skipped} پرېښودل شول. معلومات همغږي کړئ.");
+        });
     }
 
     public async Task PreviewCsvAsync(string path)
@@ -639,6 +659,7 @@ public sealed partial class MedicinesViewModel : ObservableObject
         AddCategoryCommand.NotifyCanExecuteChanged();
         AddManufacturerCommand.NotifyCanExecuteChanged();
         ImportValidRowsCommand.NotifyCanExecuteChanged();
+        RetryServerCsvCommand.NotifyCanExecuteChanged();
     }
 
     private string Translate(string english, string dari, string pashto) =>
@@ -657,6 +678,7 @@ public sealed partial class MedicinesViewModel : ObservableObject
         OnPropertyChanged(nameof(EditLabel));
         OnPropertyChanged(nameof(TemplateLabel));
         OnPropertyChanged(nameof(ImportLabel));
+        OnPropertyChanged(nameof(RetryServerCsvLabel));
         OnPropertyChanged(nameof(SaveLabel));
         OnPropertyChanged(nameof(EditorTitle));
         OnPropertyChanged(nameof(ReferencesTitle));
