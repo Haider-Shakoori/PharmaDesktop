@@ -70,6 +70,8 @@ public sealed class MedicineCatalogService : IMedicineCatalogService
         return await query
             .OrderBy(x => x.BrandName)
             .ThenBy(x => x.MedicineCode)
+            .ThenBy(x => x.Id)
+            .Skip(Math.Max(0, filter.Skip))
             .Take(take)
             .Select(x => new MedicineListItem(
                 x.Id,

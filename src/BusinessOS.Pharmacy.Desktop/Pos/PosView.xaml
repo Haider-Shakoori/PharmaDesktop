@@ -10,6 +10,8 @@
         <KeyBinding Key="F1" Command="{Binding FocusSearchCommand}" />
         <KeyBinding Key="F2" Command="{Binding FocusCustomerCommand}" />
         <KeyBinding Key="F4" Command="{Binding OpenPaymentCommand}" />
+        <KeyBinding Key="F7" Command="{Binding HoldInvoiceCommand}" />
+        <KeyBinding Key="F9" Command="{Binding OpenPaymentCommand}" />
         <KeyBinding Key="Enter" Modifiers="Control" Command="{Binding OpenPaymentCommand}" />
     </UserControl.InputBindings>
     <UserControl.Resources>
@@ -119,7 +121,7 @@
                                 Background="{TemplateBinding Background}"
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="{TemplateBinding BorderThickness}"
-                                Padding="{TemplateBinding Padding}">
+                                Padding="{TemplateBinding Padding}" CornerRadius="10">
                             <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
                                               VerticalAlignment="Center" />
                         </Border>
@@ -606,6 +608,93 @@
                               VerticalScrollBarVisibility="Auto"
                               HorizontalScrollBarVisibility="Disabled">
                     <StackPanel Margin="14">
+                        <Border Style="{StaticResource PosCard}"
+                                Margin="0,0,0,12"
+                                Visibility="{Binding ShowAvailableMedicines, Converter={StaticResource BoolToVisibility}}">
+                            <StackPanel>
+                                <DockPanel Margin="0,0,0,10">
+                                    <TextBlock DockPanel.Dock="Right"
+                                               Text="{Binding SearchResults.Count}"
+                                               Foreground="{DynamicResource TextMutedBrush}"
+                                               VerticalAlignment="Center" />
+                                    <TextBlock Text="{Binding AvailableMedicinesTitle}"
+                                               Style="{StaticResource PosSectionTitle}" />
+                                </DockPanel>
+                                <ScrollViewer MaxHeight="310"
+                                              VerticalScrollBarVisibility="Auto"
+                                              HorizontalScrollBarVisibility="Disabled">
+                                    <ItemsControl ItemsSource="{Binding SearchResults}">
+                                        <ItemsControl.ItemsPanel>
+                                            <ItemsPanelTemplate>
+                                                <WrapPanel />
+                                            </ItemsPanelTemplate>
+                                        </ItemsControl.ItemsPanel>
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Button Command="{Binding DataContext.AddSearchResultCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                        CommandParameter="{Binding}"
+                                                        Width="172" MinHeight="140"
+                                                        Margin="0,0,8,8"
+                                                        Padding="10"
+                                                        ToolTip="{Binding BrandName}"
+                                                        Style="{StaticResource PosSearchResultButton}"
+                                                        Background="{DynamicResource SurfaceMutedBrush}"
+                                                        BorderBrush="{DynamicResource BorderBrush}"
+                                                        BorderThickness="1">
+                                                    <StackPanel>
+                                                        <DockPanel Margin="0,0,0,7">
+                                                            <Border DockPanel.Dock="Right"
+                                                                    Background="{DynamicResource PosPrimarySoftBrush}"
+                                                                    CornerRadius="8" Padding="6,3">
+                                                                <TextBlock Text="+" FontSize="16" FontWeight="Bold"
+                                                                           Foreground="{DynamicResource PosPrimaryBrush}" />
+                                                            </Border>
+                                                            <TextBlock Text="{Binding MedicineCode}" FontSize="10"
+                                                                       TextTrimming="CharacterEllipsis"
+                                                                       Foreground="{DynamicResource TextMutedBrush}"
+                                                                       VerticalAlignment="Center" />
+                                                        </DockPanel>
+                                                        <TextBlock Text="{Binding BrandName}"
+                                                                   FontSize="13" FontWeight="Bold"
+                                                                   TextTrimming="CharacterEllipsis"
+                                                                   Foreground="{DynamicResource TextPrimaryBrush}" />
+                                                        <TextBlock Text="{Binding Strength}" FontSize="11"
+                                                                   TextTrimming="CharacterEllipsis"
+                                                                   Foreground="{DynamicResource TextSecondaryBrush}" />
+                                                        <TextBlock Text="{Binding GenericName}" FontSize="10"
+                                                                   TextTrimming="CharacterEllipsis"
+                                                                   Foreground="{DynamicResource TextMutedBrush}" />
+                                                        <Border Background="{DynamicResource PosPrimarySoftBrush}"
+                                                                CornerRadius="6" Padding="6,3" Margin="0,7,0,5">
+                                                            <TextBlock Foreground="{DynamicResource PosPrimaryBrush}"
+                                                                       FontSize="10" TextTrimming="CharacterEllipsis">
+                                                                <Run Text="{Binding AvailableQuantity, StringFormat={}{0:0.####}}" />
+                                                                <Run Text="{Binding SaleUnit}" />
+                                                            </TextBlock>
+                                                        </Border>
+                                                        <TextBlock Text="{Binding FefoPrice, StringFormat=AFN {0:N2}}"
+                                                                   FontSize="14" FontWeight="Bold"
+                                                                   Foreground="{DynamicResource BrandPrimaryBrush}" />
+                                                    </StackPanel>
+                                                </Button>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </ScrollViewer>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+            </Grid>
+
+            <!-- Web POS right checkout rail -->
+            <Border Grid.Column="1"
+                    Background="{DynamicResource SurfaceMutedBrush}"
+                    BorderBrush="{StaticResource PosBorderBrush}"
+                    BorderThickness="1,0,0,0">
+                <ScrollViewer VerticalScrollBarVisibility="Auto"
+                              HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel Margin="12">
                         <Border Style="{StaticResource PosCard}">
                             <StackPanel>
                                 <Grid Margin="0,0,0,8">
@@ -621,7 +710,7 @@
                                                    Margin="0,2,0,0" />
                                     </StackPanel>
                                     <Button Grid.Column="1"
-                                            Content="Clear cart"
+                                            Content="Clear"
                                             Command="{Binding ClearCartCommand}"
                                             Background="Transparent"
                                             BorderBrush="Transparent"
@@ -633,7 +722,7 @@
 
                                 <Border Background="{DynamicResource SurfaceMutedBrush}"
                                         CornerRadius="10"
-                                        Padding="18,40"
+                                        Padding="10,12"
                                         Margin="0,2,0,0">
                                     <Border.Style>
                                         <Style TargetType="Border">
@@ -663,7 +752,8 @@
                                         </Border>
                                         <TextBlock Text="Scan or search a medicine to begin a sale."
                                                    Foreground="{DynamicResource TextMutedBrush}"
-                                                   FontSize="11.5"
+                                                   FontSize="10"
+                                                   TextWrapping="Wrap"
                                                    Margin="0,10,0,0"
                                                    HorizontalAlignment="Center" />
                                     </StackPanel>
@@ -679,10 +769,10 @@
                                                     <Grid>
                                                         <Grid.ColumnDefinitions>
                                                             <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="48" />
                                                             <ColumnDefinition Width="76" />
-                                                            <ColumnDefinition Width="118" />
-                                                            <ColumnDefinition Width="100" />
-                                                            <ColumnDefinition Width="34" />
+                                                            <ColumnDefinition Width="62" />
+                                                            <ColumnDefinition Width="26" />
                                                         </Grid.ColumnDefinitions>
 
                                                         <StackPanel Margin="0,0,10,0">
@@ -847,18 +937,34 @@
                                 </Border>
                             </StackPanel>
                         </Border>
-                    </StackPanel>
-                </ScrollViewer>
-            </Grid>
 
-            <!-- Web POS right checkout rail -->
-            <Border Grid.Column="1"
-                    Background="{DynamicResource SurfaceMutedBrush}"
-                    BorderBrush="{StaticResource PosBorderBrush}"
-                    BorderThickness="1,0,0,0">
-                <ScrollViewer VerticalScrollBarVisibility="Auto"
-                              HorizontalScrollBarVisibility="Disabled">
-                    <StackPanel Margin="12">
+                        <Button Content="{Binding HoldInvoiceLabel}" Command="{Binding HoldInvoiceCommand}"
+                                MinHeight="38" Margin="0,8,0,8" />
+                        <Border Style="{StaticResource PosCard}" Margin="0,0,0,10">
+                            <StackPanel>
+                                <DockPanel Margin="0,0,0,6">
+                                    <TextBlock DockPanel.Dock="Right" Text="{Binding HeldInvoices.Count}" />
+                                    <TextBlock Text="{Binding HeldInvoicesTitle}" Style="{StaticResource PosSectionTitle}" />
+                                </DockPanel>
+                                <ItemsControl ItemsSource="{Binding HeldInvoices}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Button Command="{Binding DataContext.ResumeInvoiceCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                    CommandParameter="{Binding}" Margin="0,2" Padding="8"
+                                                    HorizontalContentAlignment="Stretch" ToolTip="Resume held invoice">
+                                                <DockPanel>
+                                                    <TextBlock DockPanel.Dock="Right" Text="{Binding Total, StringFormat=AFN {0:N2}}" FontWeight="Bold" />
+                                                    <StackPanel>
+                                                        <TextBlock Text="{Binding CustomerName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                                        <TextBlock Text="{Binding HeldAt, StringFormat={}{0:dd MMM HH:mm}}" FontSize="10" />
+                                                    </StackPanel>
+                                                </DockPanel>
+                                            </Button>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </StackPanel>
+                        </Border>
                         <!-- Customer -->
                         <Border Style="{StaticResource PosCard}" Margin="0,0,0,10">
                             <StackPanel>

@@ -689,18 +689,34 @@
                             </Button.Style>
                         </Button>
 
-                        <Button Grid.Column="6"
-                                Content="{Binding ImportLabel}"
-                                Command="{Binding ImportCsvCommand}">
-                            <Button.Style>
-                                <Style TargetType="Button" BasedOn="{StaticResource SecondaryButton}">
-                                    <Setter Property="Height" Value="38"/>
-                                    <Setter Property="Padding" Value="11,7"/>
-                                    <Setter Property="Margin" Value="0,0,8,0"/>
-
-                                </Style>
-                            </Button.Style>
-                        </Button>
+                        <StackPanel Grid.Column="6" Orientation="Horizontal">
+                            <Button
+                                    Content="{Binding ImportLabel}"
+                                    Command="{Binding ImportCsvCommand}">
+                                <Button.Style>
+                                    <Style TargetType="Button" BasedOn="{StaticResource SecondaryButton}">
+                                        <Setter Property="Height" Value="38"/>
+                                        <Setter Property="Padding" Value="11,7"/>
+                                        <Setter Property="Margin" Value="0,0,8,0"/>
+    
+                                    </Style>
+                                </Button.Style>
+                            </Button>
+                            <Button Content="{Binding RetryServerCsvLabel}"
+                                    Command="{Binding RetryServerCsvCommand}"
+                                    Height="38" Padding="11,7" Margin="0,0,8,0">
+                                <Button.Style>
+                                    <Style TargetType="Button" BasedOn="{StaticResource SecondaryButton}">
+                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding HasNativeCsvWorkspace}" Value="True">
+                                                <Setter Property="Visibility" Value="Visible"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Button.Style>
+                            </Button>
+                        </StackPanel>
 
                         <Button Grid.Column="7"
                                 Command="{Binding OpenOpeningStockCommand}"

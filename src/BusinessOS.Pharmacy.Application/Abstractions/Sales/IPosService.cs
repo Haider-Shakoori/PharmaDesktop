@@ -2,6 +2,8 @@ namespace BusinessOS.Pharmacy.Application.Abstractions.Sales;
 
 public interface IPosService
 {
+    Task<bool> GetWalkInAdjustmentEnabledAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult(false);
     Task<PosReferenceData> GetReferenceDataAsync(
         CancellationToken cancellationToken = default);
 
@@ -91,7 +93,8 @@ public sealed record PosCheckoutRequest(
     string? PrescriberName,
     DateOnly? PrescriptionDate,
     IReadOnlyList<PosCheckoutLineRequest> Lines,
-    IReadOnlyList<PosPaymentRequest> Payments);
+    IReadOnlyList<PosPaymentRequest> Payments,
+    decimal? WalkInTotal = null);
 
 public sealed record PosCheckoutLineRequest(
     string MedicineId,

@@ -36,7 +36,8 @@ public sealed record MedicineSearchFilter(
     string? Search = null,
     string? CategoryId = null,
     bool? IsActive = null,
-    int Take = 250);
+    int Take = 250,
+    int Skip = 0);
 
 public sealed record MedicineListItem(
     string Id,

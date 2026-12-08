@@ -15,7 +15,7 @@ namespace BusinessOS.Pharmacy.Desktop.Pos;
 public sealed partial class PosViewModel : ObservableObject
 {
     private readonly IPosService _pos;
-    private readonly ICloudSyncStore _syncStore;
+    private readonly ICloudSyncStore? _syncStore;
     private readonly IUserSessionService _session;
     private readonly IPermissionAuthorizer _permissions;
     private readonly IClock _clock;
@@ -23,6 +23,10 @@ public sealed partial class PosViewModel : ObservableObject
     private readonly PosSettingsStore _posSettings;
     private UiLanguage _language = UiLanguageCatalog.All[0];
     private bool _suppressSearchTextChanged;
+    private bool _showAvailableMedicines;
+    public bool ShowAvailableMedicines => _showAvailableMedicines;
+    public string AvailableMedicinesTitle => Translate("Available medicines", "دواهای موجود", "شته درمل");
+    private long _searchGeneration;
 
     [ObservableProperty] private bool isBusy;
     [ObservableProperty] private bool isSearching;
@@ -44,6 +48,21 @@ public sealed partial class PosViewModel : ObservableObject
     [ObservableProperty] private string prescriptionDateText = string.Empty;
     [ObservableProperty] private string saleNotes = string.Empty;
     [ObservableProperty] private bool printInvoiceAfterPayment;
+    [ObservableProperty] private bool useWalkInAdjustment;
+    private bool _walkInAdjustmentEnabled;
+    public bool CanAdjustWalkIn => _walkInAdjustmentEnabled && CanOverridePrice &&
+        SelectedCustomer is null && Payments.Count > 0 &&
+        Payments.All(x => string.Equals(x.Method, "cash", StringComparison.OrdinalIgnoreCase));
+    public string WalkInAdjustmentLabel => Translate(
+        "Use cash received as adjusted invoice total",
+        "مبلغ نقد دریافتی را مجموع تعدیل‌شده بل قرار دهید",
+        "ترلاسه شوې نغدې د بل سم شوی مجموع وټاکئ");
+    public string OriginalInvoiceTotalText => Translate(
+        $"Original invoice: AFN {EstimatedGrandTotal:N4}",
+        $"بل اصلی: AFN {EstimatedGrandTotal:N4}",
+        $"اصلي بل: AFN {EstimatedGrandTotal:N4}");
+    public decimal PaymentInvoiceTotal => UseWalkInAdjustment && CanAdjustWalkIn &&
+        PaymentTotal >= EstimatedGrandTotal ? PaymentTotal : EstimatedGrandTotal;
     [ObservableProperty] private SaleDetail? lastSale;
     [ObservableProperty] private SaleListItem? selectedRecentSale;
     [ObservableProperty] private bool isTopSellersVisible;
@@ -53,7 +72,7 @@ public sealed partial class PosViewModel : ObservableObject
 
     public PosViewModel(
         IPosService pos,
-        ICloudSyncStore syncStore,
+        ICloudSyncStore? syncStore,
         IUserSessionService session,
         IPermissionAuthorizer permissions,
         IClock clock,
@@ -78,7 +97,7 @@ public sealed partial class PosViewModel : ObservableObject
             SearchAsync,
             () => !IsBusy &&
                   SelectedLocation is not null &&
-                  !string.IsNullOrWhiteSpace(SearchText));
+                  (_showAvailableMedicines || !string.IsNullOrWhiteSpace(SearchText)));
         AddSearchResultCommand = new RelayCommand<PosProductSearchItem>(
             AddSearchResult,
             item => !IsBusy && item is not null);
@@ -99,10 +118,12 @@ public sealed partial class PosViewModel : ObservableObject
         RemovePaymentCommand = new RelayCommand<PosPaymentDraftViewModel>(
             RemovePayment,
             item => !IsBusy && item is not null && Payments.Count > 1);
-        OpenPaymentCommand = new RelayCommand(OpenPayment, CanOpenPayment);
+        OpenPaymentCommand = new AsyncRelayCommand(OpenPaymentAsync, CanOpenPayment);
         CheckoutCommand = new AsyncRelayCommand(CheckoutAsync, CanCheckout);
         RefreshSalesCommand = new AsyncRelayCommand(RefreshSalesAsync, () => !IsBusy);
 
+        HoldInvoiceCommand = new AsyncRelayCommand(HoldInvoiceAsync, () => !IsBusy && Cart.Count > 0 && !HasInvalidCartLines);
+        ResumeInvoiceCommand = new AsyncRelayCommand<HeldPosDraft>(ResumeInvoiceAsync, draft => !IsBusy && Cart.Count == 0 && draft is not null);
         ResetPaymentsToCash();
     }
 
@@ -134,6 +155,11 @@ public sealed partial class PosViewModel : ObservableObject
     public ObservableCollection<PosStockLocationItem> StockLocations { get; } = new();
     public ObservableCollection<PosCustomerItem> Customers { get; } = new();
     public ObservableCollection<PosProductSearchItem> SearchResults { get; } = new();
+    public ObservableCollection<HeldPosDraft> HeldInvoices { get; } = new();
+    public IAsyncRelayCommand HoldInvoiceCommand { get; }
+    public IAsyncRelayCommand<HeldPosDraft> ResumeInvoiceCommand { get; }
+    public string HeldInvoicesTitle => Translate("Held invoices", "فاکتورهای معلق", "ځنډول شوي بلونه");
+    public string HoldInvoiceLabel => Translate("Hold (F7)", "تعلیق (F7)", "ځنډول (F7)");
     public ObservableCollection<PosCartLineViewModel> Cart { get; } = new();
     public ObservableCollection<PosPaymentDraftViewModel> Payments { get; } = new();
     public ObservableCollection<SaleListItem> RecentSales { get; } = new();
@@ -193,8 +219,8 @@ public sealed partial class PosViewModel : ObservableObject
         Payments
             .Where(x => string.Equals(x.Method, "credit", StringComparison.OrdinalIgnoreCase))
             .Sum(x => Math.Max(0m, x.Amount)));
-    public decimal DueAmount => ScaleMoney(Math.Max(0m, EstimatedGrandTotal - PaymentTotal));
-    public decimal ChangeAmount => ScaleMoney(Math.Max(0m, PaymentTotal - EstimatedGrandTotal));
+    public decimal DueAmount => ScaleMoney(Math.Max(0m, PaymentInvoiceTotal - PaymentTotal));
+    public decimal ChangeAmount => ScaleMoney(Math.Max(0m, PaymentTotal - PaymentInvoiceTotal));
     public bool RequiresPrescription => Cart.Any(x => x.Product.PrescriptionRequired);
     public bool HasShortage => Cart.Any(x => x.HasShortage);
     public bool HasInvalidCartLines => Cart.Any(x =>
@@ -230,6 +256,8 @@ public sealed partial class PosViewModel : ObservableObject
         OnPropertyChanged(nameof(WorkspaceSubtitle));
         OnPropertyChanged(nameof(SearchLabel));
         OnPropertyChanged(nameof(CartTitle));
+        OnPropertyChanged(nameof(HeldInvoicesTitle));
+        OnPropertyChanged(nameof(HoldInvoiceLabel));
         OnPropertyChanged(nameof(PaymentTitle));
         OnPropertyChanged(nameof(RecentSalesTitle));
         OnPropertyChanged(nameof(LocationLabel));
@@ -241,6 +269,9 @@ public sealed partial class PosViewModel : ObservableObject
         OnPropertyChanged(nameof(WalkInCustomerText));
         OnPropertyChanged(nameof(PaymentCustomerText));
         OnPropertyChanged(nameof(SearchResultsTitle));
+        OnPropertyChanged(nameof(AvailableMedicinesTitle));
+        OnPropertyChanged(nameof(WalkInAdjustmentLabel));
+        OnPropertyChanged(nameof(OriginalInvoiceTotalText));
         RaiseCartState(autoFillSingleCash: false);
     }
 
@@ -274,6 +305,7 @@ public sealed partial class PosViewModel : ObservableObject
                 ?? StockLocations.FirstOrDefault();
 
             ApplyPosSettings(_posSettings.Load());
+            ReloadHeldInvoices();
             await LoadTopSellersAsync();
 
             await RefreshSalesCoreAsync();
@@ -298,14 +330,22 @@ public sealed partial class PosViewModel : ObservableObject
 
     partial void OnSelectedLocationChanged(PosStockLocationItem? value)
     {
+        ++_searchGeneration;
+        IsSearching = false;
         SearchResults.Clear();
         IsSearchDropdownOpen = false;
+        SelectedProduct = null;
 
         if (Cart.Count > 0)
         {
             ClearCartCore(resetPayments: true);
         }
+        else
+        {
+            ClearSearchDraft();
+        }
 
+        ReloadHeldInvoices();
         SearchCommand.NotifyCanExecuteChanged();
         NotifyCommands();
         RequestSearchFocus();
@@ -318,6 +358,18 @@ public sealed partial class PosViewModel : ObservableObject
 
     private void ApplyPosSettings(PosSettings settings)
     {
+        _showAvailableMedicines = settings.ShowAvailableMedicines;
+        OnPropertyChanged(nameof(ShowAvailableMedicines));
+        OnPropertyChanged(nameof(AvailableMedicinesTitle));
+        OnPropertyChanged(nameof(WalkInAdjustmentLabel));
+        OnPropertyChanged(nameof(OriginalInvoiceTotalText));
+        if (_showAvailableMedicines) IsSearchDropdownOpen = false;
+        SearchCommand.NotifyCanExecuteChanged();
+        if (SelectedLocation is not null && string.IsNullOrWhiteSpace(SearchText))
+        {
+            if (_showAvailableMedicines) _ = SearchProductsCoreAsync(string.Empty, false);
+            else { ++_searchGeneration; SearchResults.Clear(); IsSearchDropdownOpen = false; IsSearching = false; }
+        }
         IsTopSellersVisible = settings.ShowTopSellers;
         TopSellerCount = settings.TopSellerCount;
         TopSellerDays = settings.TopSellerDays;
@@ -415,6 +467,8 @@ public sealed partial class PosViewModel : ObservableObject
 
     partial void OnSelectedCustomerChanged(PosCustomerItem? value)
     {
+        UseWalkInAdjustment = false;
+        OnPropertyChanged(nameof(CanAdjustWalkIn));
         OnPropertyChanged(nameof(WalkInCustomerText));
         OnPropertyChanged(nameof(PaymentCustomerText));
         NotifyCommands();
@@ -438,6 +492,9 @@ public sealed partial class PosViewModel : ObservableObject
         var query = value.Trim();
         if (query.Length == 0)
         {
+            ++_searchGeneration;
+            if (_showAvailableMedicines && SelectedLocation is not null) { _ = SearchProductsCoreAsync(string.Empty, false); return; }
+            IsSearching = false;
             SearchResults.Clear();
             IsSearchDropdownOpen = false;
             return;
@@ -480,7 +537,7 @@ public sealed partial class PosViewModel : ObservableObject
     private async Task SearchAsync()
     {
         var query = SearchText.Trim();
-        if (query.Length == 0 || SelectedLocation is null)
+        if ((query.Length == 0 && !_showAvailableMedicines) || SelectedLocation is null)
         {
             return;
         }
@@ -492,12 +549,13 @@ public sealed partial class PosViewModel : ObservableObject
         string query,
         bool autoAddExactBarcode)
     {
-        if (SelectedLocation is null || string.IsNullOrWhiteSpace(query))
+        if (SelectedLocation is null || (string.IsNullOrWhiteSpace(query) && !_showAvailableMedicines))
         {
             return;
         }
 
         var locationId = SelectedLocation.Id;
+        var generation = ++_searchGeneration;
         IsSearching = true;
 
         try
@@ -506,9 +564,10 @@ public sealed partial class PosViewModel : ObservableObject
                 new PosProductSearchFilter(
                     query,
                     locationId,
-                    20));
+                    _showAvailableMedicines ? 30 : 20,
+                    _showAvailableMedicines));
 
-            if (SelectedLocation?.Id != locationId)
+            if (generation != _searchGeneration || SelectedLocation?.Id != locationId)
             {
                 return;
             }
@@ -525,7 +584,7 @@ public sealed partial class PosViewModel : ObservableObject
                 !string.IsNullOrWhiteSpace(item.Barcode) &&
                 string.Equals(item.Barcode.Trim(), query, StringComparison.OrdinalIgnoreCase));
 
-            if (autoAddExactBarcode && exactBarcode is not null)
+            if (autoAddExactBarcode && query.Length > 0 && exactBarcode is not null)
             {
                 SearchResults.Clear();
                 IsSearchDropdownOpen = false;
@@ -546,7 +605,7 @@ public sealed partial class PosViewModel : ObservableObject
             }
 
             SelectedProduct = SearchResults.FirstOrDefault();
-            IsSearchDropdownOpen = SearchResults.Count > 0;
+            IsSearchDropdownOpen = !_showAvailableMedicines && SearchResults.Count > 0;
 
             StatusMessage = SearchResults.Count == 0
                 ? Translate(
@@ -560,13 +619,17 @@ public sealed partial class PosViewModel : ObservableObject
         }
         catch (Exception exception)
         {
+            if (generation != _searchGeneration || SelectedLocation?.Id != locationId)
+                return;
             StatusMessage = exception.Message;
             SearchResults.Clear();
+            SelectedProduct = null;
             IsSearchDropdownOpen = false;
         }
         finally
         {
-            IsSearching = false;
+            if (generation == _searchGeneration)
+                IsSearching = false;
         }
     }
 
@@ -728,6 +791,88 @@ public sealed partial class PosViewModel : ObservableObject
         RequestSearchFocus();
     }
 
+    private void ReloadHeldInvoices()
+    {
+        HeldInvoices.Clear();
+        var session = _session.Current;
+        if (session is null) return;
+        if (SelectedLocation is null) return;
+        var locationId = SelectedLocation.Id;
+        foreach (var draft in HeldPosDraftStore.Read(session.TenantId, session.UserId)
+            .Where(x => x.LocationId == locationId && StockLocations.Any(l => l.Id == x.LocationId))
+            .OrderByDescending(x => x.HeldAt))
+            HeldInvoices.Add(draft);
+    }
+
+    private Task HoldInvoiceAsync() => ExecuteBusyAsync(() =>
+    {
+        _permissions.Demand("pos.sell");
+        var session = _session.Current ?? throw new InvalidOperationException("Sign in required.");
+        if (SelectedLocation is null || Cart.Count == 0 || HasInvalidCartLines) return Task.CompletedTask;
+        if (Payments.Any(x => x.Method != "cash" && x.Amount > 0m))
+            throw new InvalidOperationException("Remove non-cash payment entries before holding an unpaid invoice.");
+        var drafts = HeldPosDraftStore.Read(session.TenantId, session.UserId);
+        drafts.Add(new HeldPosDraft(Guid.NewGuid().ToString("N"), SelectedLocation.Id, SelectedCustomer?.Id,
+            SelectedCustomer?.Name ?? WalkInCustomerText, _clock.UtcNow, EstimatedGrandTotal, SaleNotes,
+            PrescriptionReference, PrescriberName, PrescriptionDateText,
+            Cart.Select(x => new HeldPosLine(x.Product.Id, x.Product.MedicineCode, x.Quantity,
+                x.UnitPrice, x.OverridePrice, x.DiscountAmount)).ToList()));
+        HeldPosDraftStore.Write(session.TenantId, session.UserId, drafts);
+        ClearCartCore(resetPayments: true);
+        SelectedCustomer = null;
+        ReloadHeldInvoices();
+        StatusMessage = HeldInvoicesTitle;
+        return Task.CompletedTask;
+    });
+
+    private Task ResumeInvoiceAsync(HeldPosDraft? selected) => ExecuteBusyAsync(async () =>
+    {
+        _permissions.Demand("pos.sell");
+        if (selected is null || Cart.Count != 0) return;
+        var session = _session.Current ?? throw new InvalidOperationException("Sign in required.");
+        var drafts = HeldPosDraftStore.Read(session.TenantId, session.UserId);
+        var draft = drafts.SingleOrDefault(x => x.Id == selected.Id)
+            ?? throw new InvalidOperationException("Held invoice no longer exists.");
+        var location = StockLocations.SingleOrDefault(x => x.Id == draft.LocationId)
+            ?? throw new InvalidOperationException("Held stock location is unavailable.");
+        if (SelectedLocation?.Id != location.Id)
+            throw new InvalidOperationException("Select the original authorized stock location before resuming.");
+        var customer = draft.CustomerId is null ? null :
+            Customers.SingleOrDefault(x => x.Id == draft.CustomerId)
+            ?? throw new InvalidOperationException("Held customer is unavailable.");
+        var restored = new List<PosCartLineViewModel>();
+        foreach (var group in draft.Lines.GroupBy(x => x.MedicineId))
+        {
+            var products = await _pos.SearchProductsAsync(new PosProductSearchFilter(group.First().MedicineCode, location.Id, 100));
+            var product = products.SingleOrDefault(x => x.Id == group.Key)
+                ?? throw new InvalidOperationException("Held medicine is no longer sellable.");
+            if (group.Sum(x => x.Quantity) > product.AvailableQuantity)
+                throw new InvalidOperationException("Held quantity exceeds currently available stock.");
+            foreach (var line in group)
+            {
+                if (line.OverridePrice && !CanOverridePrice || line.Discount > 0m && !CanDiscount)
+                    throw new InvalidOperationException("Held invoice requires price or discount permission.");
+                restored.Add(new PosCartLineViewModel(product, line.Quantity, line.UnitPrice, line.OverridePrice, line.Discount));
+            }
+        }
+        if (_session.Current?.UserId != session.UserId || _session.Current?.TenantId != session.TenantId ||
+            SelectedLocation?.Id != location.Id || Cart.Count != 0)
+            throw new InvalidOperationException("Session, stock location or cart changed.");
+        drafts.Remove(draft);
+        HeldPosDraftStore.Write(session.TenantId, session.UserId, drafts);
+        SelectedLocation = location;
+        SelectedCustomer = customer;
+        SaleNotes = draft.Notes;
+        PrescriptionReference = draft.PrescriptionReference;
+        PrescriberName = draft.PrescriberName;
+        PrescriptionDateText = draft.PrescriptionDate;
+        foreach (var line in restored) { TrackCartLine(line); Cart.Add(line); }
+        RecalculateFefoPlans();
+        ResetPaymentsToCash();
+        RaiseCartState(autoFillSingleCash: true);
+        ReloadHeldInvoices();
+    });
+
     private void ClearCartCore(bool resetPayments)
     {
         foreach (var item in Cart)
@@ -735,6 +880,7 @@ public sealed partial class PosViewModel : ObservableObject
             UntrackCartLine(item);
         }
 
+        UseWalkInAdjustment = false;
         Cart.Clear();
         ClearSearchDraft();
         SaleNotes = string.Empty;
@@ -980,13 +1126,25 @@ public sealed partial class PosViewModel : ObservableObject
         !HasInvalidCartLines &&
         (!RequiresPrescription || !string.IsNullOrWhiteSpace(PrescriptionReference));
 
-    private void OpenPayment()
+    private async Task OpenPaymentAsync()
     {
         if (!CanOpenPayment())
         {
             return;
         }
 
+        UseWalkInAdjustment = false;
+        _walkInAdjustmentEnabled = false;
+        try
+        {
+            _walkInAdjustmentEnabled = await _pos.GetWalkInAdjustmentEnabledAsync();
+        }
+        catch (Exception exception)
+        {
+            StatusMessage = exception.Message;
+        }
+
+        if (!CanOpenPayment()) return;
         PrintInvoiceAfterPayment = false;
         FillSingleCashToTotal();
         RaisePaymentState();
@@ -1003,6 +1161,12 @@ public sealed partial class PosViewModel : ObservableObject
             HasInvalidCartLines ||
             Payments.Any(x => x.Amount <= 0m) ||
             PaymentTotal < EstimatedGrandTotal)
+        {
+            return false;
+        }
+
+        if (UseWalkInAdjustment && (!CanAdjustWalkIn || PaymentTotal < EstimatedGrandTotal ||
+            PaymentTotal > 999_999_999_999m || EstimatedGrandTotal <= 0m))
         {
             return false;
         }
@@ -1044,7 +1208,7 @@ public sealed partial class PosViewModel : ObservableObject
         }
 
         var tenantId = _session.Current?.TenantId;
-        if (!string.IsNullOrWhiteSpace(tenantId))
+        if (_syncStore is not null && !string.IsNullOrWhiteSpace(tenantId))
         {
             var remote = await _syncStore.GetRemoteRecordsAsync(tenantId, "inventory", 5000);
             var localIds = Cart.Select(x => x.Product.Id).ToHashSet(StringComparer.Ordinal);
@@ -1117,7 +1281,8 @@ public sealed partial class PosViewModel : ObservableObject
                     Payments.Select(x => new PosPaymentRequest(
                         x.Method,
                         x.Amount,
-                        x.Reference)).ToList()));
+                        x.Reference)).ToList(),
+                    WalkInTotal: UseWalkInAdjustment ? PaymentInvoiceTotal : null));
 
             completedSale = sale;
             LastSale = sale;
@@ -1139,6 +1304,7 @@ public sealed partial class PosViewModel : ObservableObject
                 UntrackCartLine(item);
             }
 
+            UseWalkInAdjustment = false;
             Cart.Clear();
             ClearSearchDraft();
             SaleNotes = string.Empty;
@@ -1292,9 +1458,12 @@ public sealed partial class PosViewModel : ObservableObject
             _suppressSearchTextChanged = false;
         }
 
+        ++_searchGeneration;
+        IsSearching = false;
         SearchResults.Clear();
         IsSearchDropdownOpen = false;
         SelectedProduct = null;
+        if (_showAvailableMedicines && SelectedLocation is not null) _ = SearchProductsCoreAsync(string.Empty, false);
     }
 
     private void RaiseCartState(bool autoFillSingleCash)
@@ -1318,8 +1487,15 @@ public sealed partial class PosViewModel : ObservableObject
         SetCashToTotalCommand.NotifyCanExecuteChanged();
     }
 
+    partial void OnUseWalkInAdjustmentChanged(bool value) => RaisePaymentState();
+
     private void RaisePaymentState()
     {
+        if (UseWalkInAdjustment && !CanAdjustWalkIn)
+            UseWalkInAdjustment = false;
+        OnPropertyChanged(nameof(CanAdjustWalkIn));
+        OnPropertyChanged(nameof(PaymentInvoiceTotal));
+        OnPropertyChanged(nameof(OriginalInvoiceTotalText));
         OnPropertyChanged(nameof(PaymentTotal));
         OnPropertyChanged(nameof(CreditTotal));
         OnPropertyChanged(nameof(DueAmount));
@@ -1344,6 +1520,8 @@ public sealed partial class PosViewModel : ObservableObject
         OpenPaymentCommand.NotifyCanExecuteChanged();
         CheckoutCommand.NotifyCanExecuteChanged();
         RefreshSalesCommand.NotifyCanExecuteChanged();
+        HoldInvoiceCommand.NotifyCanExecuteChanged();
+        ResumeInvoiceCommand.NotifyCanExecuteChanged();
     }
 
     private void RequestSearchFocus() =>

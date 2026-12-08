@@ -9,7 +9,8 @@ namespace BusinessOS.Pharmacy.Desktop.Pos;
 public sealed record PosSettings(
     bool ShowTopSellers = true,
     int TopSellerCount = 10,
-    int TopSellerDays = 30);
+    int TopSellerDays = 30,
+    bool ShowAvailableMedicines = false);
 
 public sealed class PosSettingsStore
 {

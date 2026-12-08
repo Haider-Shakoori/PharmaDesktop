@@ -106,9 +106,24 @@ public sealed partial class CloudSyncClient : ICloudSyncTransport, IBranchCloudS
         string accessToken, string revision, IReadOnlyList<CloudSyncOutboxItem> events, CancellationToken cancellationToken = default) =>
         PushCoreAsync(accessToken, events, BranchSyncScope.RequireRevision(revision), cancellationToken);
 
+    public async Task<CloudSyncPushAcknowledgement> PushPurchaseCommandAsync(
+        string accessToken, NativePurchaseCommand command,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        var results = await PushCoreAsync(accessToken, [command.Event], command.ScopeRevision, cancellationToken);
+        if (results.Count != 1 || results[0].IdempotencyKey != command.Event.IdempotencyKey ||
+            (results[0].Status == "accepted" && string.IsNullOrWhiteSpace(results[0].ServerId)))
+            throw new CloudSyncTransportException("Unknown purchase command acknowledgement. Retain the original request.", true);
+        return results[0];
+    }
+
     private async Task<IReadOnlyList<CloudSyncPushAcknowledgement>> PushCoreAsync(
         string accessToken, IReadOnlyList<CloudSyncOutboxItem> events, string? revision, CancellationToken cancellationToken)
     {
+        if (events.Any(x => x.EventType is "purchase.return.v1" or "purchase.correction.v1" or "purchase.correction.complete.v1") &&
+            (revision is null || events.Count != 1))
+            throw new CloudSyncTransportException("Purchase command requires an explicit current branch scope.", true);
         if (events.Count == 0)
             return [];
 
@@ -129,7 +144,11 @@ public sealed partial class CloudSyncClient : ICloudSyncTransport, IBranchCloudS
             }
             payloadEvents.Add(new PushEvent(
                 item.IdempotencyKey,
-                item.EventType,
+                item.EventType == "sale.completed" &&
+                    document.RootElement.ValueKind == JsonValueKind.Object &&
+                    document.RootElement.TryGetProperty("walk_in_adjustment_v1", out _)
+                        ? "sale.walk_in_adjusted.v1"
+                        : item.EventType,
                 document.RootElement.Clone()));
         }
 
@@ -285,6 +304,116 @@ public sealed partial class CloudSyncClient : ICloudSyncTransport, IBranchCloudS
     private static CloudSyncPushAcknowledgement ToPushAcknowledgement(PushResult x) =>
         new(x.IdempotencyKey, x.Status, x.Code, x.Message, x.Retryable, x.ServerId, x.ServerUpdatedAt)
         { RequiresReconciliation = x.RequiresReconciliation };
+
+    public async Task<NativeDesktopScope> GetNativeScopeAsync(string token, CancellationToken cancellationToken = default)
+    {
+        using var request = CreateRequest(HttpMethod.Get, "/api/v1/desktop/access/branch-scope", token);
+        using var response = await SendAsync(request, cancellationToken);
+        using var json = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(cancellationToken),
+            cancellationToken: cancellationToken);
+        return NativeDesktopScope.Parse(json.RootElement.GetProperty("data"));
+    }
+
+    public async Task<NativeReturnPreview> GetReturnPreviewAsync(string token, NativeDesktopScope scope,
+        NativeReturnInput input, CancellationToken cancellationToken = default)
+    {
+        using var request = CreateRequest(HttpMethod.Post, "/api/v1/desktop/purchases/return-preview", token);
+        request.Headers.Add("X-Darmaltoon-Branch-Scope", scope.Revision);
+        request.Content = JsonContent.Create(input.ToPayload(scope.BusinessDate
+            ?? throw new InvalidOperationException("Server business date is missing.")), options: JsonOptions);
+        using var response = await SendAsync(request, cancellationToken);
+        using var json = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(cancellationToken),
+            cancellationToken: cancellationToken);
+        return NativeReturnPreview.Parse(scope, input, json.RootElement.GetProperty("data"));
+    }
+
+    public async Task<string> GetCsvTemplateAsync(string accessToken, string scopeRevision, string kind,
+        string? locationId, CancellationToken cancellationToken = default)
+    {
+        NativeCsvCommand.ValidateScope(scopeRevision, kind, locationId);
+        var path = "/api/v1/desktop/csv/template?kind=" + Uri.EscapeDataString(kind);
+        if (locationId is not null) path += "&location_id=" + Uri.EscapeDataString(locationId);
+        using var request = CreateRequest(HttpMethod.Get, path, accessToken);
+        request.Headers.Add("X-Darmaltoon-Branch-Scope", scopeRevision);
+        using var response = await SendAsync(request, cancellationToken);
+        using var json = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(cancellationToken),
+            cancellationToken: cancellationToken);
+        var data = json.RootElement.GetProperty("data");
+        if (data.GetProperty("kind").GetString() != kind ||
+            data.GetProperty("location_id").GetString() != locationId ||
+            data.GetProperty("scope_revision").GetString() != scopeRevision)
+            throw new CloudSyncTransportException("CSV template scope was not acknowledged.", true);
+        var csv = data.GetProperty("csv").GetString();
+        if (string.IsNullOrEmpty(csv) || System.Text.Encoding.UTF8.GetByteCount(csv) > 5 * 1024 * 1024)
+            throw new CloudSyncTransportException("CSV template exceeds the supported size.", false);
+        return csv;
+    }
+
+    public async Task<NativeCsvImportReceipt> ImportCsvAsync(string accessToken, NativeCsvCommand command,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        using var request = CreateRequest(HttpMethod.Post, "/api/v1/desktop/csv/import", accessToken);
+        request.Headers.Add("X-Darmaltoon-Branch-Scope", command.ScopeRevision);
+        using var document = JsonDocument.Parse(command.Event.PayloadJson);
+        request.Content = JsonContent.Create(document.RootElement.Clone(), options: JsonOptions);
+        using var response = await SendAsync(request, cancellationToken);
+        using var json = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(cancellationToken),
+            cancellationToken: cancellationToken);
+        var data = json.RootElement.GetProperty("data");
+        var key = data.GetProperty("idempotency_key").GetString();
+        if (key != command.Event.IdempotencyKey ||
+            !data.GetProperty("created").TryGetInt32(out var created) || created < 0 ||
+            !data.GetProperty("skipped").TryGetInt32(out var skipped) || skipped < 0)
+            throw new CloudSyncTransportException("Unknown CSV outcome. Retain the original request.", true);
+        return new NativeCsvImportReceipt(key, created, skipped);
+    }
+
+    // Read-only native purchasing stream. Never use an unscoped legacy pull
+    // as a fallback, and never return a partial or cross-revision snapshot.
+    public async Task<IReadOnlyList<JsonElement>> ReadNativePurchaseStreamAsync(string token,
+        NativeDesktopScope scope, string stream, CancellationToken cancellationToken = default)
+    {
+        if (stream is not ("purchase_orders" or "purchase_invoices" or "goods_receipts" or "inventory" or "stock_locations" or "medicines"))
+            throw new ArgumentException("Unsupported purchasing stream.", nameof(stream));
+        if (!scope.ReturnEnabled && !scope.CorrectionEnabled)
+            throw new InvalidOperationException("Native purchasing is not enabled.");
+        var rows = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        var seenCursors = new HashSet<string>(StringComparer.Ordinal);
+        string? cursor = null;
+        for (var page = 0; page < 100; page++)
+        {
+            var path = $"{_options.PullPath.TrimEnd('/')}/{stream}?limit=250";
+            if (cursor is not null) path += "&cursor=" + Uri.EscapeDataString(cursor);
+            using var request = CreateRequest(HttpMethod.Get, path, token);
+            request.Headers.Add("X-Darmaltoon-Branch-Scope", scope.Revision);
+            using var response = await SendAsync(request, cancellationToken);
+            using var document = await JsonDocument.ParseAsync(
+                await response.Content.ReadAsStreamAsync(cancellationToken), cancellationToken: cancellationToken);
+            var data = document.RootElement.GetProperty("data");
+            if (data.GetProperty("stream").GetString() != stream ||
+                data.GetProperty("protocol").GetString() != "branch_sync_v1" ||
+                data.GetProperty("scope_revision").GetString() != scope.Revision)
+                throw new InvalidOperationException("Purchasing snapshot authority changed.");
+            foreach (var row in data.GetProperty("data").EnumerateArray())
+            {
+                var id = row.GetProperty("id").GetString();
+                if (string.IsNullOrWhiteSpace(id) || id.Length > 64 ||
+                    (stream != "medicines" &&
+                        !scope.Locations.Contains(stream == "stock_locations" ? id : row.GetProperty("stock_location_id").GetString() ?? "")))
+                    throw new InvalidOperationException("Purchasing record is outside the current stock scope.");
+                if (row.TryGetProperty("is_deleted", out var deleted) && deleted.ValueKind == JsonValueKind.True)
+                    rows.Remove(id);
+                else
+                    rows[id] = row.Clone();
+            }
+            if (!data.GetProperty("has_more").GetBoolean()) return rows.Values.ToArray();
+            cursor = data.GetProperty("next_cursor").GetString();
+            if (string.IsNullOrWhiteSpace(cursor) || cursor.Length > 1000 || !seenCursors.Add(cursor))
+                throw new InvalidOperationException("Invalid purchasing snapshot cursor.");
+        }
+        throw new InvalidOperationException("Purchasing snapshot exceeds the safe page limit; use the web application.");
+    }
 
     public Task<CloudSyncPullPage> PullAsync(
         string accessToken, string stream, string? cursor, int limit, CancellationToken cancellationToken = default) =>
