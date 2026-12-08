@@ -3,6 +3,11 @@ using System.Text.Json;
 
 namespace BusinessOS.Pharmacy.Sync;
 
+public sealed record NativePurchaseLocation(string Id, string Name, string Code)
+{
+    public string Label => $"{Name} ({Code})";
+}
+
 public sealed record NativeCorrectionCandidate(string Order, string Number, string Invoice,
     string Supplier, string Location, IReadOnlyList<string> Receipts, decimal Total)
 {
