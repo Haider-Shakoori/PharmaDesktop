@@ -162,6 +162,15 @@ public sealed class CloudSyncClient : ICloudSyncTransport, IDisposable
             .ToList();
     }
 
+    public async Task<NativeDesktopScope> GetNativeScopeAsync(string token, CancellationToken cancellationToken = default)
+    {
+        using var request = CreateRequest(HttpMethod.Get, "/api/v1/desktop/access/branch-scope", token);
+        using var response = await SendAsync(request, cancellationToken);
+        using var json = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(cancellationToken),
+            cancellationToken: cancellationToken);
+        return NativeDesktopScope.Parse(json.RootElement.GetProperty("data"));
+    }
+
     public async Task<string> GetCsvTemplateAsync(string accessToken, string scopeRevision, string kind,
         string? locationId, CancellationToken cancellationToken = default)
     {

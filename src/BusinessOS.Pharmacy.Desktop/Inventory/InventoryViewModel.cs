@@ -9,6 +9,7 @@ using BusinessOS.Pharmacy.Desktop.Localization;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.Win32;
+using BusinessOS.Pharmacy.Sync;
 
 namespace BusinessOS.Pharmacy.Desktop.Inventory;
 
@@ -17,6 +18,7 @@ public sealed partial class InventoryViewModel : ObservableObject
     private readonly IInventoryService _inventory;
     private readonly IMedicineCatalogService _medicines;
     private readonly IPermissionAuthorizer _permissions;
+    private readonly NativeDesktopWorkspace? _nativeWorkspace;
     private UiLanguage _language = UiLanguageCatalog.All[0];
     private List<InventoryBatchListItem> _matchingBatches = [];
 
@@ -65,8 +67,9 @@ public sealed partial class InventoryViewModel : ObservableObject
     public InventoryViewModel(
         IInventoryService inventory,
         IMedicineCatalogService medicines,
-        IPermissionAuthorizer permissions)
+        IPermissionAuthorizer permissions, NativeDesktopWorkspace? nativeWorkspace = null)
     {
+        _nativeWorkspace = nativeWorkspace;
         _inventory = inventory;
         _medicines = medicines;
         _permissions = permissions;
@@ -644,6 +647,15 @@ public sealed partial class InventoryViewModel : ObservableObject
 
         await ExecuteBusyAsync(async () =>
         {
+            if (_nativeWorkspace is not null)
+            {
+                var selected = SelectedOpeningLocation ?? SelectedFilterLocation
+                    ?? throw new InvalidOperationException("Select the authorized stock location before downloading.");
+                var csv = await _nativeWorkspace.CsvTemplateAsync("inventory", selected.Id);
+                await File.WriteAllTextAsync(dialog.FileName, csv, new UTF8Encoding(false));
+                StatusMessage = Translate("Server CSV template saved.", "قالب CSV سرور ذخیره شد.", "د سرور CSV نمونه خوندي شوه.");
+                return;
+            }
             var catalog = await LoadCsvCatalogAsync();
             await File.WriteAllTextAsync(dialog.FileName, InventoryCsvImporter.CreateTemplate(catalog), new UTF8Encoding(true));
             StatusMessage = Translate(
@@ -655,7 +667,8 @@ public sealed partial class InventoryViewModel : ObservableObject
 
     private async Task ImportCsvAsync()
     {
-        var location = SelectedOpeningLocation ?? SelectedFilterLocation ?? Locations.FirstOrDefault(x => x.IsDefault) ?? Locations.FirstOrDefault();
+        var location = SelectedOpeningLocation ?? SelectedFilterLocation ??
+            (_nativeWorkspace is null ? Locations.FirstOrDefault(x => x.IsDefault) ?? Locations.FirstOrDefault() : null);
         if (location is null)
         {
             StatusMessage = Translate("Select a stock location.", "یک محل موجودی را انتخاب کنید.", "د زېرمتون ځای وټاکئ.");
@@ -676,6 +689,23 @@ public sealed partial class InventoryViewModel : ObservableObject
 
         await ExecuteBusyAsync(async () =>
         {
+            if (_nativeWorkspace is not null)
+            {
+                if (new FileInfo(dialog.FileName).Length > 48000)
+                    throw new InvalidDataException("Cloud CSV exceeds 48 KB; split the file or use the web application.");
+                var content = await File.ReadAllTextAsync(dialog.FileName, new UTF8Encoding(false, true));
+                if (System.Windows.MessageBox.Show(
+                        Translate("Import this file to the selected server location? The original request is retained until acknowledgement.",
+                            "این فایل در محل انتخاب‌شده سرور وارد شود؟ درخواست تا تأیید محفوظ می‌ماند.",
+                            "دا فایل د سرور ټاکل شوي ځای ته وارد شي؟ غوښتنه تر تایید پورې ساتل کېږي."),
+                        Title, System.Windows.MessageBoxButton.YesNo, System.Windows.MessageBoxImage.Question) != System.Windows.MessageBoxResult.Yes) return;
+                var receipt = await _nativeWorkspace.ImportCsvAsync("inventory", location.Id, content);
+                StatusMessage = Translate(
+                    $"Server confirmed: {receipt.Created} created, {receipt.Skipped} skipped. Synchronize to refresh stock.",
+                    $"سرور تأیید کرد: {receipt.Created} ایجاد، {receipt.Skipped} رد شد. موجودی را همگام‌سازی کنید.",
+                    $"سرور تایید کړه: {receipt.Created} جوړ، {receipt.Skipped} پرېښودل شول. زېرمتون همغږی کړئ.");
+                return;
+            }
             var catalog = await LoadCsvCatalogAsync();
             if (new FileInfo(dialog.FileName).Length > 20 * 1024 * 1024)
                 throw new InvalidDataException("Inventory CSV exceeds the 20 MB limit.");

@@ -155,8 +155,9 @@ public static class DesktopHost
 
                     syncOptions.Validate();
                     services.AddSingleton(syncOptions);
-                    services.AddSingleton<ICloudSyncTransport>(
-                        _ => new CloudSyncClient(syncOptions));
+                    services.AddSingleton(_ => new CloudSyncClient(syncOptions));
+                    services.AddSingleton<ICloudSyncTransport>(sp => sp.GetRequiredService<CloudSyncClient>());
+                    services.AddSingleton<NativeDesktopWorkspace>();
                     services.AddSingleton<ICloudSyncChangeSignal, CloudSyncChangeSignal>();
                     services.AddSingleton<ICloudSyncService, CloudSyncService>();
                     services.AddHostedService<CloudSyncWorker>();
