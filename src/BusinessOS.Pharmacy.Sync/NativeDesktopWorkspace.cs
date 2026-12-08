@@ -163,6 +163,25 @@ public sealed class NativeDesktopWorkspace(CloudSyncClient client, INativePurcha
             NativePurchaseCommand.Correction(user.TenantId, user.UserId, scope.Revision, key,
                 scope.BusinessDate!.Value, order, invoice, supplier, location, receiptIds, total, reason, createdAt), ct);
 
+    private static void DemandCorrectionCompletion(UserSessionSnapshot user, NativeDesktopScope scope)
+    {
+        foreach (var permission in new[] { "purchases.approve", "inventory.manage" })
+            if (!user.HasPermission(permission) || !scope.Permissions.Contains(permission))
+                throw new InvalidOperationException("Purchase approval and inventory posting permissions are required.");
+    }
+
+    public Task<CloudSyncPushAcknowledgement> CompleteCorrectionAsync(NativeCorrectionDraft draft,
+        IReadOnlyList<NativeCorrectionDraftLine> lines, DateOnly dueDate, string reviewedRevision,
+        CancellationToken ct = default) =>
+        SubmitPurchaseAsync(draft.Location, true, false, (user, scope, key, createdAt) =>
+        {
+            DemandCorrectionCompletion(user, scope);
+            if (scope.Revision != reviewedRevision)
+                throw new InvalidOperationException("Correction scope changed; refresh the draft.");
+            return NativePurchaseCommand.CompleteCorrection(user.TenantId, user.UserId, scope.Revision,
+                key, scope.BusinessDate!.Value, draft, lines, dueDate, createdAt);
+        }, ct);
+
     private async Task<CloudSyncPushAcknowledgement> SubmitPurchaseAsync(string location, bool correction, bool refund,
         Func<UserSessionSnapshot, NativeDesktopScope, Guid, DateTimeOffset, NativePurchaseCommand> build, CancellationToken ct)
     {
@@ -199,9 +218,11 @@ public sealed class NativeDesktopWorkspace(CloudSyncClient client, INativePurcha
             var command = NativePurchaseCommand.Restore(pending);
             using var document = JsonDocument.Parse(pending.PayloadJson);
             var payload = document.RootElement;
-            var correction = pending.EventType == "purchase.correction.v1";
-            scope.DemandPurchase(user, payload.GetProperty("location_id").GetString()!, correction,
+            var completion = pending.EventType == "purchase.correction.complete.v1";
+            var correction = pending.EventType == "purchase.correction.v1" || completion;
+            scope.DemandPurchase(user, payload.GetProperty(completion ? "stock_location_id" : "location_id").GetString()!, correction,
                 !correction && payload.GetProperty("confirmed_refund").GetString() != "0.0000");
+            if (completion) DemandCorrectionCompletion(user, scope);
             if (scope.Revision != command.ScopeRevision ||
                 payload.GetProperty("business_date").GetString() != scope.BusinessDate!.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))
                 throw new InvalidOperationException("Original purchase scope or business date changed; request retained.");
