@@ -13,7 +13,7 @@ public sealed class NativePurchaseRequestStore(
     : INativePurchaseRequestStore
 {
     private const string PendingStatus = "native_purchase_pending";
-    private static readonly string[] Types = ["purchase.return.v1", "purchase.correction.v1", "native.csv.import.v1"];
+    private static readonly string[] Types = ["purchase.return.v1", "purchase.correction.v1", "purchase.correction.complete.v1", "native.csv.import.v1"];
 
     public async Task<CloudSyncOutboxItem?> PendingAsync(CancellationToken cancellationToken = default)
     {
@@ -116,6 +116,9 @@ public sealed class NativePurchaseRequestStore(
                 user.HasPermission("inventory.adjust") && user.HasPermission("accounting.manage")) return;
             throw new InvalidOperationException("CSV import authority is required.");
         }
+        if (type == "purchase.correction.complete.v1" &&
+            (!user.HasPermission("purchases.approve") || !user.HasPermission("inventory.manage")))
+            throw new InvalidOperationException("Correction completion requires purchase approval and inventory posting permission.");
         if (!user.HasPermission("purchases.manage") || !user.HasPermission("inventory.adjust") ||
             !user.HasPermission("accounting.manage") ||
             (type == "purchase.return.v1" && json.RootElement.GetProperty("confirmed_refund").GetString() != "0.0000" &&
