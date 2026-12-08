@@ -209,6 +209,7 @@ internal static class BranchAssignmentPreview
             if (busy) return;
             busy = true;
             failure = false;
+            active?.Invalidate();
             active = null;
             ClearSummaries();
             branches.ItemsSource = null;
@@ -248,7 +249,13 @@ internal static class BranchAssignmentPreview
         loadTransfer.Click += async (_, _) => await ReadTransferAsync();
         window.Loaded += async (_, _) => await ReadAsync();
         refresh.Click += async (_, _) => await ReadAsync();
-        window.Closing += (_, args) => { if (busy) args.Cancel = true; };
+        window.Closing += (_, args) =>
+        {
+            if (busy) { args.Cancel = true; return; }
+            active?.Invalidate();
+            active = null;
+            ClearSummaries();
+        };
         Render();
         window.ShowDialog();
     }

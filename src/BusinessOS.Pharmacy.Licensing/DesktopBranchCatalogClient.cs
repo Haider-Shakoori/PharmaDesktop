@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 
 namespace BusinessOS.Pharmacy.Licensing;
@@ -35,7 +36,7 @@ public sealed class DesktopBranchCatalogClient(
             }
             return new DesktopBranchInventoryAccess(catalog, allowed && user.Permissions.Contains("inventory.status"),
                 user.ActivationId, user.DeviceId);
-        }, cancellationToken, requireFreshResponse: true);
+        }, cancellationToken);
 
     /// <summary>Explicit online acquisition. Ordinary catalog reads never send the activation lease.</summary>
     public async Task<DesktopBranchCatalog> RefreshOfflineGrantAsync(
@@ -76,8 +77,7 @@ public sealed class DesktopBranchCatalogClient(
     {
         if (to < from || to.DayNumber - from.DayNumber > 366)
             throw new ArgumentException("Choose a financial report period of up to 366 days.");
-        var branch = DemandSelection(selection);
-        var stamp = selection.SelectionVersion;
+        var (branch, stamp) = DemandSelection(selection);
         var target = BranchEndpoint(branch, "financial-report",
             FormattableString.Invariant($"?from={from:yyyy-MM-dd}&to={to:yyyy-MM-dd}"));
         return ReadAsync(target, selection.Catalog.Revision, selection.Catalog, (data, _user) =>
@@ -114,8 +114,7 @@ public sealed class DesktopBranchCatalogClient(
     public Task<IReadOnlyList<DesktopBranchTransferRead>> ReadTransfersAsync(
         DesktopBranchSelection selection, CancellationToken cancellationToken = default)
     {
-        var branch = DemandSelection(selection);
-        var stamp = selection.SelectionVersion;
+        var (branch, stamp) = DemandSelection(selection);
         return ReadAsync<IReadOnlyList<DesktopBranchTransferRead>>(BranchEndpoint(branch, "transfers", ""),
             selection.Catalog.Revision, selection.Catalog, (data, _) =>
             {
@@ -133,8 +132,7 @@ public sealed class DesktopBranchCatalogClient(
     {
         if (!IsIdentifier(transferId))
             throw new ArgumentException("Select a valid transfer.", nameof(transferId));
-        var branch = DemandSelection(selection);
-        var stamp = selection.SelectionVersion;
+        var (branch, stamp) = DemandSelection(selection);
         return ReadAsync(BranchEndpoint(branch, "transfers/" + Uri.EscapeDataString(transferId), ""),
             selection.Catalog.Revision, selection.Catalog, (data, _user) =>
             {
@@ -175,7 +173,7 @@ public sealed class DesktopBranchCatalogClient(
         string sourceLocation, string destinationLocation, IReadOnlyList<DesktopBranchTransferLine> lines,
         string? notes = null, CancellationToken cancellationToken = default)
     {
-        var branch = DemandSelection(selection);
+        var (branch, stamp) = DemandSelection(selection);
         if (!selection.Catalog.Locations.Any(item => item.Id == sourceLocation && item.BranchId == branch) ||
             !selection.Catalog.Locations.Any(item => item.Id == destinationLocation) || sourceLocation == destinationLocation ||
             notes is { Length: > 1000 })
@@ -189,14 +187,14 @@ public sealed class DesktopBranchCatalogClient(
             lines = ValidLines(lines).Select(row => new { source_batch_id = row.Id, quantity = FormatQuantity(row.Quantity) }).ToArray(),
         };
 
-        return PostTransferAsync(selection, branch, "transfers", payload, cancellationToken);
+        return PostTransferAsync(selection, branch, stamp, "transfers", payload, cancellationToken);
     }
 
     public Task<DesktopBranchTransferStatus> TransitionTransferAsync(DesktopBranchSelection selection, string transferId,
         DesktopBranchTransferAction action, string actionKey, IReadOnlyList<DesktopBranchTransferLine> receipts,
         CancellationToken cancellationToken = default)
     {
-        var branch = DemandSelection(selection);
+        var (branch, stamp) = DemandSelection(selection);
         var routeAction = action switch
         {
             DesktopBranchTransferAction.Approve => "approve",
@@ -209,18 +207,17 @@ public sealed class DesktopBranchCatalogClient(
             throw new ArgumentException("Invalid transfer transition.");
         var selectedReceipts = action == DesktopBranchTransferAction.Receive ? ValidLines(receipts) : receipts;
         var lines = selectedReceipts.Select(row => new { line_id = row.Id, quantity = FormatQuantity(row.Quantity) }).ToArray();
-        return PostTransferAsync(selection, branch, "transfers/" + Uri.EscapeDataString(transferId) + "/" + routeAction,
+        return PostTransferAsync(selection, branch, stamp, "transfers/" + Uri.EscapeDataString(transferId) + "/" + routeAction,
             new { action_key = ActionKey(actionKey), lines }, cancellationToken, transferId);
     }
 
-    private Task<DesktopBranchTransferStatus> PostTransferAsync(DesktopBranchSelection selection, string branch,
+    private Task<DesktopBranchTransferStatus> PostTransferAsync(DesktopBranchSelection selection, string branch, long stamp,
         string route, object payload, CancellationToken ct, string? expectedId = null)
     {
-        var stamp = selection.SelectionVersion;
         return ReadAsync(BranchEndpoint(branch, route, ""), selection.Catalog.Revision, selection.Catalog, (data, _) =>
         {
             var transfer = Id(data.GetProperty("id"));
-            if (selection.Selected?.Id != branch || selection.SelectionVersion != stamp ||
+            if (!selection.IsCurrent(branch, stamp) ||
                 (expectedId is not null && expectedId != transfer))
                 throw new CryptographicException("Branch changed. Reconcile this transfer using its original action key.");
             return new DesktopBranchTransferStatus(transfer, Text(data, "status", 32));
@@ -244,24 +241,21 @@ public sealed class DesktopBranchCatalogClient(
 
     private static string FormatQuantity(decimal quantity) => quantity.ToString("0.####", CultureInfo.InvariantCulture);
 
-    private static string DemandSelection(DesktopBranchSelection selection) =>
-        selection.Selected is { } branch && selection.Catalog.Branches.Contains(branch)
-            ? branch.Id : throw new InvalidOperationException("Select a currently assigned branch.");
+    private static (string Branch, long Stamp) DemandSelection(DesktopBranchSelection selection) => selection.Capture();
 
     private static Uri BranchEndpoint(string branch, string path, string query) =>
         new(Endpoint, "/api/v1/desktop/branches/" + Uri.EscapeDataString(branch) + "/" + path + query);
 
     private static void ConfirmReadScope(JsonElement data, DesktopBranchSelection selection, string branch, long stamp)
     {
-        if (selection.SelectionVersion != stamp || selection.Selected?.Id != branch || Text(data, "branch_id", 128) != branch ||
+        if (!selection.IsCurrent(branch, stamp) || Text(data, "branch_id", 128) != branch ||
             Text(data, "scope_revision", 64) != selection.Catalog.Revision)
             throw new CryptographicException("Branch choice or access changed during the read.");
     }
 
     private async Task<T> ReadAsync<T>(Uri endpoint, string? revision, DesktopBranchCatalog? expected,
         Func<JsonElement, BusinessOS.Pharmacy.Domain.Authentication.UserSessionSnapshot, T> parse, CancellationToken cancellationToken, object? payload = null,
-        ActivationState? grantActivation = null, Func<JsonElement, DesktopSessionState, T, CancellationToken, Task>? afterVerified = null,
-        bool requireFreshResponse = false)
+        ActivationState? grantActivation = null, Func<JsonElement, DesktopSessionState, T, CancellationToken, Task>? afterVerified = null)
     {
         var cached = await sessions.LoadAsync(cancellationToken)
             ?? throw new InvalidOperationException("An online pharmacy sign-in is required.");
@@ -275,11 +269,13 @@ public sealed class DesktopBranchCatalogClient(
             user.ActivationId != cached.User.ActivationId || user.DeviceId != cached.User.DeviceId)
             throw new CryptographicException("The stored pharmacy sign-in is expired or mismatched.");
 
-        if (expected is not null && (expected.TenantId != user.TenantId || expected.UserId != user.UserId))
+        var sessionBinding = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(cached.AccessToken)));
+        if (expected is not null && (expected.TenantId != user.TenantId || expected.UserId != user.UserId ||
+            expected.SessionBinding != sessionBinding))
             throw new CryptographicException("The branch selection no longer matches the signed-in user.");
         using var request = new HttpRequestMessage(payload is null ? HttpMethod.Get : HttpMethod.Post, endpoint);
         if (payload is not null) request.Content = JsonContent.Create(payload);
-        if (requireFreshResponse) request.Headers.CacheControl = new CacheControlHeaderValue { NoCache = true, NoStore = true };
+        request.Headers.CacheControl = new CacheControlHeaderValue { NoCache = true, NoStore = true };
         if (revision is not null)
         {
             if (revision.Length != 64 || revision.Any(ch => ch is not (>= 'a' and <= 'f' or >= '0' and <= '9')))
@@ -326,6 +322,10 @@ public sealed class DesktopBranchCatalogClient(
 
         var data = document.RootElement.GetProperty("data");
         var parsed = parse(data, user);
+        if (parsed is DesktopBranchCatalog catalog)
+            parsed = (T)(object)(catalog with { SessionBinding = sessionBinding });
+        else if (parsed is DesktopBranchInventoryAccess inventory)
+            parsed = (T)(object)(inventory with { Catalog = inventory.Catalog with { SessionBinding = sessionBinding } });
         if (afterVerified is not null)
             await afterVerified(data, current, parsed, cancellationToken);
         return parsed;
@@ -393,29 +393,69 @@ public sealed record DesktopBranchInventoryAccess(DesktopBranchCatalog Catalog, 
 public sealed record DesktopBranchChoice(string Id, string Code, string Name);
 public sealed record DesktopBranchLocation(string Id, string BranchId);
 public sealed record DesktopBranchCatalog(string TenantId, string UserId, string Revision,
-    IReadOnlyList<DesktopBranchChoice> Branches, IReadOnlyList<DesktopBranchLocation> Locations);
+    IReadOnlyList<DesktopBranchChoice> Branches, IReadOnlyList<DesktopBranchLocation> Locations)
+{
+    internal string? SessionBinding { get; init; }
+}
 
 /// <summary>Transient selection display only; creates no operational scope or local grant.</summary>
 public sealed class DesktopBranchSelection
 {
+    private readonly object _gate = new();
+    private DesktopBranchChoice? _selected;
+    private long _selectionVersion;
+    private bool _invalidated;
+
     public DesktopBranchSelection(DesktopBranchCatalog catalog)
     {
         Catalog = catalog;
-        Selected = catalog.Branches.Count == 1 ? catalog.Branches[0] : null;
+        _selected = catalog.Branches.Count == 1 ? catalog.Branches[0] : null;
     }
 
     public DesktopBranchCatalog Catalog { get; }
-    public DesktopBranchChoice? Selected { get; private set; }
-    public long SelectionVersion { get; private set; }
+    public DesktopBranchChoice? Selected { get { lock (_gate) return _selected; } }
+    public long SelectionVersion { get { lock (_gate) return _selectionVersion; } }
 
     public void Select(string branchId)
     {
-        var choice = Catalog.Branches.SingleOrDefault(branch => branch.Id == branchId)
-            ?? throw new InvalidOperationException("The branch is not assigned to the signed-in user.");
-        if (Selected != choice)
+        lock (_gate)
         {
-            SelectionVersion++;
-            Selected = choice;
+            if (_invalidated) throw new InvalidOperationException("Refresh the branch catalog before selecting a branch.");
+            var choice = Catalog.Branches.SingleOrDefault(branch => branch.Id == branchId)
+                ?? throw new InvalidOperationException("The branch is not assigned to the signed-in user.");
+            if (_selected != choice)
+            {
+                _selectionVersion++;
+                _selected = choice;
+            }
         }
+    }
+
+    // A replaced catalog can never authorize a delayed response, even when the
+    // new catalog has the same branch ID and revision.
+    public void Invalidate()
+    {
+        lock (_gate)
+        {
+            _invalidated = true;
+            _selected = null;
+            _selectionVersion++;
+        }
+    }
+
+    internal (string Branch, long Stamp) Capture()
+    {
+        lock (_gate)
+        {
+            if (_invalidated || _selected is not { } branch || !Catalog.Branches.Contains(branch))
+                throw new InvalidOperationException("Select a currently assigned branch.");
+            return (branch.Id, _selectionVersion);
+        }
+    }
+
+    internal bool IsCurrent(string branch, long stamp)
+    {
+        lock (_gate)
+            return !_invalidated && _selected?.Id == branch && _selectionVersion == stamp;
     }
 }
