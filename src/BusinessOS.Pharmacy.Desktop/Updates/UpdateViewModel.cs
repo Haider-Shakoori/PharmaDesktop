@@ -92,7 +92,8 @@ public sealed partial class UpdateViewModel : ObservableObject
     public IAsyncRelayCommand VerifyReleaseFileCommand { get; }
     public string VerifyReleaseFileLabel => T("Verify local installer", "تأیید نصب‌کنندهٔ محلی", "ځايي نصبوونکی تایید کړئ");
     public bool HasReleaseTrust => !string.IsNullOrWhiteSpace(ReleasePin("DarmaltoonReleasePublicKey")) &&
-        !string.IsNullOrWhiteSpace(ReleasePin("DarmaltoonReleaseMinimumVersion"));
+        !string.IsNullOrWhiteSpace(ReleasePin("DarmaltoonReleaseMinimumVersion")) &&
+        WindowsInstallerPublisherVerifier.IsValidPin(ReleasePin("DarmaltoonPublisherSha256"));
     public IAsyncRelayCommand DownloadCommand { get; }
     public IAsyncRelayCommand InstallCommand { get; }
     public IAsyncRelayCommand RefreshConflictsCommand { get; }
@@ -376,11 +377,15 @@ public sealed partial class UpdateViewModel : ObservableObject
             var state = new WindowsReleaseVerificationState(
                 Path.Combine(paths.LicensingDirectory, "release-integrity"), verifier);
             await using var artifact = new FileStream(installerDialog.FileName, FileMode.Open, FileAccess.Read, FileShare.Read);
+            // Authenticate the bytes before asking Windows to evaluate the publisher.
+            await verifier.VerifyAsync(manifest, signature, artifact, "stable", version, minimum);
+            await WindowsInstallerPublisherVerifier.VerifyAsync(artifact, ReleasePin("DarmaltoonPublisherSha256")!);
+            // Rehash under the same open read-only handle before recording acceptance.
             await state.VerifyAndRememberAsync(manifest, signature, artifact, "stable", version, minimum);
             StatusMessage = T(
-                "Release manifest and installer bytes verified. Authenticode and deployment approval are still required. Nothing was installed.",
-                "فهرست انتشار و فایل نصب‌کننده تأیید شد. تأیید Authenticode و مجوز نصب هنوز لازم است. چیزی نصب نشد.",
-                "د خپرونې لېست او نصبوونکی تایید شول. د Authenticode تایید او د نصب اجازه لا اړین دي. هېڅ شی نصب نه شو.");
+                "Release manifest, installer bytes and timestamped Windows publisher verified. Deployment approval is still required. Nothing was installed.",
+                "فهرست انتشار، فایل نصب‌کننده و ناشر امضاشدهٔ ویندوز تأیید شدند. مجوز نصب هنوز لازم است. چیزی نصب نشد.",
+                "د خپرونې لېست، نصبوونکی او د وینډوز لاسلیک شوی خپروونکی تایید شول. د نصب اجازه لا اړینه ده. هېڅ شی نصب نه شو.");
         });
     }
 

@@ -88,6 +88,7 @@ jobs:
           DARMALTOON_RELEASE_PUBLIC_KEY_B64: ${{ vars.DARMALTOON_RELEASE_PUBLIC_KEY_B64 }}
           DARMALTOON_RELEASE_MINIMUM_VERSION: ${{ vars.DARMALTOON_RELEASE_MINIMUM_VERSION }}
           DARMALTOON_SIGNING_CERT_THUMBPRINT: ${{ vars.DARMALTOON_SIGNING_CERT_THUMBPRINT }}
+          DARMALTOON_SIGNING_CERT_SHA256: ${{ vars.DARMALTOON_SIGNING_CERT_SHA256 }}
         run: |
           if ($env:REQUIRE_LICENSING_V2 -eq "true") {
             ./scripts/build-windows-release.ps1 -Version $env:RELEASE_VERSION -RequireLicensingV2ReleasePins -RequireAuthenticode -RequireProductionKeys

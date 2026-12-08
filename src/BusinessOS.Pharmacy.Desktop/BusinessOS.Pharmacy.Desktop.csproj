@@ -65,6 +65,7 @@
   <ItemGroup Condition="'$(DarmaltoonReleasePublicKey)' != '' And '$(DarmaltoonReleaseMinimumVersion)' != ''">
     <AssemblyMetadata Include="DarmaltoonReleasePublicKey" Value="$(DarmaltoonReleasePublicKey)" />
     <AssemblyMetadata Include="DarmaltoonReleaseMinimumVersion" Value="$(DarmaltoonReleaseMinimumVersion)" />
+    <AssemblyMetadata Include="DarmaltoonPublisherSha256" Value="$(DarmaltoonPublisherSha256)" Condition="'$(DarmaltoonPublisherSha256)' != ''" />
   </ItemGroup>
   <Target Name="CopyUpdateAgentRuntime" AfterTargets="Build">
     <ItemGroup>

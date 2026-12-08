@@ -14,6 +14,10 @@ $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
 
 $expectedSigner = ([string]$env:DARMALTOON_SIGNING_CERT_THUMBPRINT).Trim()
+$publisherSha256 = ([string]$env:DARMALTOON_SIGNING_CERT_SHA256).Trim().ToLowerInvariant()
+if (($RequireLicensingV2ReleasePins -or $publisherSha256 -ne '') -and $publisherSha256 -notmatch '\A[0-9a-f]{64}\z') {
+    throw 'A canonical independently approved Windows publisher SHA-256 certificate pin is required.'
+}
 if ($RequireAuthenticode -and (
     [string]::IsNullOrWhiteSpace($env:DARMALTOON_SIGNING_PFX_BASE64) -or
     $expectedSigner -notmatch '\A[0-9a-fA-F]{40}\z'
@@ -32,7 +36,8 @@ if ($RequireLicensingV2ReleasePins -or $releaseKey -ne '' -or $releaseMinimum -n
     Assert-IndependentReleasePins -ReleaseKey $releaseKey -MinimumVersion $releaseMinimum -BuildVersion $Version -LicenseKey ([string]$committedSettings.BusinessOS.Licensing.SigningPublicKey)
     $releasePins = @(
         "-p:DarmaltoonReleasePublicKey=$releaseKey",
-        "-p:DarmaltoonReleaseMinimumVersion=$releaseMinimum"
+        "-p:DarmaltoonReleaseMinimumVersion=$releaseMinimum",
+        "-p:DarmaltoonPublisherSha256=$publisherSha256"
     )
 }
 if ($RequireLicensingV2ReleasePins -and -not $RequireAuthenticode) {
@@ -147,6 +152,9 @@ function Sign-File([string]$path) {
                 $null -eq $signature.TimeStamperCertificate -or
                 $signature.SignerCertificate.Thumbprint -ne $expectedSigner) {
                 throw "Authenticode verification did not find the expected timestamped publisher for $path"
+            }
+            if ($publisherSha256 -ne '' -and [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($signature.SignerCertificate.RawData)).ToLowerInvariant() -cne $publisherSha256) {
+                throw "Authenticode certificate SHA-256 pin differs for $path"
             }
         }
     }
