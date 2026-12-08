@@ -61,7 +61,11 @@ public static class DependencyInjection
         services.AddSingleton<IStandalonePharmacyProfile>(sp => sp.GetRequiredService<LocalDatabaseInitializer>());
         services.AddSingleton<LocalBackupService>();
         services.AddSingleton<ILocalBackupService>(sp => sp.GetRequiredService<LocalBackupService>());
-        if (!isolateCloud) services.AddSingleton<ICloudSyncStore, CloudSyncStore>();
+        if (!isolateCloud)
+        {
+            services.AddSingleton<ICloudSyncStore, CloudSyncStore>();
+            services.AddSingleton<INativePurchaseRequestStore, NativePurchaseRequestStore>();
+        }
         services.AddSingleton<ILocalSettingsStore, LocalSettingsStore>();
         services.AddSingleton<ILocalSequenceService, LocalSequenceService>();
         services.AddSingleton<ILocalDashboardQueryService, LocalDashboardQueryService>();

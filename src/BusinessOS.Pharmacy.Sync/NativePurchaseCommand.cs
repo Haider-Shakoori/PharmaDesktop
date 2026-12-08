@@ -18,6 +18,21 @@ public sealed class NativePurchaseCommand
         Event = item;
     }
 
+    public static NativePurchaseCommand Restore(CloudSyncOutboxItem item)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+        using var json = JsonDocument.Parse(item.PayloadJson);
+        var payload = json.RootElement;
+        var revision = payload.GetProperty("scope_revision").GetString();
+        if (revision is null || !Regex.IsMatch(revision, "^[a-f0-9]{64}$") ||
+            item.EventType is not ("purchase.return.v1" or "purchase.correction.v1") ||
+            !Guid.TryParse(item.IdempotencyKey, out var key) || key == Guid.Empty ||
+            payload.GetProperty("actor_id").GetString() != item.ActorUserId ||
+            payload.GetProperty("idempotency_key").GetString() != item.IdempotencyKey)
+            throw new InvalidOperationException("Retained purchasing request requires reconciliation.");
+        return new(revision, item);
+    }
+
     public string ScopeRevision { get; }
     public CloudSyncOutboxItem Event { get; }
 
