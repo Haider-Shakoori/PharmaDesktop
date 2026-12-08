@@ -1,4 +1,5 @@
 using System.Net.Http;
+using System.Globalization;
 using BusinessOS.Pharmacy.Application.Abstractions.Branches;
 using System.Windows;
 using System.Windows.Controls;
@@ -75,13 +76,15 @@ internal static class BranchAssignmentPreview
         var pending = new ListBox { MaxHeight = 120 };
         var loadPending = new Button { Margin = new Thickness(0, 8, 0, 4) };
         var retry = new Button { Margin = new Thickness(0, 4, 0, 4) };
+        var request = new Button { Margin = new Thickness(0, 4, 0, 4) };
+        var receive = new Button { Margin = new Thickness(0, 4, 0, 4) };
         var approve = new Button { Margin = new Thickness(0, 4, 0, 4) };
         var dispatch = new Button { Margin = new Thickness(0, 4, 0, 4) };
         var commandStatus = new TextBlock { TextWrapping = TextWrapping.Wrap };
         if (workspace is not null)
             foreach (var item in new UIElement[] { localResource, localRead, localRows }) panel.Children.Add(item);
         if (coordinator is not null)
-            foreach (var item in new UIElement[] { approve, dispatch, loadPending, pending, retry, commandStatus }) panel.Children.Add(item);
+            foreach (var item in new UIElement[] { request, approve, dispatch, receive, loadPending, pending, retry, commandStatus }) panel.Children.Add(item);
 
         string T(string en, string fa, string ps) => (language.SelectedItem as UiLanguage)?.Code switch { "fa" => fa, "ps" => ps, _ => en };
         DesktopBranchSelection? active = null;
@@ -93,7 +96,7 @@ internal static class BranchAssignmentPreview
             window.FlowDirection = (language.SelectedItem as UiLanguage)?.IsRightToLeft == true
                 ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
             heading.Text = T("Branch assignments", "شعبه‌های تعیین‌شده", "ټاکل شوې څانګې");
-            notice.Text = coordinator is not null ? T("Staging only. Scoped local reads and online transfer approval/dispatch; no POS or background sync.", "محیط آزمایشی. خواندن محلی و تأیید/ارسال آنلاین انتقال؛ بدون فروش یا همگام‌سازی پس‌زمینه.", "ازمایښتي بڼه. محلي لوستل او آنلاین تایید/لېږل؛ پلور او شالید همغږي نشته.") : T("Read-only preview. You can request financial totals and transfer statuses for the selected branch. No transactions or sync.",
+            notice.Text = coordinator is not null ? T("Staging only. Scoped local reads and online transfer commands; no POS or background sync.", "محیط آزمایشی. خواندن محلی و امرهای آنلاین انتقال؛ بدون فروش یا همگام‌سازی پس‌زمینه.", "ازمایښتي بڼه. محلي لوستل او آنلاین لېږدیز امرونه؛ پلور او شالید همغږي نشته.") : T("Read-only preview. You can request financial totals and transfer statuses for the selected branch. No transactions or sync.",
                 "پیش‌نمایش فقط‌خواندنی. گزارش مالی و وضعیت انتقالات شعبهٔ انتخاب‌شده را ببینید. معامله و همگام‌سازی انجام نمی‌شود.",
                 "یوازې د لوستلو ازمایښتي بڼه. د ټاکلې څانګې مالي ټولګې او د لېږد حالت وګورئ. معاملې او همغږي نشته.");
             refresh.Content = T("Refresh assignments", "تازه‌سازی شعبه‌ها", "څانګې بیا وګورئ");
@@ -102,6 +105,11 @@ internal static class BranchAssignmentPreview
             localRead.Content = T("Read local branch records", "نمایش اطلاعات محلی شعبه", "د څانګې محلي ریکارډونه");
             loadPending.Content = T("Load pending transfer commands", "نمایش انتقالات در انتظار", "پاتې لېږدیز امرونه");
             retry.Content = T("Retry original command", "تلاش دوبارهٔ امر اصلی", "اصلي امر بیا هڅه کړئ");
+            request.Content = T("Request stock transfer", "درخواست انتقال موجودی", "د موجودۍ لېږد غوښتنه");
+            receive.Content = T("Receive selected transfer", "دریافت انتقال انتخاب‌شده", "ټاکلی لېږد ترلاسه کړئ");
+            request.IsEnabled = !busy && active?.Selected is not null && active.Catalog.Locations.Count > 1;
+            receive.IsEnabled = !busy && active?.Selected is not null &&
+                transfers.SelectedItem is TransferListItem { Side: "inbound", Status: "in_transit" or "dispatched" or "partially_received" };
             approve.Content = T("Approve selected transfer", "تأیید انتقال انتخاب‌شده", "ټاکلی لېږد تایید کړئ");
             dispatch.Content = T("Dispatch selected transfer", "ارسال انتقال انتخاب‌شده", "ټاکلی لېږد واستوئ");
             localResource.IsEnabled = localRead.IsEnabled = loadPending.IsEnabled = !busy && active?.Selected is not null;
@@ -195,7 +203,7 @@ internal static class BranchAssignmentPreview
                 report.Text = reportText;
                 transfers.ItemsSource = rows.Count == 0
                     ? new[] { T("No transfers in this branch.", "در این شعبه انتقالی نیست.", "په دې څانګه کې لېږد نشته.") }
-                    : rows.Select(row => new TransferListItem(row.Id, row.Status, Side(row.Side) + " · " + TransferStatus(row.Status) + " · " + row.Id)).ToArray();
+                    : rows.Select(row => new TransferListItem(row.Id, row.Status, row.Side, Side(row.Side) + " · " + TransferStatus(row.Status) + " · " + row.Id)).ToArray();
             }
             catch (Exception)
             {
@@ -299,32 +307,143 @@ internal static class BranchAssignmentPreview
             finally { busy = false; Render(); }
         }
 
+        BranchTransferCommand? EditLines(DesktopBranchSelection selection, DesktopBranchTransferDetail? detail)
+        {
+            var dialog = new Window { Owner = window, Title = "Darmaltoon", Width = 470, MaxHeight = 620,
+                SizeToContent = SizeToContent.Height, WindowStartupLocation = WindowStartupLocation.CenterOwner,
+                FlowDirection = window.FlowDirection };
+            var body = new StackPanel { Margin = new Thickness(18) };
+            dialog.Content = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+            void Label(string label) => body.Children.Add(new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 3) });
+            var source = new ComboBox { DisplayMemberPath = nameof(DesktopBranchLocation.Id) };
+            var destination = new ComboBox { DisplayMemberPath = nameof(DesktopBranchLocation.Id) };
+            var notes = new TextBox { MaxLength = 1000 };
+            var input = new TextBox { AcceptsReturn = true, Height = 110, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxLength = 5000 };
+            var inputs = new List<(DesktopBranchTransferDetailLine Line, TextBox Quantity)>();
+            if (detail is null)
+            {
+                Label(T("Source location", "گدام مبدا", "سرچینه"));
+                source.ItemsSource = selection.Catalog.Locations.Where(x => x.BranchId == selection.Selected!.Id).ToArray();
+                body.Children.Add(source);
+                Label(T("Destination location", "گدام مقصد", "موخه"));
+                destination.ItemsSource = selection.Catalog.Locations.ToArray();
+                body.Children.Add(destination);
+                Label(T("Verified server batch ID and quantity, one per line: ID, quantity (use decimal point).",
+                    "شناسهٔ تأییدشدهٔ بستهٔ سرور و تعداد، هر سطر: شناسه، تعداد (نقطهٔ اعشاری).",
+                    "تایید شوی سروري بچ ID او شمېر، هره کرښه: ID, شمېر (اعشاري ټکی)."));
+                body.Children.Add(input);
+                Label(T("Notes (optional)", "یادداشت (اختیاری)", "یادښت (اختیاري)"));
+                body.Children.Add(notes);
+            }
+            else
+            {
+                foreach (var line in detail.Lines.Where(x => x.Quantity > x.ReceivedQuantity))
+                {
+                    Label((line.MedicineName ?? line.Id) + " · " + line.Id + " · " +
+                        T("Remaining: ", "باقی: ", "پاتې: ") + (line.Quantity - line.ReceivedQuantity).ToString("0.####", CultureInfo.InvariantCulture));
+                    var quantity = new TextBox { MaxLength = 24 };
+                    inputs.Add((line, quantity)); body.Children.Add(quantity);
+                }
+            }
+            var confirm = new Button { Content = T("Review command", "بررسی امر", "امر وګورئ"), Margin = new Thickness(0, 12, 0, 0), IsDefault = true };
+            body.Children.Add(confirm);
+            BranchTransferCommand? command = null;
+            decimal Parse(string value)
+            {
+                if (!decimal.TryParse(value.Trim(), NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var amount) ||
+                    amount <= 0 || amount >= 1000000000000m || decimal.Round(amount, 4) != amount)
+                    throw new FormatException();
+                return amount;
+            }
+            confirm.Click += (_, _) =>
+            {
+                try
+                {
+                    var lines = new List<DesktopBranchTransferLine>();
+                    if (detail is null)
+                    {
+                        if (source.SelectedItem is not DesktopBranchLocation fromLocation ||
+                            destination.SelectedItem is not DesktopBranchLocation toLocation || fromLocation.Id == toLocation.Id)
+                            throw new FormatException();
+                        foreach (var row in input.Text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                        {
+                            var parts = row.Split(',', StringSplitOptions.TrimEntries);
+                            if (parts.Length != 2 || parts[0].Length != 26 || !parts[0].All(char.IsAsciiLetterOrDigit)) throw new FormatException();
+                            lines.Add(new(parts[0], Parse(parts[1])));
+                        }
+                        command = new(BranchTransferCommandKind.Request, null, fromLocation.Id, toLocation.Id,
+                            string.IsNullOrWhiteSpace(notes.Text) ? null : notes.Text.Trim(), lines.AsReadOnly());
+                    }
+                    else
+                    {
+                        foreach (var (line, quantity) in inputs)
+                        {
+                            if (string.IsNullOrWhiteSpace(quantity.Text)) continue;
+                            var amount = Parse(quantity.Text);
+                            if (amount > line.Quantity - line.ReceivedQuantity) throw new FormatException();
+                            lines.Add(new(line.Id, amount));
+                        }
+                        command = new(BranchTransferCommandKind.Receive, detail.Id, null, null, null, lines.AsReadOnly());
+                    }
+                    if (lines.Count is < 1 or > 100 || lines.Select(x => x.Id).Distinct(StringComparer.Ordinal).Count() != lines.Count)
+                        throw new FormatException();
+                    dialog.DialogResult = true;
+                }
+                catch (FormatException)
+                {
+                    command = null;
+                    MessageBox.Show(dialog, T("Enter valid unique lines and quantities within the remaining balance.",
+                        "اقلام یکتا و تعداد معتبر در حد موجودی باقی وارد کنید.",
+                        "بې تکراره توکي او د پاتې مقدار دننه سم شمېر ولیکئ."), "Darmaltoon");
+                }
+            };
+            return dialog.ShowDialog() == true ? command : null;
+        }
+
         async Task SubmitTransferAsync(BranchTransferCommandKind? kind)
         {
             if (busy || coordinator is null || active is not { Selected: not null } selection) return;
             PendingBranchTransfer? original = kind is null ? (pending.SelectedItem as PendingItem)?.Value : null;
             var selected = transfers.SelectedItem as TransferListItem;
-            if (kind is not null && (selected is null ||
+            if (kind is not null && kind != BranchTransferCommandKind.Request && (selected is null ||
                 (kind == BranchTransferCommandKind.Approve && selected.Status != "requested") ||
-                (kind == BranchTransferCommandKind.Dispatch && selected.Status != "approved"))) return;
+                (kind == BranchTransferCommandKind.Dispatch && selected.Status != "approved") ||
+                (kind == BranchTransferCommandKind.Receive && (selected.Side != "inbound" ||
+                    selected.Status is not ("in_transit" or "dispatched" or "partially_received"))))) return;
             if (kind is null && original is null) return;
-            if (MessageBox.Show(window, T("Submit this exact transfer command? The server checks current permissions.",
-                "این امر انتقال ارسال شود؟ سرور صلاحیت فعلی را بررسی می‌کند.",
-                "همدا لېږدیز امر واستول شي؟ سرور اوسنۍ اجازه ګوري."),
-                "Darmaltoon", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
             busy = true; Render();
             try
             {
                 var intent = original?.IntentId ?? Guid.NewGuid();
+                BranchTransferCommand? command = original?.Command;
                 if (original is null)
                 {
-                    var command = new BranchTransferCommand(kind!.Value, selected!.Id, null, null, null, []);
                     var existing = (await coordinator.ListPendingAsync(selection)).Where(x =>
-                        x.Command.Kind == command.Kind && x.Command.TransferId == command.TransferId).ToArray();
-                    if (existing.Length > 1) throw new InvalidOperationException("Review pending commands first.");
-                    if (existing.Length == 1) intent = existing[0].IntentId;
-                    else await coordinator.PrepareAsync(intent, selection, command);
+                        x.Command.Kind == kind && (kind == BranchTransferCommandKind.Request || x.Command.TransferId == selected?.Id)).ToArray();
+                    // Do not implicitly submit a prior receive/request with different quantities.
+                    if (existing.Length != 0)
+                    {
+                        pending.ItemsSource = existing.Select(x => new PendingItem(x)).ToArray();
+                        commandStatus.Text = T("An original command is pending. Select it and retry.", "امر اصلی در انتظار است. آن را انتخاب و دوباره ارسال کنید.", "اصلي امر پاتې دی. هغه وټاکئ او بیا واستوئ.");
+                        return;
+                    }
+                    if (kind == BranchTransferCommandKind.Request) command = EditLines(selection, null);
+                    else if (kind == BranchTransferCommandKind.Receive)
+                    {
+                        var detail = await client.ReadTransferAsync(selection, selected!.Id);
+                        if (detail.Side != "inbound" || detail.Status is not ("in_transit" or "dispatched" or "partially_received")) return;
+                        command = EditLines(selection, detail);
+                    }
+                    else command = new BranchTransferCommand(kind!.Value, selected!.Id, null, null, null, []);
+                    if (command is null) return;
                 }
+                var summary = command!.Kind + " · " + (command.TransferId ?? command.SourceLocation + " → " + command.DestinationLocation) +
+                    Environment.NewLine + string.Join(Environment.NewLine, command.Lines.Select(x => x.Id + " · " + x.Quantity.ToString("0.####", CultureInfo.InvariantCulture)));
+                if (MessageBox.Show(window, T("Submit this exact transfer command? The server checks current permissions.",
+                    "این امر انتقال ارسال شود؟ سرور صلاحیت فعلی را بررسی می‌کند.",
+                    "همدا لېږدیز امر واستول شي؟ سرور اوسنۍ اجازه ګوري.") + Environment.NewLine + summary,
+                    "Darmaltoon", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+                if (original is null) await coordinator.PrepareAsync(intent, selection, command);
                 var result = await coordinator.SubmitAsync(intent, selection);
                 ClearSummaries();
                 commandStatus.Text = TransferStatus(result.Status);
@@ -344,6 +463,8 @@ internal static class BranchAssignmentPreview
         loadPending.Click += async (_, _) => await LoadPendingAsync();
         pending.SelectionChanged += (_, _) => Render();
         retry.Click += async (_, _) => await SubmitTransferAsync(null);
+        request.Click += async (_, _) => await SubmitTransferAsync(BranchTransferCommandKind.Request);
+        receive.Click += async (_, _) => await SubmitTransferAsync(BranchTransferCommandKind.Receive);
         approve.Click += async (_, _) => await SubmitTransferAsync(BranchTransferCommandKind.Approve);
         dispatch.Click += async (_, _) => await SubmitTransferAsync(BranchTransferCommandKind.Dispatch);
         SetResources();
@@ -386,7 +507,7 @@ internal static class BranchAssignmentPreview
         public override string ToString() => Value.Command.Kind + " · " + (Value.Command.TransferId ?? Value.IntentId.ToString("D"));
     }
 
-    private sealed record TransferListItem(string Id, string Status, string Label)
+    private sealed record TransferListItem(string Id, string Status, string Side, string Label)
     {
         public override string ToString() => Label;
     }

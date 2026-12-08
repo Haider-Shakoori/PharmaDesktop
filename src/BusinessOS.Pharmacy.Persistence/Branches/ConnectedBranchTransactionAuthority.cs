@@ -41,7 +41,7 @@ public sealed class ConnectedBranchTransactionAuthority(IBranchOperationAuthorit
         workspace.WithCurrent(s =>
         {
             var user = sessions.Current;
-            if (user is null || user.UserId != s.UserId || user.TenantId != s.Branch.TenantId ||
+            if (user is null || !user.IsValidAt(DateTimeOffset.UtcNow) || user.UserId != s.UserId || user.TenantId != s.Branch.TenantId ||
                 user.ActivationId != s.ActivationId || user.DeviceId != s.DeviceId ||
                 !user.Permissions.Contains(permission) || !s.Permissions.Contains(permission) ||
                 // PurchasingService may perform secondary payment or receipt actions.
