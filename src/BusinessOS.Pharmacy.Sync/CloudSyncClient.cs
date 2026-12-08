@@ -226,6 +226,51 @@ public sealed class CloudSyncClient : ICloudSyncTransport, IDisposable
         return new NativeCsvImportReceipt(key, created, skipped);
     }
 
+    // Read-only native purchasing stream. Never use an unscoped legacy pull
+    // as a fallback, and never return a partial or cross-revision snapshot.
+    public async Task<IReadOnlyList<JsonElement>> ReadNativePurchaseStreamAsync(string token,
+        NativeDesktopScope scope, string stream, CancellationToken cancellationToken = default)
+    {
+        if (stream is not ("purchase_orders" or "purchase_invoices" or "goods_receipts" or "inventory"))
+            throw new ArgumentException("Unsupported purchasing stream.", nameof(stream));
+        if (!scope.ReturnEnabled && !scope.CorrectionEnabled)
+            throw new InvalidOperationException("Native purchasing is not enabled.");
+        var rows = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        var seenCursors = new HashSet<string>(StringComparer.Ordinal);
+        string? cursor = null;
+        for (var page = 0; page < 100; page++)
+        {
+            var path = $"{_options.PullPath.TrimEnd('/')}/{stream}?limit=250";
+            if (cursor is not null) path += "&cursor=" + Uri.EscapeDataString(cursor);
+            using var request = CreateRequest(HttpMethod.Get, path, token);
+            request.Headers.Add("X-Darmaltoon-Branch-Scope", scope.Revision);
+            using var response = await SendAsync(request, cancellationToken);
+            using var document = await JsonDocument.ParseAsync(
+                await response.Content.ReadAsStreamAsync(cancellationToken), cancellationToken: cancellationToken);
+            var data = document.RootElement.GetProperty("data");
+            if (data.GetProperty("stream").GetString() != stream ||
+                data.GetProperty("protocol").GetString() != "branch_sync_v1" ||
+                data.GetProperty("scope_revision").GetString() != scope.Revision)
+                throw new InvalidOperationException("Purchasing snapshot authority changed.");
+            foreach (var row in data.GetProperty("data").EnumerateArray())
+            {
+                var id = row.GetProperty("id").GetString();
+                if (string.IsNullOrWhiteSpace(id) || id.Length > 64 ||
+                    !scope.Locations.Contains(row.GetProperty("stock_location_id").GetString() ?? ""))
+                    throw new InvalidOperationException("Purchasing record is outside the current stock scope.");
+                if (row.TryGetProperty("is_deleted", out var deleted) && deleted.ValueKind == JsonValueKind.True)
+                    rows.Remove(id);
+                else
+                    rows[id] = row.Clone();
+            }
+            if (!data.GetProperty("has_more").GetBoolean()) return rows.Values.ToArray();
+            cursor = data.GetProperty("next_cursor").GetString();
+            if (string.IsNullOrWhiteSpace(cursor) || cursor.Length > 1000 || !seenCursors.Add(cursor))
+                throw new InvalidOperationException("Invalid purchasing snapshot cursor.");
+        }
+        throw new InvalidOperationException("Purchasing snapshot exceeds the safe page limit; use the web application.");
+    }
+
     public async Task<CloudSyncPullPage> PullAsync(
         string accessToken,
         string stream,
