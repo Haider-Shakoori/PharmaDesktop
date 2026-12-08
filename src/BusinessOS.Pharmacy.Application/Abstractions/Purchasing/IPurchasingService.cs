@@ -2,6 +2,10 @@ namespace BusinessOS.Pharmacy.Application.Abstractions.Purchasing;
 
 public interface IPurchasingService
 {
+    Task<PurchaseReturnPreview> PreviewReturnAsync(
+        PurchaseReturnPreviewRequest request,
+        CancellationToken cancellationToken = default) =>
+        Task.FromException<PurchaseReturnPreview>(new NotSupportedException("Return preview is unavailable."));
     Task<PurchaseReferenceData> GetReferenceDataAsync(
         CancellationToken cancellationToken = default);
 
@@ -242,3 +246,14 @@ public sealed record SupplierPaymentItem(
     string? Reference,
     DateTimeOffset PaidAt,
     string? Notes);
+
+public sealed record PurchaseReturnPreviewRequest(
+    string InvoiceId, string ReceiptLineId, string BatchId,
+    decimal Quantity, bool RefundableLanded);
+
+public sealed record PurchaseReturnPreview(
+    string InvoiceId, string ReceiptId, string ReceiptLineId, string BatchId,
+    string StockLocationId, decimal AvailableQuantity, decimal AlreadyReturned,
+    decimal Quantity, decimal Subtotal, decimal Discount, decimal Landed,
+    decimal InventoryValue, decimal SupplierCredit, decimal RetainedLanded,
+    decimal RefundRequired, decimal RevisedTotal, decimal RevisedPaid, decimal RevisedDue);

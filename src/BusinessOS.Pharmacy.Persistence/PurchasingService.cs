@@ -4,6 +4,7 @@ using System.Text;
 using BusinessOS.Pharmacy.Application.Abstractions.Authentication;
 using BusinessOS.Pharmacy.Application.Abstractions.Persistence;
 using BusinessOS.Pharmacy.Application.Abstractions.Purchasing;
+using BusinessOS.Pharmacy.Application.Purchasing;
 using BusinessOS.Pharmacy.Application.Abstractions.Time;
 using BusinessOS.Pharmacy.Persistence.Entities;
 using Microsoft.EntityFrameworkCore;
@@ -1281,6 +1282,73 @@ public sealed class PurchasingService : IPurchasingService
         await context.SaveChangesAsync(cancellationToken);
         await InventoryWriteTransaction.CommitAsync(context, transaction, cancellationToken);
         return payment.Id;
+    }
+
+    public async Task<PurchaseReturnPreview> PreviewReturnAsync(
+        PurchaseReturnPreviewRequest request, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        _permissions.Demand("inventory.adjust");
+        _permissions.Demand("purchases.manage");
+        _permissions.Demand("accounting.manage");
+        _ = CurrentUserId();
+
+        await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
+        var invoice = await context.Set<PurchaseInvoiceEntity>().AsNoTracking()
+            .SingleOrDefaultAsync(x => x.Id == request.InvoiceId, cancellationToken)
+            ?? throw new InvalidOperationException("Purchase invoice was not found.");
+        var line = await context.Set<GoodsReceiptLineEntity>().AsNoTracking()
+            .Include(x => x.GoodsReceipt).Include(x => x.PurchaseOrderLine)
+            .SingleOrDefaultAsync(x => x.Id == request.ReceiptLineId, cancellationToken)
+            ?? throw new InvalidOperationException("Original receipt line was not found.");
+        var receipt = line.GoodsReceipt;
+        var batch = await context.Set<ProductBatchEntity>().AsNoTracking()
+            .Include(x => x.StockLocation).ThenInclude(x => x.Branch)
+            .SingleOrDefaultAsync(x => x.Id == request.BatchId, cancellationToken)
+            ?? throw new InvalidOperationException("Original batch was not found.");
+
+        if (invoice.Currency != "AFN" || invoice.Status is "cancelled" or "draft" ||
+            invoice.GoodsReceiptId != receipt.Id || invoice.SupplierId != receipt.SupplierId ||
+            invoice.PurchaseOrderId != receipt.PurchaseOrderId || receipt.Status != "posted" ||
+            receipt.InventoryPostedAt is null || batch.GoodsReceiptId != receipt.Id ||
+            batch.SupplierId != invoice.SupplierId || batch.MedicineId != line.MedicineId ||
+            batch.StockLocationId != receipt.StockLocationId || batch.Status == "recalled" ||
+            !batch.StockLocation.IsActive || !batch.StockLocation.Branch.IsActive)
+            throw new InvalidOperationException("Return requires an exact posted receipt, invoice and active original location.");
+
+        // A historical named lot can contain several receipts or transfers.
+        // Refuse ambiguous provenance instead of applying the latest cost.
+        var movements = await context.Set<StockMovementEntity>().AsNoTracking()
+            .Where(x => x.ProductBatchId == batch.Id).ToListAsync(cancellationToken);
+        var incoming = movements.Where(x => x.QuantityDelta > 0m).ToArray();
+        if (incoming.Length != 1 || incoming[0].MovementType != "purchase_receipt" ||
+            incoming[0].SourceId != receipt.Id || incoming[0].SourceLineId != line.Id ||
+            incoming[0].QuantityDelta != line.ReceivedQuantity + line.BonusQuantity ||
+            batch.ReceivedQuantity != incoming[0].QuantityDelta)
+            throw new InvalidOperationException("Mixed or transferred stock requires provenance reconciliation before a return.");
+
+        var businessDate = StockLedger.BusinessDate(_clock.UtcNow);
+        if (await DailyClosingService.SalesBlockedAsync(context, batch.StockLocationId, businessDate, cancellationToken))
+            throw new InvalidOperationException("The business day is finalized.");
+        if (request.Quantity <= 0m || request.Quantity > batch.AvailableQuantity)
+            throw new ArgumentOutOfRangeException(nameof(request.Quantity));
+        if (invoice.GrandTotal - invoice.PaidTotal != invoice.BalanceDue)
+            throw new InvalidOperationException("Invoice balances require reconciliation.");
+
+        var returned = -movements.Where(x => x.MovementType == "supplier_return")
+            .Sum(x => x.QuantityDelta);
+        var orderLine = line.PurchaseOrderLine;
+        var values = PurchaseReturnCalculator.Calculate(line.ReceivedQuantity,
+            line.BonusQuantity, orderLine.OrderedQuantity, line.UnitCost,
+            orderLine.DiscountAmount, orderLine.LandedCostAllocated,
+            returned, request.Quantity, request.RefundableLanded);
+        var settlement = PurchaseReturnCalculator.Settle(invoice.GrandTotal,
+            invoice.PaidTotal, values.SupplierCredit);
+        return new PurchaseReturnPreview(invoice.Id, receipt.Id, line.Id, batch.Id,
+            batch.StockLocationId, batch.AvailableQuantity, returned, request.Quantity,
+            values.Subtotal, values.Discount, values.Landed, values.InventoryValue,
+            values.SupplierCredit, values.RetainedLanded, settlement.Excess,
+            settlement.Total, settlement.Paid, settlement.Due);
     }
 
     private string CurrentUserId() =>

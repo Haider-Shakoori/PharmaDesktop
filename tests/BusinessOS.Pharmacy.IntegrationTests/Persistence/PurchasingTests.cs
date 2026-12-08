@@ -309,6 +309,26 @@ public sealed class PurchasingTests
             Assert.Equal(19.5m, batch.PurchaseCost);
             Assert.Equal(30m, batch.SalePrice);
 
+            var line = Assert.Single(receipt.Lines);
+            var preview = await purchasing.PreviewReturnAsync(new PurchaseReturnPreviewRequest(
+                invoice.Id, line.Id, batch.Id, 2m, RefundableLanded: false));
+            Assert.Equal(40m, preview.Subtotal);
+            Assert.Equal(2m, preview.Discount);
+            Assert.Equal(1m, preview.Landed);
+            Assert.Equal(39m, preview.InventoryValue);
+            Assert.Equal(38m, preview.SupplierCredit);
+            Assert.Equal(1m, preview.RetainedLanded);
+            Assert.Equal(157m, preview.RevisedDue);
+            var refundable = await purchasing.PreviewReturnAsync(new PurchaseReturnPreviewRequest(
+                invoice.Id, line.Id, batch.Id, 2m, RefundableLanded: true));
+            Assert.Equal(39m, refundable.SupplierCredit);
+            Assert.Equal(156m, refundable.RevisedDue);
+            await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+                purchasing.PreviewReturnAsync(new PurchaseReturnPreviewRequest(
+                    invoice.Id, line.Id, batch.Id, 11m, RefundableLanded: false)));
+            var unchanged = await purchasing.GetOrderAsync(orderId);
+            Assert.Equal(195m, Assert.Single(unchanged!.Invoices).BalanceDue);
+
             var summary = await suppliers.GetSummaryAsync();
             Assert.Equal(195m, summary.TotalDealValue);
             Assert.Equal(0m, summary.TotalPaid);
