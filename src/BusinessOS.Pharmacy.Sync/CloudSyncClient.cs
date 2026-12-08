@@ -112,7 +112,7 @@ public sealed class CloudSyncClient : ICloudSyncTransport, IDisposable
         string accessToken, IReadOnlyList<CloudSyncOutboxItem> events,
         string? purchaseScopeRevision, CancellationToken cancellationToken)
     {
-        if (events.Any(x => x.EventType is "purchase.return.v1" or "purchase.correction.v1") &&
+        if (events.Any(x => x.EventType is "purchase.return.v1" or "purchase.correction.v1" or "purchase.correction.complete.v1") &&
             (purchaseScopeRevision is null || events.Count != 1))
             throw new CloudSyncTransportException("Purchase command requires an explicit current branch scope.", true);
         if (events.Count == 0)
