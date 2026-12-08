@@ -77,7 +77,14 @@ public static class DependencyInjection
         services.AddSingleton<ICustomerService>(sp => sp.GetRequiredService<CustomerService>());
         services.AddSingleton<ICustomerCreditPolicy>(sp => sp.GetRequiredService<CustomerService>());
         services.AddSingleton<IPurchasingService, PurchasingService>();
-        services.AddSingleton<IPosService, PosService>();
+        services.AddSingleton<IPosService>(sp => new PosService(
+            sp.GetRequiredService<IDbContextFactory<PharmacyDbContext>>(),
+            sp.GetRequiredService<BusinessOS.Pharmacy.Application.Abstractions.Authentication.IPermissionAuthorizer>(),
+            sp.GetRequiredService<BusinessOS.Pharmacy.Application.Abstractions.Authentication.IUserSessionService>(),
+            sp.GetRequiredService<BusinessOS.Pharmacy.Application.Abstractions.Time.IClock>(),
+            sp.GetRequiredService<StockLedger>(),
+            sp.GetService<ICloudSyncChangeSignal>(),
+            standaloneAdjustmentSupported: isolateCloud && enforceStandaloneWrites));
         services.AddSingleton<ISaleReturnService, SaleReturnService>();
         services.AddSingleton<AccountingProvisioner>();
         services.AddSingleton<LedgerPostingService>();

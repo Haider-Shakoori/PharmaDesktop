@@ -2,6 +2,7 @@ using BusinessOS.Pharmacy.Application.Abstractions.Authentication;
 using System.Globalization;
 using System.Text.Json;
 using BusinessOS.Pharmacy.Application.Abstractions.Sales;
+using BusinessOS.Pharmacy.Application.Sales;
 using BusinessOS.Pharmacy.Application.Abstractions.Time;
 using BusinessOS.Pharmacy.Application.Abstractions.Sync;
 using BusinessOS.Pharmacy.Domain.Authentication;
@@ -21,6 +22,8 @@ public sealed class PosService : IPosService
     private readonly IClock _clock;
     private readonly StockLedger _ledger;
     private readonly ICloudSyncChangeSignal? _cloudSignal;
+    private readonly bool _standaloneAdjustmentSupported;
+    public const string WalkInAdjustmentPolicyKey = "sales.allow_walk_in_total_override";
 
     public PosService(
         IDbContextFactory<PharmacyDbContext> contextFactory,
@@ -28,7 +31,8 @@ public sealed class PosService : IPosService
         IUserSessionService sessions,
         IClock clock,
         StockLedger ledger,
-        ICloudSyncChangeSignal? cloudSignal = null)
+        ICloudSyncChangeSignal? cloudSignal = null,
+        bool standaloneAdjustmentSupported = false)
     {
         _contextFactory = contextFactory;
         _permissions = permissions;
@@ -36,6 +40,7 @@ public sealed class PosService : IPosService
         _clock = clock;
         _ledger = ledger;
         _cloudSignal = cloudSignal;
+        _standaloneAdjustmentSupported = standaloneAdjustmentSupported;
     }
 
     public async Task<PosReferenceData> GetReferenceDataAsync(
@@ -373,6 +378,27 @@ public sealed class PosService : IPosService
                 ?? throw new InvalidOperationException("Customer was not found or is inactive.");
         }
 
+        if (request.WalkInTotal is not null)
+        {
+            // Until the cloud protocol carries the authoritative original and adjusted
+            // totals, reject synced sales rather than silently altering uploaded amounts.
+            if (!_standaloneAdjustmentSupported || customer is not null ||
+                !_permissions.HasPermission("pos.price_override") ||
+                request.Payments.Any(x => !string.Equals(x.Method.Trim(), "cash", StringComparison.OrdinalIgnoreCase)))
+            {
+                throw new UnauthorizedAccessException("Walk-in total adjustment is not authorized for this sale.");
+            }
+
+            var enabled = await context.Set<LocalSettingEntity>()
+                .Where(x => x.Key == WalkInAdjustmentPolicyKey)
+                .Select(x => x.Value)
+                .SingleOrDefaultAsync(cancellationToken);
+            if (!string.Equals(enabled, "true", StringComparison.Ordinal))
+            {
+                throw new UnauthorizedAccessException("Walk-in total adjustment is disabled.");
+            }
+        }
+
         var medicineIds = request.Lines.Select(x => x.MedicineId).Distinct().ToList();
         var medicines = await context.Set<MedicineEntity>()
             .Where(x => medicineIds.Contains(x.Id) && x.IsActive)
@@ -587,6 +613,40 @@ public sealed class PosService : IPosService
         subtotal = ScaleMoney(subtotal);
         discountTotal = ScaleMoney(discountTotal);
         var grandTotal = ScaleMoney(subtotal - discountTotal);
+        if (request.WalkInTotal is decimal target)
+        {
+            if (grandTotal <= 0m || target < grandTotal)
+            {
+                throw new ArgumentException("The adjusted total cannot be below the original walk-in sale total.");
+            }
+
+            var lines = sale.Lines.OrderBy(x => x.Id, StringComparer.Ordinal).ToArray();
+            var shares = WalkInTotalAllocator.Distribute(lines.Select(x => x.LineTotal).ToArray(), target - grandTotal);
+            for (var i = 0; i < lines.Length; i++)
+            {
+                var line = lines[i];
+                var net = line.LineTotal + shares[i];
+                var gross = net + line.DiscountAmount;
+                var allocations = line.Allocations.OrderBy(x => x.Id, StringComparer.Ordinal).ToArray();
+                var allocationTotals = WalkInTotalAllocator.Distribute(allocations.Select(x => x.LineTotal).ToArray(), gross);
+                for (var j = 0; j < allocations.Length; j++)
+                {
+                    var allocation = allocations[j];
+                    allocation.LineTotal = allocationTotals[j];
+                    allocation.UnitPrice = ScaleMoney(allocation.LineTotal / allocation.Quantity);
+                    if (allocation.UnitPrice > 999_999_999_999m)
+                        throw new ArgumentOutOfRangeException(nameof(request.WalkInTotal));
+                }
+                line.LineTotal = net;
+                line.UnitPrice = ScaleMoney(gross / line.Quantity);
+                if (line.UnitPrice > 999_999_999_999m)
+                    throw new ArgumentOutOfRangeException(nameof(request.WalkInTotal));
+            }
+            var audit = FormattableString.Invariant($"Walk-in total adjustment: {grandTotal:0.0000} -> {target:0.0000} AFN");
+            sale.Notes = NormalizeOptional(string.Join("\n", new[] { sale.Notes, audit }.Where(x => !string.IsNullOrWhiteSpace(x))), 1000);
+            grandTotal = target;
+            subtotal = target + discountTotal;
+        }
 
         decimal paidInput = 0m;
         decimal credit = 0m;
@@ -932,6 +992,12 @@ public sealed class PosService : IPosService
         if (request.IdempotencyKey.Trim().Length > 191)
         {
             throw new ArgumentOutOfRangeException(nameof(request.IdempotencyKey));
+        }
+
+        if (request.WalkInTotal is decimal target &&
+            (target <= 0m || target > 999_999_999_999m || ScaleMoney(target) != target))
+        {
+            throw new ArgumentOutOfRangeException(nameof(request.WalkInTotal));
         }
 
         if (request.Lines.Count is < 1 or > 100)

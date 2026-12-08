@@ -1,6 +1,7 @@
 using BusinessOS.Pharmacy.Application.Abstractions.Authentication;
 using BusinessOS.Pharmacy.Application.Abstractions.Customers;
 using BusinessOS.Pharmacy.Application.Abstractions.Inventory;
+using BusinessOS.Pharmacy.Application.Abstractions.Licensing;
 using BusinessOS.Pharmacy.Application.Abstractions.Medicines;
 using BusinessOS.Pharmacy.Application.Abstractions.Persistence;
 using System.Text.Json;
@@ -19,6 +20,64 @@ namespace BusinessOS.Pharmacy.IntegrationTests.Persistence;
 
 public sealed class PosSalesTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Walk_in_total_requires_standalone_policy_and_preserves_exact_line_and_batch_totals(bool standalone)
+    {
+        var root = CreateTemporaryRoot();
+        try
+        {
+            await using var provider = BuildProvider(root, standalone);
+            await InitializeAsync(provider);
+            var inventory = provider.GetRequiredService<IInventoryService>();
+            await inventory.EnsureDefaultsAsync();
+            var location = Assert.Single((await inventory.GetReferenceDataAsync()).Locations);
+            var a = await CreateMedicineAsync(provider, "WALK-A", "Walk-in A");
+            var b = await CreateMedicineAsync(provider, "WALK-B", "Walk-in B");
+            var expiry = new DateOnly(2035, 1, 1);
+            await inventory.CreateOpeningStockAsync(new CreateOpeningStockRequest(
+                a, location.Id, "A", null, expiry, 10m, 20m, 200m, null));
+            await inventory.CreateOpeningStockAsync(new CreateOpeningStockRequest(
+                b, location.Id, "B", null, expiry, 10m, 30m, 280m, null));
+
+            var pos = provider.GetRequiredService<IPosService>();
+            var request = new PosCheckoutRequest(location.Id, null, "walk-in-exact", null, null, null, null,
+                [new PosCheckoutLineRequest(a, 1m), new PosCheckoutLineRequest(b, 1m)],
+                [new PosPaymentRequest("cash", 500m)], WalkInTotal: 500m);
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => pos.CheckoutAsync(request));
+            await provider.GetRequiredService<ILocalSettingsStore>().SetAsync(PosService.WalkInAdjustmentPolicyKey, "true");
+            if (!standalone)
+            {
+                await Assert.ThrowsAsync<UnauthorizedAccessException>(() => pos.CheckoutAsync(request));
+                return;
+            }
+            await Assert.ThrowsAsync<ArgumentException>(() => pos.CheckoutAsync(request with { WalkInTotal = 479m }));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => pos.CheckoutAsync(request with
+            {
+                Payments = [new PosPaymentRequest("bank", 500m)]
+            }));
+            var sale = await pos.CheckoutAsync(request);
+            Assert.Equal(500m, sale.Sale.GrandTotal);
+            Assert.Equal(0m, sale.Sale.ChangeTotal);
+            Assert.Equal(500m, sale.Lines.Sum(x => x.LineTotal));
+            Assert.Equal(208.3333m, sale.Lines.Single(x => x.MedicineId == a).LineTotal);
+            Assert.Equal(291.6667m, sale.Lines.Single(x => x.MedicineId == b).LineTotal);
+            Assert.All(sale.Lines, line => Assert.Equal(line.LineTotal, line.Allocations.Sum(x => x.LineTotal)));
+            Assert.Contains("480.0000 -> 500.0000 AFN", sale.Notes);
+            Assert.Equal(sale.Sale.Id, (await pos.CheckoutAsync(request)).Sale.Id);
+            var stock = await inventory.SearchBatchesAsync(new InventoryBatchFilter(StockLocationId: location.Id));
+            Assert.Equal(18m, stock.Sum(x => x.AvailableQuantity));
+            Assert.Equal(200m, stock.Single(x => x.BatchNumber == "A").SalePrice);
+            Assert.Equal(280m, stock.Single(x => x.BatchNumber == "B").SalePrice);
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            DeleteTemporaryRoot(root);
+        }
+    }
+
     [Fact]
     public async Task Cloud_sync_remote_page_is_idempotent_and_does_not_advance_cursor_on_failure()
     {
@@ -828,7 +887,7 @@ public sealed class PosSalesTests
             .InitializeAsync("tenant-pos");
     }
 
-    private static ServiceProvider BuildProvider(string root)
+    private static ServiceProvider BuildProvider(string root, bool standalone = false)
     {
         var services = new ServiceCollection();
         var paths = new ApplicationPaths(root);
@@ -836,7 +895,8 @@ public sealed class PosSalesTests
         services.AddBusinessOSInfrastructure(paths);
         services.AddSingleton<IPermissionAuthorizer>(new AllowAllPermissionAuthorizer());
         services.AddSingleton<IUserSessionService>(new TestUserSessionService());
-        services.AddBusinessOSPersistence();
+        if (standalone) services.AddSingleton<IStandaloneWriteGuard, TestStandaloneGuard>();
+        services.AddBusinessOSPersistence(isolateCloud: standalone, enforceStandaloneWrites: standalone);
 
         return services.BuildServiceProvider(validateScopes: true);
     }
@@ -852,6 +912,18 @@ public sealed class PosSalesTests
         if (Directory.Exists(root))
         {
             Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private sealed class TestStandaloneGuard : IStandaloneWriteGuard
+    {
+        public int BranchLimit => 1;
+        public void DemandWrite() { }
+        public void DemandRestore(string tenantId, Guid databaseId) { }
+        public void Commit(Action commit, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            commit();
         }
     }
 
