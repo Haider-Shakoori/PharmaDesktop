@@ -14,13 +14,22 @@ public static class InventoryCsvImporter
 {
     public const string TemplateFileName = "inventory-template.csv";
 
-    public static string CreateTemplate()
+    public static string CreateTemplate() => CreateTemplate([]);
+
+    public static string CreateTemplate(IReadOnlyList<MedicineListItem> medicines)
     {
         var builder = new StringBuilder();
-        builder.AppendLine("medicine_code,batch_number,expiry_date,manufactured_date,quantity,purchase_cost,sale_price,notes");
-        builder.AppendLine("PARA-500,PA-1026,2027-02-28,2026-02-01,100,12.50,20.00,Opening stock import");
-        builder.AppendLine("AMOX-250,AM-0327,2027-03-31,,60,35.00,45.00,");
+        builder.AppendLine("medicine_code,batch_number,expiry_date,manufactured_date,quantity,purchase_cost,sale_price,notes,medicine_id,brand_name");
+        foreach (var medicine in medicines.Where(x => x.IsActive))
+            builder.AppendLine(string.Join(",", CsvCell(medicine.MedicineCode), "", "", "", "", "", "", "",
+                CsvCell(medicine.Id), CsvCell(medicine.BrandName)));
         return builder.ToString();
+    }
+
+    private static string CsvCell(string value)
+    {
+        var safe = value.Length > 0 && "=+-@\t\r".Contains(value[0]) ? "'" + value : value;
+        return "\"" + safe.Replace("\"", "\"\"") + "\"";
     }
 
     public static Task<InventoryCsvImportResult> ImportAsync(
@@ -68,7 +77,8 @@ public static class InventoryCsvImporter
                 GetField(record, 4),
                 GetField(record, 5),
                 GetField(record, 6),
-                GetField(record, 7)));
+                GetField(record, 7),
+                GetField(record, 8)));
         }
 
         return rows;
@@ -84,9 +94,7 @@ public static class InventoryCsvImporter
         var byCode = medicines
             .GroupBy(m => m.MedicineCode, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
-        var byName = medicines
-            .GroupBy(m => m.BrandName, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+        var byId = medicines.Where(x => x.IsActive).ToDictionary(x => x.Id, StringComparer.Ordinal);
 
         var errors = new List<string>();
         var imported = 0;
@@ -101,8 +109,18 @@ public static class InventoryCsvImporter
                 continue;
             }
 
-            if (!byCode.TryGetValue(row.MedicineCode.Trim(), out var medicine) &&
-                !byName.TryGetValue(row.MedicineCode.Trim(), out medicine))
+            // Unfilled template rows do not represent an inventory mutation.
+            if (new[] { row.BatchNumber, row.ExpiryDate, row.ManufacturedDate, row.Quantity,
+                row.PurchaseCost, row.SalePrice, row.Notes }.All(string.IsNullOrWhiteSpace)) continue;
+
+            MedicineListItem? medicine;
+            var found = !string.IsNullOrWhiteSpace(row.MedicineId)
+                ? byId.TryGetValue(row.MedicineId.Trim(), out medicine)
+                : byCode.TryGetValue(row.MedicineCode.Trim(), out medicine);
+            if (!found || medicine is null || !medicine.IsActive ||
+                (!string.IsNullOrWhiteSpace(row.MedicineId) &&
+                !string.Equals(row.MedicineCode.Trim(), medicine.MedicineCode, StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(row.MedicineCode.Trim(), "'" + medicine.MedicineCode, StringComparison.OrdinalIgnoreCase)))
             {
                 errors.Add($"Row {row.LineNumber}: medicine '{row.MedicineCode}' was not found.");
                 continue;
@@ -263,6 +281,7 @@ public static class InventoryCsvImporter
             }
         }
 
+        if (inQuotes) throw new InvalidDataException("CSV contains an unclosed quoted value.");
         if (hasContent || field.Length > 0 || record.Count > 0)
         {
             record.Add(field.ToString());
@@ -282,7 +301,8 @@ public sealed record CsvStockRow(
     string? Quantity,
     string? PurchaseCost,
     string? SalePrice,
-    string? Notes);
+    string? Notes,
+    string? MedicineId = null);
 
 public sealed record InventoryCsvImportResult(
     int ImportedCount,

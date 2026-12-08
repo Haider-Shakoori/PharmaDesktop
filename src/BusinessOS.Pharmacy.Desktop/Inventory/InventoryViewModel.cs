@@ -611,6 +611,22 @@ public sealed partial class InventoryViewModel : ObservableObject
         });
     }
 
+    private async Task<IReadOnlyList<MedicineListItem>> LoadCsvCatalogAsync()
+    {
+        var result = new List<MedicineListItem>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        const int pageSize = 1000;
+        while (true)
+        {
+            var page = await _medicines.SearchAsync(new MedicineSearchFilter(IsActive: true,
+                Take: pageSize, Skip: result.Count));
+            if (page.Any(x => !seen.Add(x.Id)))
+                throw new InvalidOperationException("Catalog paging is unavailable or the catalog changed. Retry from the local server.");
+            result.AddRange(page);
+            if (page.Count < pageSize) return result;
+        }
+    }
+
     private async Task DownloadCsvTemplateAsync()
     {
         var dialog = new SaveFileDialog
@@ -626,12 +642,15 @@ public sealed partial class InventoryViewModel : ObservableObject
             return;
         }
 
-        await Task.Yield();
-        File.WriteAllText(dialog.FileName, InventoryCsvImporter.CreateTemplate(), new UTF8Encoding(true));
-        StatusMessage = Translate(
-            $"CSV template saved to {dialog.FileName}",
-            $"قالب CSV در {dialog.FileName} ذخیره شد.",
-            $"CSV کالب په {dialog.FileName} کې خوندي شو.");
+        await ExecuteBusyAsync(async () =>
+        {
+            var catalog = await LoadCsvCatalogAsync();
+            await File.WriteAllTextAsync(dialog.FileName, InventoryCsvImporter.CreateTemplate(catalog), new UTF8Encoding(true));
+            StatusMessage = Translate(
+                $"CSV template saved with {catalog.Count} medicines.",
+                $"قالب CSV با {catalog.Count} دوا ذخیره شد.",
+                $"CSV کالب د {catalog.Count} درملو سره خوندي شو.");
+        });
     }
 
     private async Task ImportCsvAsync()
@@ -657,15 +676,13 @@ public sealed partial class InventoryViewModel : ObservableObject
 
         await ExecuteBusyAsync(async () =>
         {
-            if (Medicines.Count == 0)
-            {
-                await LoadMedicinesCoreAsync();
-            }
-
-            var csv = await File.ReadAllTextAsync(dialog.FileName);
+            var catalog = await LoadCsvCatalogAsync();
+            if (new FileInfo(dialog.FileName).Length > 20 * 1024 * 1024)
+                throw new InvalidDataException("Inventory CSV exceeds the 20 MB limit.");
+            var csv = await File.ReadAllTextAsync(dialog.FileName, new UTF8Encoding(false, true));
             var result = await InventoryCsvImporter.ImportAsync(
                 csv,
-                Medicines.ToList(),
+                catalog,
                 _inventory,
                 location.Id);
 

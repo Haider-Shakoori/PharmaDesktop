@@ -32,6 +32,9 @@ public sealed class MedicineCsvService : IMedicineCsvService
         "notes",
     ];
 
+    private static readonly string[] ShortTemplateColumns =
+        ["medicine_code", "brand_name", "generic_name", "strength", "barcode", "sale_unit"];
+
     private readonly IDbContextFactory<PharmacyDbContext> _contextFactory;
     private readonly IPermissionAuthorizer _permissions;
     private readonly IClock _clock;
@@ -46,7 +49,7 @@ public sealed class MedicineCsvService : IMedicineCsvService
         _clock = clock;
     }
 
-    public IReadOnlyList<string> Columns => TemplateColumns;
+    public IReadOnlyList<string> Columns => ShortTemplateColumns;
 
     public async Task WriteTemplateAsync(
         string path,
@@ -57,7 +60,7 @@ public sealed class MedicineCsvService : IMedicineCsvService
 
         await File.WriteAllTextAsync(
             path,
-            string.Join(",", TemplateColumns) + Environment.NewLine,
+            string.Join(",", ShortTemplateColumns) + Environment.NewLine,
             new UTF8Encoding(encoderShouldEmitUTF8Identifier: true),
             cancellationToken);
     }
@@ -92,7 +95,17 @@ public sealed class MedicineCsvService : IMedicineCsvService
         }
 
         await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
-        await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken);
+        await using var transaction = await InventoryWriteTransaction.BeginAsync(context, cancellationToken);
+        var codes = (await context.Set<MedicineEntity>().AsNoTracking().Select(x => x.MedicineCode)
+            .ToListAsync(cancellationToken)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var barcodes = (await context.Set<MedicineEntity>().AsNoTracking().Where(x => x.Barcode != null)
+            .Select(x => x.Barcode!).ToListAsync(cancellationToken)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in valid)
+        {
+            var row = item.Candidate!;
+            if (!codes.Add(row.MedicineCode) || (row.Barcode is not null && !barcodes.Add(row.Barcode)))
+                throw new InvalidDataException("Medicine catalog changed during import. Preview the file again.");
+        }
 
         var now = _clock.UtcNow;
         var categoryCache = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -142,7 +155,7 @@ public sealed class MedicineCsvService : IMedicineCsvService
         }
 
         await context.SaveChangesAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        await InventoryWriteTransaction.CommitAsync(context, transaction, cancellationToken);
 
         return new MedicineCsvImportResult(
             valid.Count,
@@ -161,7 +174,9 @@ public sealed class MedicineCsvService : IMedicineCsvService
             throw new FileNotFoundException("Medicine CSV file was not found.", path);
         }
 
-        var lines = await File.ReadAllLinesAsync(path, cancellationToken);
+        if (new FileInfo(path).Length > 20 * 1024 * 1024)
+            throw new InvalidDataException("Medicine CSV exceeds the 20 MB limit.");
+        var lines = await File.ReadAllLinesAsync(path, new UTF8Encoding(false, true), cancellationToken);
         if (lines.Length == 0)
         {
             throw new InvalidDataException("Medicine CSV is empty.");
@@ -171,7 +186,7 @@ public sealed class MedicineCsvService : IMedicineCsvService
             .Select(x => x.Trim().TrimStart('﻿'))
             .ToArray();
 
-        var missing = TemplateColumns
+        var missing = new[] { "medicine_code", "brand_name" }
             .Where(required => !header.Contains(required, StringComparer.OrdinalIgnoreCase))
             .ToArray();
 
@@ -213,12 +228,14 @@ public sealed class MedicineCsvService : IMedicineCsvService
                 continue;
             }
 
-            var fields = ParseLine(lines[lineIndex]);
             var errors = new List<string>();
             CsvCandidate? candidate = null;
 
             try
             {
+                var fields = ParseLine(lines[lineIndex]);
+                if (fields.Count != header.Length)
+                    throw new InvalidDataException("Column count does not match the CSV header.");
                 candidate = BuildCandidate(fields, indexes);
 
                 var validationRequest = candidate.ToSaveRequest();
@@ -273,8 +290,8 @@ public sealed class MedicineCsvService : IMedicineCsvService
     {
         string Get(string name)
         {
-            var index = indexes[name];
-            return index < fields.Count ? fields[index].Trim() : string.Empty;
+            return indexes.TryGetValue(name, out var index) && index < fields.Count
+                ? fields[index].Trim() : string.Empty;
         }
 
         var medicineCode = Required(Get("medicine_code"), "medicine_code");
