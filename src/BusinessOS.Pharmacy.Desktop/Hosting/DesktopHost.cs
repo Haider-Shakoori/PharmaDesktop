@@ -193,7 +193,14 @@ public static class DesktopHost
                 services.AddSingleton<PurchasingViewModel>();
                 services.AddSingleton<CustomersViewModel>();
                 services.AddSingleton<ISaleReceiptPrinter, SaleReceiptPrinter>();
-                services.AddSingleton<PosViewModel>();
+                services.AddSingleton(sp => new PosViewModel(
+                    sp.GetRequiredService<BusinessOS.Pharmacy.Application.Abstractions.Sales.IPosService>(),
+                    sp.GetService<ICloudSyncStore>(),
+                    sp.GetRequiredService<IUserSessionService>(),
+                    sp.GetRequiredService<IPermissionAuthorizer>(),
+                    sp.GetRequiredService<BusinessOS.Pharmacy.Application.Abstractions.Time.IClock>(),
+                    sp.GetRequiredService<ISaleReceiptPrinter>(),
+                    sp.GetRequiredService<PosSettingsStore>()));
                 services.AddSingleton<ReturnsViewModel>();
                 services.AddSingleton<ExpensesViewModel>();
                 services.AddSingleton<DailyClosingViewModel>();

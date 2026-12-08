@@ -43,6 +43,19 @@ public sealed class PosService : IPosService
         _standaloneAdjustmentSupported = standaloneAdjustmentSupported;
     }
 
+    public async Task<bool> GetWalkInAdjustmentEnabledAsync(CancellationToken cancellationToken = default)
+    {
+        if (!_standaloneAdjustmentSupported || !_permissions.HasPermission("pos.sell") ||
+            !_permissions.HasPermission("pos.price_override")) return false;
+
+        await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
+        var enabled = await context.Set<LocalSettingEntity>()
+            .Where(x => x.Key == WalkInAdjustmentPolicyKey)
+            .Select(x => x.Value)
+            .SingleOrDefaultAsync(cancellationToken);
+        return string.Equals(enabled, "true", StringComparison.Ordinal);
+    }
+
     public async Task<PosReferenceData> GetReferenceDataAsync(
         CancellationToken cancellationToken = default)
     {

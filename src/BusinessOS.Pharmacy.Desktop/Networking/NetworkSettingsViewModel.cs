@@ -63,6 +63,11 @@ public sealed partial class NetworkSettingsViewModel : ObservableObject
     [ObservableProperty] private string receiptFooterText = "Thank you for your purchase";
     [ObservableProperty] private bool posShowTopSellers = true;
     [ObservableProperty] private bool posShowAvailableMedicines;
+    [ObservableProperty] private bool posAllowWalkInAdjustment;
+    public string PosAllowWalkInAdjustmentLabel => T(
+        "Allow walk-in invoice total adjustment (standalone cash sales)",
+        "اجازه تعدیل مجموع بل نقدی (فروش مستقل)",
+        "د نغدي بل مجموع سمون اجازه کړئ (خپلواک پلور)");
     [ObservableProperty] private int posTopSellerCount = 10;
     [ObservableProperty] private int posTopSellerDays = 30;
     [ObservableProperty] private bool useGlassTheme;
@@ -112,7 +117,7 @@ public sealed partial class NetworkSettingsViewModel : ObservableObject
         UploadProfileImageCommand = new RelayCommand(UploadProfileImage);
         SaveProfileCommand = new RelayCommand(SaveProfile);
         SaveReceiptSettingsCommand = new RelayCommand(SaveReceiptSettings);
-        SavePosSettingsCommand = new RelayCommand(SavePosSettings);
+        SavePosSettingsCommand = new AsyncRelayCommand(SavePosSettingsAsync);
         SaveNotificationSettingsCommand = new RelayCommand(SaveNotificationSettings);
         SaveAutoBackupSettingsCommand = new AsyncRelayCommand(SaveAutoBackupSettingsAsync);
         RefreshTopSellersCommand = new AsyncRelayCommand(RefreshTopSellersAsync, () => PosShowTopSellers && !IsBusy);
@@ -403,10 +408,18 @@ public sealed partial class NetworkSettingsViewModel : ObservableObject
         _ = RefreshTopSellersAsync();
     }
 
-    private void SavePosSettings()
+    private async Task SavePosSettingsAsync()
     {
         try
         {
+            _services.GetRequiredService<BusinessOS.Pharmacy.Application.Abstractions.Authentication.IPermissionAuthorizer>()
+                .Demand("settings.manage");
+            if (IsStandaloneIsolated)
+            {
+                await _services.GetRequiredService<ILocalSettingsStore>().SetAsync(
+                    BusinessOS.Pharmacy.Persistence.PosService.WalkInAdjustmentPolicyKey,
+                    PosAllowWalkInAdjustment ? "true" : "false");
+            }
             _posSettings.Save(new Pos.PosSettings(PosShowTopSellers, PosTopSellerCount, PosTopSellerDays, PosShowAvailableMedicines));
 
             _notifications.ShowSuccess(T(
@@ -651,6 +664,9 @@ public sealed partial class NetworkSettingsViewModel : ObservableObject
             LoadProfile();
             LoadReceiptSettings();
             LoadPosSettings();
+            PosAllowWalkInAdjustment = IsStandaloneIsolated &&
+                string.Equals(await _services.GetRequiredService<ILocalSettingsStore>().GetAsync(
+                    BusinessOS.Pharmacy.Persistence.PosService.WalkInAdjustmentPolicyKey), "true", StringComparison.Ordinal);
             LoadAppearance();
             LoadNotificationSettings();
             await LoadAutoBackupSettingsAsync();
@@ -1276,6 +1292,7 @@ public sealed partial class NetworkSettingsViewModel : ObservableObject
         OnPropertyChanged(nameof(PosSubtitle));
         OnPropertyChanged(nameof(PosShowTopSellersLabel));
         OnPropertyChanged(nameof(PosShowAvailableMedicinesLabel));
+        OnPropertyChanged(nameof(PosAllowWalkInAdjustmentLabel));
         OnPropertyChanged(nameof(PosShowTopSellersHint));
         OnPropertyChanged(nameof(PosTopSellerCountLabel));
         OnPropertyChanged(nameof(PosTopSellerDaysLabel));

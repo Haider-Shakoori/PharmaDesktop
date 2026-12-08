@@ -15,7 +15,7 @@ namespace BusinessOS.Pharmacy.Desktop.Pos;
 public sealed partial class PosViewModel : ObservableObject
 {
     private readonly IPosService _pos;
-    private readonly ICloudSyncStore _syncStore;
+    private readonly ICloudSyncStore? _syncStore;
     private readonly IUserSessionService _session;
     private readonly IPermissionAuthorizer _permissions;
     private readonly IClock _clock;
@@ -48,6 +48,21 @@ public sealed partial class PosViewModel : ObservableObject
     [ObservableProperty] private string prescriptionDateText = string.Empty;
     [ObservableProperty] private string saleNotes = string.Empty;
     [ObservableProperty] private bool printInvoiceAfterPayment;
+    [ObservableProperty] private bool useWalkInAdjustment;
+    private bool _walkInAdjustmentEnabled;
+    public bool CanAdjustWalkIn => _walkInAdjustmentEnabled && CanOverridePrice &&
+        SelectedCustomer is null && Payments.Count > 0 &&
+        Payments.All(x => string.Equals(x.Method, "cash", StringComparison.OrdinalIgnoreCase));
+    public string WalkInAdjustmentLabel => Translate(
+        "Use cash received as adjusted invoice total",
+        "مبلغ نقد دریافتی را مجموع تعدیل‌شده بل قرار دهید",
+        "ترلاسه شوې نغدې د بل سم شوی مجموع وټاکئ");
+    public string OriginalInvoiceTotalText => Translate(
+        $"Original invoice: AFN {EstimatedGrandTotal:N4}",
+        $"بل اصلی: AFN {EstimatedGrandTotal:N4}",
+        $"اصلي بل: AFN {EstimatedGrandTotal:N4}");
+    public decimal PaymentInvoiceTotal => UseWalkInAdjustment && CanAdjustWalkIn &&
+        PaymentTotal >= EstimatedGrandTotal ? PaymentTotal : EstimatedGrandTotal;
     [ObservableProperty] private SaleDetail? lastSale;
     [ObservableProperty] private SaleListItem? selectedRecentSale;
     [ObservableProperty] private bool isTopSellersVisible;
@@ -57,7 +72,7 @@ public sealed partial class PosViewModel : ObservableObject
 
     public PosViewModel(
         IPosService pos,
-        ICloudSyncStore syncStore,
+        ICloudSyncStore? syncStore,
         IUserSessionService session,
         IPermissionAuthorizer permissions,
         IClock clock,
@@ -103,7 +118,7 @@ public sealed partial class PosViewModel : ObservableObject
         RemovePaymentCommand = new RelayCommand<PosPaymentDraftViewModel>(
             RemovePayment,
             item => !IsBusy && item is not null && Payments.Count > 1);
-        OpenPaymentCommand = new RelayCommand(OpenPayment, CanOpenPayment);
+        OpenPaymentCommand = new AsyncRelayCommand(OpenPaymentAsync, CanOpenPayment);
         CheckoutCommand = new AsyncRelayCommand(CheckoutAsync, CanCheckout);
         RefreshSalesCommand = new AsyncRelayCommand(RefreshSalesAsync, () => !IsBusy);
 
@@ -204,8 +219,8 @@ public sealed partial class PosViewModel : ObservableObject
         Payments
             .Where(x => string.Equals(x.Method, "credit", StringComparison.OrdinalIgnoreCase))
             .Sum(x => Math.Max(0m, x.Amount)));
-    public decimal DueAmount => ScaleMoney(Math.Max(0m, EstimatedGrandTotal - PaymentTotal));
-    public decimal ChangeAmount => ScaleMoney(Math.Max(0m, PaymentTotal - EstimatedGrandTotal));
+    public decimal DueAmount => ScaleMoney(Math.Max(0m, PaymentInvoiceTotal - PaymentTotal));
+    public decimal ChangeAmount => ScaleMoney(Math.Max(0m, PaymentTotal - PaymentInvoiceTotal));
     public bool RequiresPrescription => Cart.Any(x => x.Product.PrescriptionRequired);
     public bool HasShortage => Cart.Any(x => x.HasShortage);
     public bool HasInvalidCartLines => Cart.Any(x =>
@@ -255,6 +270,8 @@ public sealed partial class PosViewModel : ObservableObject
         OnPropertyChanged(nameof(PaymentCustomerText));
         OnPropertyChanged(nameof(SearchResultsTitle));
         OnPropertyChanged(nameof(AvailableMedicinesTitle));
+        OnPropertyChanged(nameof(WalkInAdjustmentLabel));
+        OnPropertyChanged(nameof(OriginalInvoiceTotalText));
         RaiseCartState(autoFillSingleCash: false);
     }
 
@@ -336,6 +353,8 @@ public sealed partial class PosViewModel : ObservableObject
         _showAvailableMedicines = settings.ShowAvailableMedicines;
         OnPropertyChanged(nameof(ShowAvailableMedicines));
         OnPropertyChanged(nameof(AvailableMedicinesTitle));
+        OnPropertyChanged(nameof(WalkInAdjustmentLabel));
+        OnPropertyChanged(nameof(OriginalInvoiceTotalText));
         if (_showAvailableMedicines) IsSearchDropdownOpen = false;
         SearchCommand.NotifyCanExecuteChanged();
         if (SelectedLocation is not null && string.IsNullOrWhiteSpace(SearchText))
@@ -440,6 +459,8 @@ public sealed partial class PosViewModel : ObservableObject
 
     partial void OnSelectedCustomerChanged(PosCustomerItem? value)
     {
+        UseWalkInAdjustment = false;
+        OnPropertyChanged(nameof(CanAdjustWalkIn));
         OnPropertyChanged(nameof(WalkInCustomerText));
         OnPropertyChanged(nameof(PaymentCustomerText));
         NotifyCommands();
@@ -840,6 +861,7 @@ public sealed partial class PosViewModel : ObservableObject
             UntrackCartLine(item);
         }
 
+        UseWalkInAdjustment = false;
         Cart.Clear();
         ClearSearchDraft();
         SaleNotes = string.Empty;
@@ -1085,13 +1107,25 @@ public sealed partial class PosViewModel : ObservableObject
         !HasInvalidCartLines &&
         (!RequiresPrescription || !string.IsNullOrWhiteSpace(PrescriptionReference));
 
-    private void OpenPayment()
+    private async Task OpenPaymentAsync()
     {
         if (!CanOpenPayment())
         {
             return;
         }
 
+        UseWalkInAdjustment = false;
+        _walkInAdjustmentEnabled = false;
+        try
+        {
+            _walkInAdjustmentEnabled = await _pos.GetWalkInAdjustmentEnabledAsync();
+        }
+        catch (Exception exception)
+        {
+            StatusMessage = exception.Message;
+        }
+
+        if (!CanOpenPayment()) return;
         PrintInvoiceAfterPayment = false;
         FillSingleCashToTotal();
         RaisePaymentState();
@@ -1108,6 +1142,12 @@ public sealed partial class PosViewModel : ObservableObject
             HasInvalidCartLines ||
             Payments.Any(x => x.Amount <= 0m) ||
             PaymentTotal < EstimatedGrandTotal)
+        {
+            return false;
+        }
+
+        if (UseWalkInAdjustment && (!CanAdjustWalkIn || PaymentTotal < EstimatedGrandTotal ||
+            PaymentTotal > 999_999_999_999m || EstimatedGrandTotal <= 0m))
         {
             return false;
         }
@@ -1149,7 +1189,7 @@ public sealed partial class PosViewModel : ObservableObject
         }
 
         var tenantId = _session.Current?.TenantId;
-        if (!string.IsNullOrWhiteSpace(tenantId))
+        if (_syncStore is not null && !string.IsNullOrWhiteSpace(tenantId))
         {
             var remote = await _syncStore.GetRemoteRecordsAsync(tenantId, "inventory", 5000);
             var localIds = Cart.Select(x => x.Product.Id).ToHashSet(StringComparer.Ordinal);
@@ -1222,7 +1262,8 @@ public sealed partial class PosViewModel : ObservableObject
                     Payments.Select(x => new PosPaymentRequest(
                         x.Method,
                         x.Amount,
-                        x.Reference)).ToList()));
+                        x.Reference)).ToList(),
+                    WalkInTotal: UseWalkInAdjustment ? PaymentInvoiceTotal : null));
 
             completedSale = sale;
             LastSale = sale;
@@ -1244,6 +1285,7 @@ public sealed partial class PosViewModel : ObservableObject
                 UntrackCartLine(item);
             }
 
+            UseWalkInAdjustment = false;
             Cart.Clear();
             ClearSearchDraft();
             SaleNotes = string.Empty;
@@ -1425,8 +1467,15 @@ public sealed partial class PosViewModel : ObservableObject
         SetCashToTotalCommand.NotifyCanExecuteChanged();
     }
 
+    partial void OnUseWalkInAdjustmentChanged(bool value) => RaisePaymentState();
+
     private void RaisePaymentState()
     {
+        if (UseWalkInAdjustment && !CanAdjustWalkIn)
+            UseWalkInAdjustment = false;
+        OnPropertyChanged(nameof(CanAdjustWalkIn));
+        OnPropertyChanged(nameof(PaymentInvoiceTotal));
+        OnPropertyChanged(nameof(OriginalInvoiceTotalText));
         OnPropertyChanged(nameof(PaymentTotal));
         OnPropertyChanged(nameof(CreditTotal));
         OnPropertyChanged(nameof(DueAmount));

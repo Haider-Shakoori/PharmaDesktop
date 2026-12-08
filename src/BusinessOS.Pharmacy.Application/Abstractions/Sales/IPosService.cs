@@ -2,6 +2,8 @@ namespace BusinessOS.Pharmacy.Application.Abstractions.Sales;
 
 public interface IPosService
 {
+    Task<bool> GetWalkInAdjustmentEnabledAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult(false);
     Task<PosReferenceData> GetReferenceDataAsync(
         CancellationToken cancellationToken = default);
 

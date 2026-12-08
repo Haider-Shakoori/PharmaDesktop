@@ -12,6 +12,7 @@
         Background="{DynamicResource SurfaceMutedBrush}"
         PreviewKeyDown="OnPreviewKeyDown">
     <Window.Resources>
+        <BooleanToVisibilityConverter x:Key="WalkInVisibility" />
         <SolidColorBrush x:Key="PayTeal" Color="{DynamicResource PosPrimaryColor}" />
         <SolidColorBrush x:Key="PayTealSoft" Color="{DynamicResource PosPrimarySoftColor}" />
         <SolidColorBrush x:Key="PaySlate" Color="{DynamicResource TextPrimaryColor}" />
@@ -84,7 +85,7 @@
                         <StackPanel>
                             <TextBlock Text="Amount due"
                                        Style="{StaticResource PaymentLabel}" />
-                            <TextBlock Text="{Binding EstimatedGrandTotal, StringFormat=AFN {0:N2}}"
+                            <TextBlock Text="{Binding PaymentInvoiceTotal, StringFormat=AFN {0:N2}}"
                                        FontSize="30"
                                        FontWeight="Black"
                                        Foreground="{DynamicResource TextPrimaryBrush}"
@@ -222,6 +223,12 @@
                                 </DataTemplate>
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
+
+                        <StackPanel Margin="0,8,0,8"
+                                    Visibility="{Binding CanAdjustWalkIn, Converter={StaticResource WalkInVisibility}}">
+                            <CheckBox Content="{Binding WalkInAdjustmentLabel}" IsChecked="{Binding UseWalkInAdjustment}" />
+                            <TextBlock Text="{Binding OriginalInvoiceTotalText}" Style="{StaticResource PaymentLabel}" Margin="0,4,0,0" />
+                        </StackPanel>
 
                         <Grid Margin="0,3,0,0">
                             <Grid.ColumnDefinitions>
