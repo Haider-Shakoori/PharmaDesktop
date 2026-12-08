@@ -90,11 +90,31 @@ public sealed class CloudSyncClient : ICloudSyncTransport, IDisposable
             envelope.ServerTime);
     }
 
-    public async Task<IReadOnlyList<CloudSyncPushAcknowledgement>> PushAsync(
+    public Task<IReadOnlyList<CloudSyncPushAcknowledgement>> PushAsync(
         string accessToken,
         IReadOnlyList<CloudSyncOutboxItem> events,
+        CancellationToken cancellationToken = default) =>
+        PushCoreAsync(accessToken, events, null, cancellationToken);
+
+    public async Task<CloudSyncPushAcknowledgement> PushPurchaseCommandAsync(
+        string accessToken, NativePurchaseCommand command,
         CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(command);
+        var results = await PushCoreAsync(accessToken, [command.Event], command.ScopeRevision, cancellationToken);
+        if (results.Count != 1 || results[0].IdempotencyKey != command.Event.IdempotencyKey ||
+            (results[0].Status == "accepted" && string.IsNullOrWhiteSpace(results[0].ServerId)))
+            throw new CloudSyncTransportException("Unknown purchase command acknowledgement. Retain the original request.", true);
+        return results[0];
+    }
+
+    private async Task<IReadOnlyList<CloudSyncPushAcknowledgement>> PushCoreAsync(
+        string accessToken, IReadOnlyList<CloudSyncOutboxItem> events,
+        string? purchaseScopeRevision, CancellationToken cancellationToken)
+    {
+        if (events.Any(x => x.EventType is "purchase.return.v1" or "purchase.correction.v1") &&
+            (purchaseScopeRevision is null || events.Count != 1))
+            throw new CloudSyncTransportException("Purchase command requires an explicit current branch scope.", true);
         if (events.Count == 0)
             return [];
 
@@ -116,6 +136,8 @@ public sealed class CloudSyncClient : ICloudSyncTransport, IDisposable
             HttpMethod.Post,
             _options.PushPath,
             accessToken);
+        if (purchaseScopeRevision is not null)
+            request.Headers.Add("X-Darmaltoon-Branch-Scope", purchaseScopeRevision);
         request.Content = JsonContent.Create(
             new PushRequest(payloadEvents),
             options: JsonOptions);
