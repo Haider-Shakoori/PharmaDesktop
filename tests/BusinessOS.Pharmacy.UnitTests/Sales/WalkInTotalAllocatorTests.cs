@@ -42,4 +42,24 @@ public sealed class WalkInTotalAllocatorTests
         Assert.Equal(new[] { 499999999999.5m, 499999999999.5m }, result.ToArray());
         Assert.Equal(999999999999m, result.Sum());
     }
+
+    [Fact]
+    public void Proportional_allocations_preserve_exact_total_across_many_small_invoices()
+    {
+        var random = new Random(20261208);
+        for (var trial = 0; trial < 200; trial++)
+        {
+            var weights = Enumerable.Range(0, random.Next(1, 30))
+                .Select(_ => random.Next(1, 1000000) / 10000m).ToArray();
+            var extra = random.Next(0, 10000000) / 10000m;
+            var result = WalkInTotalAllocator.Distribute(weights, extra);
+            Assert.Equal(weights.Length, result.Count);
+            Assert.Equal(extra, result.Sum());
+            Assert.All(result, amount =>
+            {
+                Assert.True(amount >= 0m);
+                Assert.Equal(amount, decimal.Round(amount, 4));
+            });
+        }
+    }
 }
