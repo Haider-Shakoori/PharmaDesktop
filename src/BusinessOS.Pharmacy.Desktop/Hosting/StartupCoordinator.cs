@@ -31,6 +31,12 @@ public sealed class StartupCoordinator
     public async Task StartAsync(Func<CancellationToken, Task> startHost, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(startHost);
+#if DARMALTOON_BRANCH_ASSIGNMENT_PREVIEW
+        // A staging build must never fall through to the tenant-wide host.
+        // The operational data/sync registrations are not ready for branch authority.
+        await StartBranchAssignmentAsync(cancellationToken);
+        return;
+#else
         if (StandaloneSetupStartup.ShouldHandle(_services, _networkConfiguration))
         {
             if (!await StandaloneSetupStartup.RunAsync(_services, _networkConfiguration, cancellationToken))
@@ -49,7 +55,60 @@ public sealed class StartupCoordinator
         }
 
         await StartDatabaseOwnerAsync(startHost, cancellationToken);
+#endif
     }
+
+#if DARMALTOON_BRANCH_ASSIGNMENT_PREVIEW
+    private async Task StartBranchAssignmentAsync(CancellationToken ct)
+    {
+        var app = System.Windows.Application.Current;
+        app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+        BusinessOS.Pharmacy.Application.Abstractions.Authentication.IUserSessionService? session = null;
+        try
+        {
+            if (_networkConfiguration.Mode == DeploymentMode.Client ||
+                _services.GetService<StandaloneCloudIsolation>() is not null ||
+                StandaloneSetupStartup.ShouldHandle(_services, _networkConfiguration))
+                throw new InvalidOperationException("Use an activated connected test installation for branch selection.");
+
+            // This entry deliberately does not initialize a local database, start
+            // hosted workers, start the LAN service, or open MainWindow.
+            var entitlement = await _services.GetRequiredService<ILicenseService>().GetCachedEntitlementAsync(ct);
+            if (entitlement is null)
+                throw new InvalidOperationException("A verified connected test activation is required.");
+
+            var login = _services.GetRequiredService<LoginViewModel>();
+            login.AllowOfflineSignIn = false;
+            var loginWindow = new LoginWindow(login);
+            if (loginWindow.ShowDialog() != true) return;
+
+            session = _services.GetRequiredService<BusinessOS.Pharmacy.Application.Abstractions.Authentication.IUserSessionService>();
+            if (session.Current is null)
+                throw new InvalidOperationException("A current signed pharmacy session is required.");
+
+            using var http = new System.Net.Http.HttpClient(new System.Net.Http.HttpClientHandler
+            {
+                AllowAutoRedirect = false,
+                UseCookies = false,
+            }) { Timeout = TimeSpan.FromSeconds(12) };
+            var catalog = new DesktopBranchCatalogClient(http,
+                _services.GetRequiredService<IUserSessionStore>(),
+                _services.GetRequiredService<ISignedDesktopSessionVerifier>());
+            BranchAssignmentPreview.Show(catalog, _networkConfiguration.InitialUiLanguageCode);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch
+        {
+            MessageBox.Show("Branch access could not be verified. The unrestricted pharmacy workspace will not be opened.",
+                "Darmaltoon", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        finally
+        {
+            try { if (session is not null) await session.LogoutAsync(CancellationToken.None); }
+            finally { app.Shutdown(); }
+        }
+    }
+#endif
 
     private async Task StartStandaloneAsync(Func<CancellationToken, Task> startHost, CancellationToken ct)
     {

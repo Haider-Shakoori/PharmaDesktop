@@ -2,7 +2,7 @@ name: desktop-ci
 
 on:
   push:
-    branches: [main, "feat/**", "fix/**", feature/multi-branch-management-v2-desktop, "feature/multi-branch-management-v2-desktop"]
+    branches: [main, "feat/**", "fix/**", "feature/multi-branch-management-v2-desktop"]
   pull_request:
     branches: [main]
 

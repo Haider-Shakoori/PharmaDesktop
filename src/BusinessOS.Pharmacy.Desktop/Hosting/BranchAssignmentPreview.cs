@@ -27,6 +27,11 @@ internal static class BranchAssignmentPreview
             Timeout = TimeSpan.FromSeconds(12),
         };
         var client = new DesktopBranchCatalogClient(http, sessionStore, verifier);
+        Show(client);
+    }
+
+    internal static void Show(DesktopBranchCatalogClient client, string? languageCode = null)
+    {
         var window = new Window
         {
             Title = "Darmaltoon",
@@ -42,7 +47,7 @@ internal static class BranchAssignmentPreview
         {
             ItemsSource = UiLanguageCatalog.All,
             DisplayMemberPath = nameof(UiLanguage.DisplayName),
-            SelectedIndex = 0,
+            SelectedItem = UiLanguageCatalog.Resolve(languageCode),
             Margin = new Thickness(0, 0, 0, 12),
         };
         var heading = new TextBlock { FontSize = 23, TextWrapping = TextWrapping.Wrap };

@@ -131,3 +131,7 @@ review bytes, normalizing decimal scale without changing amounts.
 The earlier outstanding items for approval issuance and its live adapter are
 implemented at these explicit entry points. Administrator review UI and normal
 host registration remain part of the unfinished Desktop workflow integration.
+
+## Batch 7A — authenticated startup checkpoint
+
+The dedicated `BranchAssignmentPreview` configuration now routes normal launch through verified cached connected activation, the existing staff login and the session-bound scoped catalog selector. The branch-only entry never initializes an operational database or starts the host, sync worker, LAN service or unrestricted MainWindow. Client terminals and isolated standalone v2 installations are rejected in this build. Normal Release configuration is unchanged. The selected catalog is invalidated on refresh/close; closing the signed-in staging entry logs out. The command-line metadata preview remains a separate developer entry. This is a guarded startup foundation, not operational branch switching. Operational database services and actual branch writes remain Batch 7B/7C gates. Practical testing is deferred until final acceptance.
