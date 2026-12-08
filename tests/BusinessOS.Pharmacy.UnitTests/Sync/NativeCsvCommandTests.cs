@@ -24,4 +24,19 @@ public sealed class NativeCsvCommandTests
         Assert.Throws<ArgumentException>(() => NativeCsvCommand.ValidateScope("wrong", "medicines", null));
         NativeCsvCommand.ValidateScope(revision, "inventory", "01ARZ3NDEKTSV4RRFFQ69G5FAV");
     }
+
+    [Fact]
+    public void Rejects_tampered_retained_csv_identity_and_scope()
+    {
+        var command = NativeCsvCommand.Create("tenant", "1", new string('a', 64),
+            Guid.NewGuid(), "medicines", null, "medicine_code,brand_name\r\nM1,Sample\r\n",
+            DateTimeOffset.UtcNow);
+        Assert.Throws<InvalidOperationException>(() =>
+            NativeCsvCommand.Restore(command.Event with { ActorUserId = "2" }));
+        Assert.Throws<InvalidOperationException>(() =>
+            NativeCsvCommand.Restore(command.Event with { IdempotencyKey = Guid.NewGuid().ToString() }));
+        Assert.Throws<ArgumentException>(() =>
+            NativeCsvCommand.Create("tenant", "1", new string('a', 64),
+                Guid.NewGuid(), "medicines", null, new string('د', 24001), DateTimeOffset.UtcNow));
+    }
 }
