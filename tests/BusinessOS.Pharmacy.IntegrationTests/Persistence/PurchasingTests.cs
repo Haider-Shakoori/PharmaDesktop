@@ -1018,6 +1018,21 @@ public sealed class PurchasingTests
                 await Assert.ThrowsAsync<InvalidOperationException>(() => purchasing.UpdatePurchaseDraftAsync(edit));
                 await Assert.ThrowsAsync<InvalidOperationException>(() =>
                     purchasing.UpdatePurchaseDraftAsync(edit with { OrderId = orderId }));
+                var post = new CompleteCorrectionDraftRequest(result, edited.Lines,
+                    [new CompletePurchaseLineRequest(medicine, 4m, 25m, 5m, 2m, "CORRECTION-LOT", new DateOnly(2035, 1, 1), 30m)],
+                    Guid.NewGuid().ToString());
+                await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                    purchasing.CompleteCorrectionDraftAsync(post with { ExpectedLines = draft.Lines }));
+                Assert.Equal(result, await purchasing.CompleteCorrectionDraftAsync(post));
+                Assert.Equal(result, await purchasing.CompleteCorrectionDraftAsync(post));
+                await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                    purchasing.CompleteCorrectionDraftAsync(post with { IdempotencyKey = Guid.NewGuid().ToString() }));
+                var posted = (await purchasing.GetOrderAsync(result))!;
+                Assert.Equal("received", posted.Order.Status);
+                Assert.Equal(4m, Assert.Single(posted.Lines).ReceivedQuantity);
+                Assert.Equal(97m, Assert.Single(posted.Invoices).BalanceDue);
+                Assert.Equal(4m, Assert.Single(Assert.Single(posted.Receipts).Lines).ReceivedQuantity);
+                Assert.Contains(orderId, posted.Notes!);
             }
             else Assert.Equal(command.IdempotencyKey, result);
             var paths = provider.GetRequiredService<ApplicationPaths>();

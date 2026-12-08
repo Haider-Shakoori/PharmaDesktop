@@ -12,6 +12,8 @@ public sealed partial class PurchasingViewModel
     [ObservableProperty] private bool createCorrectionDraft = true;
     [ObservableProperty] private bool confirmCorrection;
     [ObservableProperty] private bool hasCorrectionDraft;
+    [ObservableProperty] private bool confirmCorrectionPosting;
+    private CompleteCorrectionDraftRequest? _pendingCorrectionPosting;
     [ObservableProperty] private PurchaseMedicineReferenceItem? correctionMedicine;
     private ReversePostedPurchaseRequest? _correctionRequest;
     private PurchaseOrderDetail? _editingCorrection;
@@ -20,6 +22,7 @@ public sealed partial class PurchasingViewModel
     public IAsyncRelayCommand ReversePostedPurchaseCommand { get; }
     public IAsyncRelayCommand LoadCorrectionDraftCommand { get; }
     public IAsyncRelayCommand SaveCorrectionDraftCommand { get; }
+    public IAsyncRelayCommand PostCorrectionDraftCommand { get; }
     public IRelayCommand AddCorrectionLineCommand { get; }
     public IRelayCommand<CorrectionLine> RemoveCorrectionLineCommand { get; }
 
@@ -38,6 +41,12 @@ public sealed partial class PurchasingViewModel
     public string CorrectionCostLabel => Translate("Unit cost", "قیمت خرید", "د پېرود بیه");
     public string CorrectionDiscountLabel => Translate("Discount", "تخفیف", "تخفیف");
     public string CorrectionLandedLabel => Translate("Landed cost", "هزینه جانبی", "اضافي لګښت");
+    public string CorrectionBatchLabel => Translate("Batch number (optional)", "شماره بچ (اختیاری)", "د بچ شمېره (اختیاري)");
+    public string CorrectionExpiryLabel => Translate("Expiry (yyyy-MM-dd)", "انقضا (yyyy-MM-dd)", "د ختمېدو نېټه (yyyy-MM-dd)");
+    public string CorrectionPriceLabel => Translate("Sale price (optional)", "قیمت فروش (اختیاری)", "د پلور بیه (اختیاري)");
+    public string CorrectionPostHint => Translate("Save corrected lines first, enter receipt details, and post as an unpaid purchase at the original location.", "ابتدا اقلام اصلاح‌شده را ذخیره کنید، جزئیات رسید را وارد و خرید نسیه را در مکان اصلی ثبت کنید.", "لومړی سم شوي توکي خوندي کړئ، د رسید جزیات ولیکئ او ناتادیه پېرود په اصلي ځای کې ثبت کړئ.");
+    public string CorrectionPostConfirmLabel => Translate("I confirm corrected stock and supplier debt", "موجودی و بدهی اصلاح‌شده را تأیید می‌کنم", "سم شوی زېرمتون او پور تاییدوم");
+    public string CorrectionPostLabel => Translate("Post corrected purchase", "ثبت خرید اصلاح‌شده", "سم شوی پېرود ثبت کړئ");
 
     private bool CanReversePostedPurchase() => !IsBusy && SelectedOrder?.Status == "received" &&
         !string.IsNullOrWhiteSpace(CorrectionReason) && ConfirmCorrection &&
@@ -47,6 +56,9 @@ public sealed partial class PurchasingViewModel
         _permissions.HasPermission("purchases.manage");
     private bool CanSaveCorrectionDraft() => CanLoadCorrectionDraft() && HasCorrectionDraft &&
         _editingCorrection?.Order.Id == SelectedOrder?.Id && CorrectionLines.Count > 0;
+    private bool CanPostCorrectionDraft() => CanSaveCorrectionDraft() && ConfirmCorrectionPosting &&
+        _permissions.HasPermission("inventory.adjust") && _permissions.HasPermission("accounting.manage");
+    partial void OnConfirmCorrectionPostingChanged(bool value) => NotifyCorrectionCommands();
     partial void OnCorrectionReasonChanged(string value) => NotifyCorrectionCommands();
     partial void OnConfirmCorrectionChanged(bool value) => NotifyCorrectionCommands();
     partial void OnCreateCorrectionDraftChanged(bool value) => NotifyCorrectionCommands();
@@ -58,6 +70,7 @@ public sealed partial class PurchasingViewModel
         ReversePostedPurchaseCommand?.NotifyCanExecuteChanged();
         LoadCorrectionDraftCommand?.NotifyCanExecuteChanged();
         SaveCorrectionDraftCommand?.NotifyCanExecuteChanged();
+        PostCorrectionDraftCommand?.NotifyCanExecuteChanged();
         AddCorrectionLineCommand?.NotifyCanExecuteChanged();
         RemoveCorrectionLineCommand?.NotifyCanExecuteChanged();
     }
@@ -66,6 +79,8 @@ public sealed partial class PurchasingViewModel
     {
         _editingCorrection = null;
         _correctionRequest = null;
+        _pendingCorrectionPosting = null;
+        ConfirmCorrectionPosting = false;
         CorrectionLines.Clear();
         HasCorrectionDraft = false;
         CorrectionMedicine = null;
@@ -116,6 +131,8 @@ public sealed partial class PurchasingViewModel
     private void PopulateCorrectionDraft(PurchaseOrderDetail draft)
     {
         _editingCorrection = draft;
+        _pendingCorrectionPosting = null;
+        ConfirmCorrectionPosting = false;
         CorrectionLines.Clear();
         foreach (var line in draft.Lines)
             CorrectionLines.Add(new CorrectionLine(line.MedicineId, line.Description, line.OrderedQuantity,
@@ -150,13 +167,36 @@ public sealed partial class PurchasingViewModel
             StatusMessage = Translate("Purchase draft saved.", "پیش‌نویس خرید ذخیره شد.", "د پېرود مسوده خوندي شوه.");
         });
     }
+    private async Task PostCorrectionDraftAsync()
+    {
+        if (!CanPostCorrectionDraft()) return;
+        var draft = _editingCorrection!;
+        await ExecuteBusyAsync(async () =>
+        {
+            var lines = CorrectionLines.Select(x => x.ToReceiptRequest()).ToArray();
+            var key = _pendingCorrectionPosting?.IdempotencyKey ?? Guid.NewGuid().ToString();
+            if (_pendingCorrectionPosting is not null &&
+                !_pendingCorrectionPosting.Lines.SequenceEqual(lines))
+                throw new InvalidOperationException("Retry the original posting or reload the draft.");
+            var command = new CompleteCorrectionDraftRequest(draft.Order.Id, draft.Lines, lines, key);
+            _pendingCorrectionPosting = command;
+            var id = await _purchasing.CompleteCorrectionDraftAsync(command);
+            ResetCorrectionSelection();
+            await RefreshSelectedOrderAsync(id);
+            await LoadSupplierSummaryAsync();
+            StatusMessage = Translate("Corrected purchase posted.", "خرید اصلاح‌شده ثبت شد.", "سم شوی پېرود ثبت شو.");
+        });
+    }
+
     private void NotifyCorrectionLanguage()
     {
         foreach (var property in new[] { nameof(CorrectionTitle), nameof(CorrectionHint), nameof(CorrectionReasonLabel),
             nameof(CorrectionDraftLabel), nameof(CorrectionConfirmLabel), nameof(CorrectionReverseLabel),
             nameof(CorrectionEditLabel), nameof(CorrectionSaveLabel), nameof(CorrectionAddLabel), nameof(CorrectionRemoveLabel),
             nameof(CorrectionMedicineLabel), nameof(CorrectionQuantityLabel), nameof(CorrectionCostLabel),
-            nameof(CorrectionDiscountLabel), nameof(CorrectionLandedLabel) }) OnPropertyChanged(property);
+            nameof(CorrectionDiscountLabel), nameof(CorrectionLandedLabel), nameof(CorrectionBatchLabel),
+            nameof(CorrectionExpiryLabel), nameof(CorrectionPriceLabel), nameof(CorrectionPostHint),
+            nameof(CorrectionPostConfirmLabel), nameof(CorrectionPostLabel) }) OnPropertyChanged(property);
     }
 
     public sealed class CorrectionLine(string medicineId, string medicine, decimal quantity, decimal cost, decimal discount, decimal landed)
@@ -167,7 +207,13 @@ public sealed partial class PurchasingViewModel
         public string Cost { get; set; } = cost.ToString("0.####", CultureInfo.InvariantCulture);
         public string Discount { get; set; } = discount.ToString("0.####", CultureInfo.InvariantCulture);
         public string Landed { get; set; } = landed.ToString("0.####", CultureInfo.InvariantCulture);
+        public string Batch { get; set; } = "";
+        public string Expiry { get; set; } = "";
+        public string SalePrice { get; set; } = "";
         public CreatePurchaseOrderLineRequest ToRequest() => new(MedicineId, Parse(Quantity), Parse(Cost), Parse(Discount), Parse(Landed));
+        public CompletePurchaseLineRequest ToReceiptRequest() => new(MedicineId, Parse(Quantity), Parse(Cost),
+            Parse(Discount), Parse(Landed), string.IsNullOrWhiteSpace(Batch) ? null : Batch.Trim(),
+            ParseOptionalDate(Expiry, "Expiry date"), string.IsNullOrWhiteSpace(SalePrice) ? null : Parse(SalePrice));
         private static decimal Parse(string text) =>
             decimal.TryParse(text, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var result)
                 ? result : throw new ArgumentException("Enter a valid non-negative decimal using a decimal point.");

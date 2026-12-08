@@ -152,6 +152,7 @@ public sealed partial class PurchasingViewModel : ObservableObject
         ReversePostedPurchaseCommand = new AsyncRelayCommand(ReversePostedPurchaseAsync, CanReversePostedPurchase);
         LoadCorrectionDraftCommand = new AsyncRelayCommand(LoadCorrectionDraftAsync, CanLoadCorrectionDraft);
         SaveCorrectionDraftCommand = new AsyncRelayCommand(SaveCorrectionDraftAsync, CanSaveCorrectionDraft);
+        PostCorrectionDraftCommand = new AsyncRelayCommand(PostCorrectionDraftAsync, CanPostCorrectionDraft);
         AddCorrectionLineCommand = new RelayCommand(AddCorrectionLine, () => !IsBusy && HasCorrectionDraft && CorrectionMedicine is not null);
         RemoveCorrectionLineCommand = new RelayCommand<CorrectionLine>(RemoveCorrectionLine, line => !IsBusy && HasCorrectionDraft && line is not null);
     }
