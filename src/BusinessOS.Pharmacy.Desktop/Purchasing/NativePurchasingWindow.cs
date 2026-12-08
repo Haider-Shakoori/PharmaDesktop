@@ -14,6 +14,12 @@ internal sealed class NativePurchasingWindow : Window
     private readonly StackPanel form = new() { Margin = new Thickness(16) };
     private readonly ComboBox locations = new() { DisplayMemberPath = "Label" };
     private readonly ComboBox corrections = new() { DisplayMemberPath = "Label" };
+    private readonly ComboBox drafts = new() { DisplayMemberPath = "Label" };
+    private readonly ComboBox draftMedicine = new() { DisplayMemberPath = "Label", IsTextSearchEnabled = true };
+    private readonly StackPanel draftEditor = new();
+    private readonly DatePicker draftDue = new();
+    private readonly List<DraftRow> draftRows = [];
+    private NativePurchasingSnapshot? purchasingSnapshot;
     private readonly ComboBox returns = new() { DisplayMemberPath = "Label" };
     private readonly TextBox quantity = new() { Text = "1" };
     private readonly CheckBox refundable = new();
@@ -44,6 +50,15 @@ internal sealed class NativePurchasingWindow : Window
         AddLabel(t("Unpaid posted purchase correction", "اصلاح خرید ثبت‌شده پرداخت‌نشده", "د ناتادیه ثبت شوي پېرود سمون"));
         form.Children.Add(corrections);
         AddButton(t("Reverse and create linked draft", "برگشت و ایجاد پیش‌نویس مرتبط", "بېرته ګرځول او تړلې مسوده جوړول"), CorrectAsync);
+        AddLabel(t("Edit linked replacement draft", "ویرایش پیش‌نویس جایگزین", "تړلې بدیله مسوده سمه کړئ"));
+        form.Children.Add(drafts);
+        form.Children.Add(draftEditor);
+        AddLabel(t("Add medicine from server catalog", "افزودن دوا از فهرست سرور", "د سرور له لېست څخه درمل ورزیات کړئ"));
+        form.Children.Add(draftMedicine);
+        AddButton(t("Add line", "افزودن قلم", "توکی ورزیات کړئ"), AddDraftMedicineAsync);
+        AddLabel(t("Supplier due date", "تاریخ سررسید تأمین‌کننده", "د عرضه کوونکي د پور نېټه"));
+        form.Children.Add(draftDue);
+        AddButton(t("Post corrected purchase", "ثبت خرید اصلاح‌شده", "سم شوی پېرود ثبت کړئ"), CompleteDraftAsync);
         AddLabel(t("Supplier return candidate", "قلم مرجوعی تأمین‌کننده", "عرضه کوونکي ته د بېرته ورکولو توکی"));
         form.Children.Add(returns);
         AddLabel(t("Quantity", "مقدار", "مقدار"));
@@ -69,6 +84,7 @@ internal sealed class NativePurchasingWindow : Window
         form.Children.Add(status);
 
         locations.SelectionChanged += (_, _) => ClearPurchases();
+        drafts.SelectionChanged += (_, _) => PopulateDraft();
         returns.SelectionChanged += (_, _) => ClearPreview();
         quantity.TextChanged += (_, _) => ClearPreview();
         refundable.Checked += (_, _) => ClearPreview();
@@ -112,8 +128,14 @@ internal sealed class NativePurchasingWindow : Window
 
     private void ClearPurchases()
     {
+        purchasingSnapshot = null;
         corrections.ItemsSource = null;
         returns.ItemsSource = null;
+        drafts.ItemsSource = null;
+        draftMedicine.ItemsSource = null;
+        draftRows.Clear();
+        draftEditor.Children.Clear();
+        draftDue.SelectedDate = null;
         ClearPreview();
     }
 
@@ -131,8 +153,100 @@ internal sealed class NativePurchasingWindow : Window
             ?? throw new InvalidOperationException(t("Select a server location.", "محل سرور را انتخاب کنید.", "د سرور ځای وټاکئ."));
         ClearPurchases();
         var snapshot = await workspace.ReadPurchasingAsync(location.Id);
+        purchasingSnapshot = snapshot;
         corrections.ItemsSource = snapshot.Corrections;
         returns.ItemsSource = snapshot.Returns;
+        drafts.ItemsSource = snapshot.Drafts;
+        draftMedicine.ItemsSource = snapshot.Medicines;
+    }
+
+    private sealed class DraftRow(NativeCorrectionDraftLine line, StackPanel panel)
+    {
+        public NativeCorrectionDraftLine Line { get; } = line;
+        public StackPanel Panel { get; } = panel;
+        public TextBox Quantity { get; } = new();
+        public TextBox Cost { get; } = new();
+        public TextBox Discount { get; } = new();
+        public TextBox Landed { get; } = new();
+        public TextBox Batch { get; } = new() { MaxLength = 120 };
+        public TextBox Manufactured { get; } = new();
+        public TextBox Expiry { get; } = new();
+        public TextBox SalePrice { get; } = new();
+    }
+
+    private void PopulateDraft()
+    {
+        draftRows.Clear();
+        draftEditor.Children.Clear();
+        draftDue.SelectedDate = purchasingSnapshot?.BusinessDate?.ToDateTime(TimeOnly.MinValue);
+        if (drafts.SelectedItem is not NativeCorrectionDraft draft) return;
+        foreach (var line in draft.ExpectedLines) AddDraftRow(line);
+    }
+
+    private void AddDraftRow(NativeCorrectionDraftLine line)
+    {
+        var panel = new StackPanel { Margin = new Thickness(0, 8, 0, 12) };
+        var row = new DraftRow(line, panel);
+        panel.Children.Add(new TextBlock { Text = line.Description, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
+        void Field(string label, TextBox box, string value)
+        {
+            panel.Children.Add(new TextBlock { Text = label, Margin = new Thickness(0, 4, 0, 2) });
+            box.Text = value;
+            panel.Children.Add(box);
+        }
+        string Number(decimal n) => n.ToString("0.####", CultureInfo.InvariantCulture);
+        Field(t("Quantity", "مقدار", "مقدار"), row.Quantity, Number(line.Quantity));
+        Field(t("Unit cost", "قیمت خرید", "د پېرود بیه"), row.Cost, Number(line.Cost));
+        Field(t("Discount", "تخفیف", "تخفیف"), row.Discount, Number(line.Discount));
+        Field(t("Landed cost", "هزینه جانبی", "اضافي لګښت"), row.Landed, Number(line.Landed));
+        Field(t("Batch (optional)", "بچ (اختیاری)", "بچ (اختیاري)"), row.Batch, line.BatchNumber ?? "");
+        Field(t("Manufacture date (yyyy-MM-dd, optional)", "تاریخ تولید (اختیاری)", "د جوړېدو نېټه (اختیاري)"), row.Manufactured, "");
+        Field(t("Expiry date (yyyy-MM-dd)", "تاریخ انقضا (yyyy-MM-dd)", "د ختمېدو نېټه (yyyy-MM-dd)"), row.Expiry, "");
+        Field(t("Sale price (optional)", "قیمت فروش (اختیاری)", "د پلور بیه (اختیاري)"), row.SalePrice, "");
+        var remove = new Button { Content = t("Remove line", "حذف قلم", "توکی لرې کړئ"), Margin = new Thickness(0, 6, 0, 0) };
+        remove.Click += (_, _) => { draftRows.Remove(row); draftEditor.Children.Remove(panel); };
+        panel.Children.Add(remove);
+        draftRows.Add(row);
+        draftEditor.Children.Add(panel);
+    }
+
+    private Task AddDraftMedicineAsync()
+    {
+        if (drafts.SelectedItem is not NativeCorrectionDraft ||
+            draftMedicine.SelectedItem is not NativeCorrectionMedicine medicine)
+            throw new InvalidOperationException("Select a replacement draft and server medicine.");
+        if (draftRows.Any(x => x.Line.MedicineId == medicine.Id))
+            throw new InvalidOperationException("Medicine already exists in the draft.");
+        AddDraftRow(new NativeCorrectionDraftLine("", medicine.Id, medicine.Label, 1m, 0m, 0m, 0m));
+        return Task.CompletedTask;
+    }
+
+    private static DateOnly? OptionalDate(string text) =>
+        string.IsNullOrWhiteSpace(text) ? null :
+        DateOnly.TryParseExact(text.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var value)
+            ? value : throw new ArgumentException("Enter a valid date as yyyy-MM-dd.");
+
+    private async Task CompleteDraftAsync()
+    {
+        var draft = drafts.SelectedItem as NativeCorrectionDraft
+            ?? throw new InvalidOperationException("Select a linked replacement draft.");
+        var snapshot = purchasingSnapshot ?? throw new InvalidOperationException("Refresh purchasing records.");
+        if (draftDue.SelectedDate is not DateTime due || draftRows.Count == 0)
+            throw new InvalidOperationException("Enter the due date and at least one receipt line.");
+        var lines = draftRows.Select(row => row.Line with
+        {
+            Quantity = Amount(row.Quantity.Text), Cost = Amount(row.Cost.Text),
+            Discount = Amount(row.Discount.Text), Landed = Amount(row.Landed.Text),
+            BatchNumber = string.IsNullOrWhiteSpace(row.Batch.Text) ? null : row.Batch.Text.Trim(),
+            ManufacturedAt = OptionalDate(row.Manufactured.Text), ExpiresAt = OptionalDate(row.Expiry.Text),
+            SalePrice = string.IsNullOrWhiteSpace(row.SalePrice.Text) ? null : Amount(row.SalePrice.Text)
+        }).ToArray();
+        if (!Confirm(t("Post corrected stock and unpaid supplier invoice at the original location?",
+            "موجودی اصلاح‌شده و فاکتور پرداخت‌نشده را در محل اصلی ثبت کنید؟",
+            "سم شوی زېرمتون او ناتادیه بل په اصلي ځای کې ثبت شي؟"))) return;
+        var result = await workspace.CompleteCorrectionAsync(draft, lines, DateOnly.FromDateTime(due), snapshot.Revision);
+        ClearPurchases();
+        ShowOutcome(result.Status, result.ServerId);
     }
 
     private static decimal Amount(string text) =>
