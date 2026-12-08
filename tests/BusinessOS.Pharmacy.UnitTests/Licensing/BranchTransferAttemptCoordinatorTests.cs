@@ -248,8 +248,8 @@ public sealed class BranchTransferAttemptCoordinatorTests
 
         private DesktopBranchSelection Select(string branch, string revision)
         {
-            var selected = new DesktopBranchSelection(new DesktopBranchCatalog(State.User.TenantId, State.User.UserId, revision,
-                [new("branch-a", "A", "Main"), new("branch-b", "B", "Second")], [new("from", "branch-a"), new("to", "branch-b")]));
+            var selected = new DesktopBranchSelection(AuthenticatedBranchCatalogFixture.Bind(new DesktopBranchCatalog(State.User.TenantId, State.User.UserId, revision,
+                [new("branch-a", "A", "Main"), new("branch-b", "B", "Second")], [new("from", "branch-a"), new("to", "branch-b")]), State));
             selected.Select(branch);
             return selected;
         }

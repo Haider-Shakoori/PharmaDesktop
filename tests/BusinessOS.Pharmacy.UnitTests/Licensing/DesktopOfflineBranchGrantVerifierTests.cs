@@ -325,9 +325,10 @@ public sealed class DesktopOfflineBranchGrantVerifierTests
         var signed = new UserSessionSnapshot("12", "tenant-a", "activation-a", "device-a", "Fixture",
             "fixture@example.test", new HashSet<string>(), new HashSet<string>(), now.AddMinutes(-1), now.AddMinutes(10));
         var revision = new string('a', 64);
-        var selection = new DesktopBranchSelection(new DesktopBranchCatalog("tenant-a", "12", revision,
+        var selection = new DesktopBranchSelection(AuthenticatedBranchCatalogFixture.Bind(new DesktopBranchCatalog("tenant-a", "12", revision,
             new[] { new DesktopBranchChoice("branch-a", "A", "Main"), new DesktopBranchChoice("branch-b", "B", "Second") },
-            Array.Empty<DesktopBranchLocation>()));
+            Array.Empty<DesktopBranchLocation>()),
+            new DesktopSessionState("fixture-access", signed, now, now, null)));
         selection.Select("branch-a");
         using var http = new HttpClient(new CatalogHandler(request =>
         {
@@ -371,8 +372,9 @@ public sealed class DesktopOfflineBranchGrantVerifierTests
         var signed = new UserSessionSnapshot("12", "tenant-a", "activation-a", "device-a", "Fixture",
             "fixture@example.test", new HashSet<string>(), new HashSet<string>(), now.AddMinutes(-1), now.AddMinutes(10));
         var revision = new string('a', 64);
-        var selection = new DesktopBranchSelection(new DesktopBranchCatalog("tenant-a", "12", revision,
-            new[] { new DesktopBranchChoice("branch-a", "A", "Main") }, Array.Empty<DesktopBranchLocation>()));
+        var selection = new DesktopBranchSelection(AuthenticatedBranchCatalogFixture.Bind(new DesktopBranchCatalog("tenant-a", "12", revision,
+            new[] { new DesktopBranchChoice("branch-a", "A", "Main") }, Array.Empty<DesktopBranchLocation>()),
+            new DesktopSessionState("fixture-access", signed, now, now, null)));
         using var http = new HttpClient(new CatalogHandler(request =>
         {
             Assert.Equal("https://darmaltoon.com/api/v1/desktop/branches/branch-a/transfers/transfer-a", request.RequestUri!.AbsoluteUri);
@@ -401,9 +403,10 @@ public sealed class DesktopOfflineBranchGrantVerifierTests
         var signed = new UserSessionSnapshot("12", "tenant-a", "activation-a", "device-a", "Fixture",
             "fixture@example.test", new HashSet<string>(), new HashSet<string>(), now.AddMinutes(-1), now.AddMinutes(10));
         var revision = new string('a', 64);
-        var selection = new DesktopBranchSelection(new DesktopBranchCatalog("tenant-a", "12", revision,
+        var selection = new DesktopBranchSelection(AuthenticatedBranchCatalogFixture.Bind(new DesktopBranchCatalog("tenant-a", "12", revision,
             new[] { new DesktopBranchChoice("branch-a", "A", "Main"), new DesktopBranchChoice("branch-b", "B", "Second") },
-            new[] { new DesktopBranchLocation("loc-a", "branch-a"), new DesktopBranchLocation("loc-b", "branch-b") }));
+            new[] { new DesktopBranchLocation("loc-a", "branch-a"), new DesktopBranchLocation("loc-b", "branch-b") }),
+            new DesktopSessionState("fixture-access", signed, now, now, null)));
         selection.Select("branch-a");
         var calls = 0;
         using var http = new HttpClient(new AsyncCatalogHandler(async request =>

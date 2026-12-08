@@ -141,11 +141,9 @@ public sealed class BranchTransferAttemptCoordinator : IDisposable
     private async Task<Authenticated> AuthenticateAsync(DesktopBranchSelection selection, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(selection);
-        var selected = selection.Selected;
-        var stamp = selection.SelectionVersion;
+        var (branchId, stamp) = selection.Capture();
         var catalog = selection.Catalog;
-        if (selected is null || !ValidId(selected.Id) || !ValidRevision(catalog.Revision) ||
-            !catalog.Branches.Contains(selected))
+        if (!ValidId(branchId) || !ValidRevision(catalog.Revision))
             throw new UnauthorizedAccessException("Select a current assigned branch.");
 
         var active = await sessions.LoadAsync(ct) ?? throw new UnauthorizedAccessException("Sign in online for transfers.");
@@ -156,10 +154,11 @@ public sealed class BranchTransferAttemptCoordinator : IDisposable
         if (!ValidId(user.TenantId) || !ValidId(user.UserId) || !ValidId(user.ActivationId) || !ValidId(user.DeviceId) ||
             user.TenantId != catalog.TenantId || user.UserId != catalog.UserId || !SamePrincipal(user, active.User) ||
             user.IssuedAt > now.AddMinutes(2) || user.ExpiresAt <= now ||
-            selection.SelectionVersion != stamp || selection.Selected?.Id != selected.Id)
+            !selection.IsCurrent(branchId, stamp) ||
+            catalog.SessionBinding != Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(active.AccessToken))))
             throw new UnauthorizedAccessException("The signed session and selected branch no longer match.");
         return new Authenticated(new TransferScope(user.TenantId, user.UserId, user.ActivationId, user.DeviceId,
-            selected.Id, catalog.Revision), stamp, active);
+            branchId, catalog.Revision), stamp, active);
     }
 
     private async Task<DesktopSessionState> DemandPinnedSessionAsync(Authenticated expected,
