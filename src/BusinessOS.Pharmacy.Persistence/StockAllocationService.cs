@@ -51,8 +51,7 @@ public sealed class StockAllocationService : IStockAllocationService
             .Where(x =>
                 x.MovementType == "sale" &&
                 x.IdempotencyKey.StartsWith(prefix + ":"))
-            // Movement UUID order does not preserve the original FEFO order
-            // when multiple movements are created in the same millisecond.
+            // Replays return the same FEFO sequence; same-time movement UUIDs are not ordered.
             .OrderBy(x => x.ProductBatch.ExpiresAt == null)
             .ThenBy(x => x.ProductBatch.ExpiresAt)
             .ThenBy(x => x.ProductBatchId)
@@ -65,8 +64,11 @@ public sealed class StockAllocationService : IStockAllocationService
 
             if (alreadyConsumed != requestedQuantity ||
                 existing.Any(x =>
-                    x.SourceType != request.SourceType ||
-                    x.SourceId != request.SourceId ||
+                    x.SourceType != request.SourceType.Trim() ||
+                    x.SourceId != request.SourceId.Trim() ||
+                    x.IdempotencyKey != $"{prefix}:{x.ProductBatchId}" ||
+                    x.ProductBatch.MedicineId != request.MedicineId ||
+                    x.ProductBatch.StockLocationId != request.StockLocationId ||
                     x.QuantityDelta >= 0))
             {
                 throw new InvalidOperationException(

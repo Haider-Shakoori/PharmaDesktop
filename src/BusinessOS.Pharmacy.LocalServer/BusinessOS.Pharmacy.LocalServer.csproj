@@ -9,6 +9,10 @@
     <Description>Darmaltoon authoritative local pharmacy LAN server</Description>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(Configuration)' == 'BranchLanPreview'">
+    <DefineConstants>$(DefineConstants);DARMALTOON_BRANCH_LAN_PREVIEW</DefineConstants>
+    <Description>Darmaltoon LAN branch scope preview (not for distribution)</Description>
+  </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)' == 'LanRehearsal'">
     <DefineConstants>$(DefineConstants);DARMALTOON_LAN_REHEARSAL</DefineConstants>
     <Description>Darmaltoon disposable LAN startup test (not for distribution)</Description>

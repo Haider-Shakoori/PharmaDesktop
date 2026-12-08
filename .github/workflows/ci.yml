@@ -2,7 +2,7 @@ name: desktop-ci
 
 on:
   push:
-    branches: [main, "feat/**", "fix/**"]
+    branches: [main, "feat/**", "fix/**", "feature/multi-branch-management-v2-desktop", "integration/darmaltoon-desktop-rehearsal-20261208"]
   pull_request:
     branches: [main]
 
@@ -28,3 +28,20 @@ jobs:
         run: dotnet test tests/BusinessOS.Pharmacy.IntegrationTests/BusinessOS.Pharmacy.IntegrationTests.csproj --configuration Release --no-build --verbosity normal
       - name: Vulnerable packages
         run: dotnet list BusinessOS.Pharmacy.sln package --vulnerable --include-transitive
+
+  multi-branch-windows:
+    if: github.ref == 'refs/heads/feature/multi-branch-management-v2-desktop' || github.ref == 'refs/heads/integration/darmaltoon-desktop-rehearsal-20261208'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - name: Build branch-assignment preview
+        run: dotnet build src/BusinessOS.Pharmacy.Desktop/BusinessOS.Pharmacy.Desktop.csproj --configuration BranchAssignmentPreview
+      - name: Build LAN branch-scope preview
+        run: dotnet build src/BusinessOS.Pharmacy.LocalServer/BusinessOS.Pharmacy.LocalServer.csproj --configuration BranchLanPreview
+      - name: Run complete Windows unit regressions
+        run: dotnet test tests/BusinessOS.Pharmacy.UnitTests/BusinessOS.Pharmacy.UnitTests.csproj --configuration Release
+      - name: Run complete Windows integration regressions
+        run: dotnet test tests/BusinessOS.Pharmacy.IntegrationTests/BusinessOS.Pharmacy.IntegrationTests.csproj --configuration Release
