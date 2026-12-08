@@ -107,6 +107,9 @@ public sealed class BranchOperationalQueriesTests
             var reader = fixture.Connect(workspace);
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() => reader.ListSalesAsync());
             workspace.SelectBranch("branch-a");
+            var a = workspace.WithCurrent(s => s);
+            Assert.Equal("loc-a", a.SelectedLocationId);
+            Assert.Throws<UnauthorizedAccessException>(() => workspace.SelectLocation("loc-b"));
             Assert.Equal("sale-a", Assert.Single(await reader.ListSalesAsync()).Id);
             Assert.Null(await reader.GetSaleAsync("sale-b"));
             if (canReadExpenses)
@@ -116,6 +119,9 @@ public sealed class BranchOperationalQueriesTests
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() => reader.ListStockAsync());
             Assert.Throws<UnauthorizedAccessException>(() => workspace.SelectBranch("other-branch"));
             workspace.SelectBranch("branch-b");
+            var b = workspace.WithCurrent(s => s);
+            Assert.Equal("loc-b", b.SelectedLocationId);
+            Assert.NotEqual(a.Branch.AccessStamp, b.Branch.AccessStamp);
             Assert.Equal("sale-b", Assert.Single(await reader.ListSalesAsync()).Id);
             Assert.Null(await reader.GetSaleAsync("sale-a"));
             if (canReadExpenses)

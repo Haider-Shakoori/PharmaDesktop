@@ -81,7 +81,7 @@ public sealed class DesktopBranchSelectionLifecycleTests
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Requests++;
-            var json = $$"""{"data":{"schema_version":1,"tenant_id":"tenant-a","user_id":"7","mode":"assigned","enforcement":"preview_only","revision":"{{{Revision}}}","branch_ids":["a"],"location_ids":[],"branches":[{"id":"a","code":"A","name":"Branch A"}],"locations":[]}}""";
+            var json = """{"data":{"schema_version":1,"tenant_id":"tenant-a","user_id":"7","mode":"assigned","enforcement":"preview_only","revision":"REVISION","branch_ids":["a"],"location_ids":[],"branches":[{"id":"a","code":"A","name":"Branch A"}],"locations":[]}}""".Replace("REVISION", Revision, StringComparison.Ordinal);
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
                 RequestMessage = request,

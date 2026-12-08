@@ -28,3 +28,15 @@ public sealed record BranchSaleRow(string Id, string Number, string LocationId, 
 public sealed record BranchReceiptRow(string Id, string Number, string LocationId, string Status);
 public sealed record BranchExpenseRow(string Id, string Number, string LocationId, DateOnly BusinessDate, string Status, string Currency, decimal Amount);
 public sealed record BranchLedgerLineRow(string Id, string AccountId, string LocationId, DateOnly BusinessDate, string Currency, decimal Debit, decimal Credit);
+
+/// <summary>Immutable signed branch operation snapshot. No bearer credentials are exposed.</summary>
+public sealed record BranchOperationScope(BranchReadScope Branch, string UserId,
+    string ActivationId, string DeviceId, string? SelectedLocationId, IReadOnlySet<string> Permissions);
+
+/// <summary>Runs a synchronous operation under the same lock as branch selection and closure.
+/// Host integration must close the session on logout, activation change or authoritative denial.
+/// </summary>
+public interface IBranchOperationAuthority
+{
+    T WithCurrent<T>(Func<BranchOperationScope, T> operation);
+}

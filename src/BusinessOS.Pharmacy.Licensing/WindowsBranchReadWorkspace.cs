@@ -1,3 +1,5 @@
+using System.Collections.Frozen;
+using System.Globalization;
 using System.Runtime.Versioning;
 using BusinessOS.Pharmacy.Application.Abstractions.Branches;
 
@@ -8,7 +10,7 @@ namespace BusinessOS.Pharmacy.Licensing;
 /// Never register it as authority for a legacy host, mutator, or raw database path.
 /// </summary>
 [SupportedOSPlatform("windows")]
-public sealed class WindowsBranchReadWorkspace(WindowsOfflineBranchGrantStore grants) : IBranchReadAuthority
+public sealed class WindowsBranchReadWorkspace(WindowsOfflineBranchGrantStore grants) : IBranchReadAuthority, IBranchOperationAuthority
 {
     private readonly object _gate = new();
     private Session? _session;
@@ -27,6 +29,7 @@ public sealed class WindowsBranchReadWorkspace(WindowsOfflineBranchGrantStore gr
             var grant = grants.ReadCurrent(activationLease, accessToken) ?? throw Denied();
             _session = new Session(activationLease, accessToken, verifiedDatabaseInstanceId, grant,
                 grant.BranchIds.Count == 1 ? grant.BranchIds[0] : null);
+            _session.SelectedLocation = SingleLocation(grant, _session.SelectedBranch);
         }
     }
 
@@ -40,24 +43,54 @@ public sealed class WindowsBranchReadWorkspace(WindowsOfflineBranchGrantStore gr
             if (session.SelectedBranch != branchId)
             {
                 session.SelectedBranch = branchId;
+                session.SelectedLocation = SingleLocation(grant, branchId);
                 session.AccessStamp = Guid.NewGuid();
             }
         }
     }
 
-    public BranchReadScope DemandCurrent(BranchReadResource resource)
+    public void SelectLocation(string locationId)
     {
         lock (_gate)
         {
             var (session, grant) = ReadCurrent();
-            if (session.SelectedBranch is not { } branch || !grant.BranchIds.Contains(branch, StringComparer.Ordinal)
-                || !grant.Permissions.Contains(Permission(resource), StringComparer.Ordinal))
+            if (session.SelectedBranch is not { } branch ||
+                !grant.LocationBranches.TryGetValue(locationId, out var owner) || owner != branch)
                 throw Denied();
-
-            var locations = grant.LocationBranches.Where(pair => pair.Value == branch)
-                .Select(pair => pair.Key).ToHashSet(StringComparer.Ordinal);
-            return new BranchReadScope(grant.TenantId, branch, session.DatabaseInstanceId, session.AccessStamp, locations);
+            if (session.SelectedLocation != locationId)
+            {
+                session.SelectedLocation = locationId;
+                session.AccessStamp = Guid.NewGuid();
+            }
         }
+    }
+
+    public BranchReadScope DemandCurrent(BranchReadResource resource) =>
+        WithCurrent(scope => scope.Permissions.Contains(Permission(resource)) ? scope.Branch : throw Denied());
+
+    public T WithCurrent<T>(Func<BranchOperationScope, T> operation)
+    {
+        ArgumentNullException.ThrowIfNull(operation);
+        lock (_gate)
+        {
+            var (session, grant) = ReadCurrent();
+            if (session.SelectedBranch is not { } branch || !grant.BranchIds.Contains(branch, StringComparer.Ordinal))
+                throw Denied();
+            var locations = grant.LocationBranches.Where(pair => pair.Value == branch)
+                .Select(pair => pair.Key).ToFrozenSet(StringComparer.Ordinal);
+            if (session.SelectedLocation is { } location && !locations.Contains(location))
+                throw Denied();
+            return operation(new BranchOperationScope(
+                new BranchReadScope(grant.TenantId, branch, session.DatabaseInstanceId, session.AccessStamp, locations),
+                grant.UserId.ToString(CultureInfo.InvariantCulture), grant.ActivationId, grant.DeviceId,
+                session.SelectedLocation, grant.Permissions.ToFrozenSet(StringComparer.Ordinal)));
+        }
+    }
+
+    private static string? SingleLocation(VerifiedOfflineBranchGrant grant, string? branch)
+    {
+        var locations = grant.LocationBranches.Where(pair => pair.Value == branch).Select(pair => pair.Key).Take(2).ToArray();
+        return locations.Length == 1 ? locations[0] : null;
     }
 
     public void Close()
@@ -108,6 +141,7 @@ public sealed class WindowsBranchReadWorkspace(WindowsOfflineBranchGrantStore gr
         internal DateTimeOffset IssuedAt { get; } = grant.IssuedAt;
         internal DateTimeOffset ExpiresAt { get; } = grant.ExpiresAt;
         internal string? SelectedBranch { get; set; } = branch;
+        internal string? SelectedLocation { get; set; }
         internal Guid AccessStamp { get; set; } = Guid.NewGuid();
     }
 }
