@@ -45,8 +45,11 @@ public sealed class PosService : IPosService
 
     public async Task<bool> GetWalkInAdjustmentEnabledAsync(CancellationToken cancellationToken = default)
     {
-        if (!_standaloneAdjustmentSupported || !_permissions.HasPermission("pos.sell") ||
+        if (!_permissions.HasPermission("pos.sell") ||
             !_permissions.HasPermission("pos.price_override")) return false;
+        if (!_standaloneAdjustmentSupported)
+            return _sessions.Current is { NativeWalkInAdjustmentEnabled: true } session &&
+                session.IsValidAt(_clock.UtcNow);
 
         await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
         var enabled = await context.Set<LocalSettingEntity>()
@@ -393,22 +396,24 @@ public sealed class PosService : IPosService
 
         if (request.WalkInTotal is not null)
         {
-            // Until the cloud protocol carries the authoritative original and adjusted
-            // totals, reject synced sales rather than silently altering uploaded amounts.
-            if (!_standaloneAdjustmentSupported || customer is not null ||
+            if ((!_standaloneAdjustmentSupported &&
+                 (!session.NativeWalkInAdjustmentEnabled || !session.IsValidAt(now) ||
+                  request.Lines.Any(x => x.OverridePrice))) ||
+                customer is not null ||
                 !_permissions.HasPermission("pos.price_override") ||
                 request.Payments.Any(x => !string.Equals(x.Method.Trim(), "cash", StringComparison.OrdinalIgnoreCase)))
             {
                 throw new UnauthorizedAccessException("Walk-in total adjustment is not authorized for this sale.");
             }
 
-            var enabled = await context.Set<LocalSettingEntity>()
-                .Where(x => x.Key == WalkInAdjustmentPolicyKey)
-                .Select(x => x.Value)
-                .SingleOrDefaultAsync(cancellationToken);
-            if (!string.Equals(enabled, "true", StringComparison.Ordinal))
+            if (_standaloneAdjustmentSupported)
             {
-                throw new UnauthorizedAccessException("Walk-in total adjustment is disabled.");
+                var enabled = await context.Set<LocalSettingEntity>()
+                    .Where(x => x.Key == WalkInAdjustmentPolicyKey)
+                    .Select(x => x.Value)
+                    .SingleOrDefaultAsync(cancellationToken);
+                if (!string.Equals(enabled, "true", StringComparison.Ordinal))
+                    throw new UnauthorizedAccessException("Walk-in total adjustment is disabled.");
             }
         }
 

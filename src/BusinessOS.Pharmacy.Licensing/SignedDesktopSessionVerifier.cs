@@ -73,7 +73,9 @@ public sealed class SignedDesktopSessionVerifier : ISignedDesktopSessionVerifier
             ReadStringSet(root, "roles"),
             ReadStringSet(root, "permissions"),
             issuedAt,
-            expiresAt);
+            expiresAt,
+            root.TryGetProperty("native_walk_in_adjustment_v1", out var adjustment) &&
+                adjustment.ValueKind == JsonValueKind.True);
     }
 
     private static byte[] DecodeBase64Url(string value)
