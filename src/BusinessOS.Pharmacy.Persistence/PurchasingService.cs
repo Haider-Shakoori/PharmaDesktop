@@ -367,9 +367,27 @@ public sealed class PurchasingService : IPurchasingService
         return order.Id;
     }
 
-    public async Task<string> CompletePurchaseAsync(
+    public Task<string> CompletePurchaseAsync(
         CompletePurchaseRequest request,
+        CancellationToken cancellationToken = default) =>
+        CompletePurchaseCoreAsync(request, null, cancellationToken);
+
+    public async Task<string> CompleteCorrectionDraftAsync(CompleteCorrectionDraftRequest request,
         CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        _permissions.Demand("purchases.manage");
+        _permissions.Demand("inventory.adjust");
+        _permissions.Demand("accounting.manage");
+        var draft = await GetOrderAsync(request.OrderId, cancellationToken)
+            ?? throw new InvalidOperationException("Correction draft was not found.");
+        return await CompletePurchaseCoreAsync(new CompletePurchaseRequest(draft.Order.SupplierId,
+            draft.Order.OrderDate, draft.Order.Currency, draft.Notes, 0m, "bank", null, null, request.Lines),
+            request, cancellationToken);
+    }
+
+    private async Task<string> CompletePurchaseCoreAsync(CompletePurchaseRequest request,
+        CompleteCorrectionDraftRequest? correction, CancellationToken cancellationToken)
     {
         _permissions.Demand("purchases.manage");
         ArgumentNullException.ThrowIfNull(request);
@@ -424,13 +442,68 @@ public sealed class PurchasingService : IPurchasingService
             await new AccountingProvisioner(_contextFactory, _clock).EnsureDefaultsAsync(cancellationToken);
         await using var transaction = await InventoryWriteTransaction.BeginAsync(context, cancellationToken);
 
+        PurchaseOrderEntity? replacement = null;
+        string? correctionLocation = null;
+        string? correctionKey = null;
+        if (correction is not null)
+        {
+            if (!journalPurchase || !Guid.TryParse(correction.IdempotencyKey, out var key))
+                throw new InvalidOperationException("Correction posting requires standalone AFN authority and a unique request ID.");
+            correctionKey = "correction-post:" + key.ToString("N") + ":" +
+                Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
+                { actorId, correction.OrderId, correction.ExpectedLines, correction.Lines }))));
+            replacement = await context.Set<PurchaseOrderEntity>()
+                .Include(x => x.Lines).Include(x => x.Receipts).Include(x => x.Invoices)
+                .SingleAsync(x => x.Id == correction.OrderId, cancellationToken);
+            if (replacement.Status == "received" && replacement.Receipts.Count == 1 &&
+                replacement.Receipts.Single().IdempotencyKey == correctionKey)
+            {
+                await InventoryWriteTransaction.CommitAsync(context, transaction, cancellationToken);
+                return replacement.Id;
+            }
+            if (replacement.Status != "draft" || replacement.Receipts.Count != 0 || replacement.Invoices.Count != 0 ||
+                replacement.SupplierId != request.SupplierId || replacement.Currency != request.Currency ||
+                replacement.Lines.Any(x => x.ReceivedQuantity != 0m))
+                throw new InvalidOperationException("Only the original unreceived correction draft can be posted.");
+
+            var actual = replacement.Lines.OrderBy(x => x.Id, StringComparer.Ordinal)
+                .Select(x => (x.Id, x.MedicineId, x.OrderedQuantity, x.UnitCost, x.DiscountAmount, x.LandedCostAllocated));
+            var expected = correction.ExpectedLines.OrderBy(x => x.Id, StringComparer.Ordinal)
+                .Select(x => (x.Id, x.MedicineId, x.OrderedQuantity, x.UnitCost, x.DiscountAmount, x.LandedCostAllocated));
+            if (!actual.SequenceEqual(expected))
+                throw new InvalidOperationException("The draft changed; reload before posting.");
+            // Require exact saved line values; receipt fields alone may differ.
+            var requested = correction.Lines.Select(x => (x.MedicineId, x.Quantity, x.UnitCost, x.DiscountAmount, x.LandedCostAllocated)).ToList();
+            foreach (var line in replacement.Lines)
+            {
+                var index = requested.IndexOf((line.MedicineId, line.OrderedQuantity, line.UnitCost,
+                    line.DiscountAmount, line.LandedCostAllocated));
+                if (index < 0) throw new InvalidOperationException("Save corrected line values before posting.");
+                requested.RemoveAt(index);
+            }
+            if (requested.Count != 0) throw new InvalidOperationException("Save corrected line values before posting.");
+            var sourceRows = await context.Set<StockMovementEntity>().AsNoTracking()
+                .Where(x => x.SourceType == "purchase_correction" && x.MetadataJson != null &&
+                    x.MetadataJson.Contains(replacement.Id)).ToListAsync(cancellationToken);
+            var locations = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var row in sourceRows)
+            {
+                using var metadata = JsonDocument.Parse(row.MetadataJson!);
+                if (metadata.RootElement.TryGetProperty("replacementId", out var id) && id.GetString() == replacement.Id)
+                    locations.Add(row.StockLocationId);
+            }
+            if (locations.Count != 1) throw new InvalidOperationException("Original correction location requires reconciliation.");
+            correctionLocation = locations.Single();
+        }
+
         var supplier = await context.Set<SupplierEntity>()
             .SingleOrDefaultAsync(x => x.Id == request.SupplierId && x.IsActive, cancellationToken)
             ?? throw new InvalidOperationException("Supplier was not found or is inactive.");
 
         var stockLocation = await context.Set<StockLocationEntity>()
             .Include(x => x.Branch)
-            .Where(x => x.IsActive && x.Branch.IsActive)
+            .Where(x => x.IsActive && x.Branch.IsActive &&
+                (correctionLocation == null || x.Id == correctionLocation))
             .OrderByDescending(x => x.IsDefault)
             .ThenBy(x => x.Name)
             .FirstOrDefaultAsync(cancellationToken)
@@ -496,7 +569,7 @@ public sealed class PurchasingService : IPurchasingService
                 "Payment cannot exceed the purchase total.");
         }
 
-        var order = new PurchaseOrderEntity
+        var order = replacement ?? new PurchaseOrderEntity
         {
             Id = Guid.CreateVersion7().ToString(),
             SupplierId = supplier.Id,
@@ -517,7 +590,20 @@ public sealed class PurchasingService : IPurchasingService
             CreatedAt = now,
             UpdatedAt = now,
         };
-        context.Add(order);
+        if (replacement is null) context.Add(order);
+        else
+        {
+            order.Status = "received";
+            order.Subtotal = subtotal;
+            order.DiscountTotal = discountTotal;
+            order.LandedCostTotal = landedTotal;
+            order.GrandTotal = grandTotal;
+            order.ApprovedBy = actorId;
+            order.SubmittedAt = now;
+            order.ApprovedAt = now;
+            order.UpdatedAt = now;
+        }
+        var unusedLines = replacement?.Lines.ToList();
 
         var receipt = new GoodsReceiptEntity
         {
@@ -526,6 +612,7 @@ public sealed class PurchasingService : IPurchasingService
             SupplierId = supplier.Id,
             ReceiptNumber = CreateDocumentNumber("GRN", now),
             Status = "posted",
+            IdempotencyKey = correctionKey,
             ReceivedAt = now,
             StockLocationId = stockLocation.Id,
             InventoryPostedAt = now,
@@ -538,7 +625,10 @@ public sealed class PurchasingService : IPurchasingService
 
         foreach (var item in prepared)
         {
-            var orderLine = new PurchaseOrderLineEntity
+            var orderLine = unusedLines?.First(x => x.MedicineId == item.Medicine.Id &&
+                x.OrderedQuantity == item.Qty && x.UnitCost == item.UnitCost &&
+                x.DiscountAmount == item.Discount && x.LandedCostAllocated == item.Landed)
+                ?? new PurchaseOrderLineEntity
             {
                 Id = Guid.CreateVersion7().ToString(),
                 PurchaseOrderId = order.Id,
@@ -553,7 +643,13 @@ public sealed class PurchasingService : IPurchasingService
                 CreatedAt = now,
                 UpdatedAt = now,
             };
-            context.Add(orderLine);
+            if (unusedLines is null) context.Add(orderLine);
+            else
+            {
+                unusedLines.Remove(orderLine);
+                orderLine.ReceivedQuantity = item.Qty;
+                orderLine.UpdatedAt = now;
+            }
 
             var receiptLine = new GoodsReceiptLineEntity
             {
@@ -577,8 +673,9 @@ public sealed class PurchasingService : IPurchasingService
 
             await context.SaveChangesAsync(cancellationToken);
 
+            // A replacement cannot merge into the reversed lot.
             var batchKey = BuildBatchKey(
-                receiptLine.BatchNumber,
+                correction is null ? receiptLine.BatchNumber : null,
                 receiptLine.ExpiresAt,
                 receiptLine.Id);
 

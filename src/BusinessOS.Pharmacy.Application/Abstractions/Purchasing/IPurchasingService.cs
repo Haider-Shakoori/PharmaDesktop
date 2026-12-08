@@ -2,6 +2,9 @@ namespace BusinessOS.Pharmacy.Application.Abstractions.Purchasing;
 
 public interface IPurchasingService
 {
+    Task<string> CompleteCorrectionDraftAsync(CompleteCorrectionDraftRequest request,
+        CancellationToken cancellationToken = default) =>
+        Task.FromException<string>(new NotSupportedException("Correction draft posting is unavailable."));
     Task UpdatePurchaseDraftAsync(UpdatePurchaseDraftRequest request,
         CancellationToken cancellationToken = default) =>
         Task.FromException(new NotSupportedException("Purchase draft editing is unavailable."));
@@ -290,3 +293,7 @@ public sealed record ReversePostedPurchaseRequest(string OrderId, string Idempot
 public sealed record UpdatePurchaseDraftRequest(
     string OrderId, IReadOnlyList<PurchaseOrderLineItem> ExpectedLines,
     IReadOnlyList<CreatePurchaseOrderLineRequest> Lines);
+
+public sealed record CompleteCorrectionDraftRequest(
+    string OrderId, IReadOnlyList<PurchaseOrderLineItem> ExpectedLines,
+    IReadOnlyList<CompletePurchaseLineRequest> Lines, string IdempotencyKey);
