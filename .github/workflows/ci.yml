@@ -30,7 +30,7 @@ jobs:
         run: dotnet list BusinessOS.Pharmacy.sln package --vulnerable --include-transitive
 
   multi-branch-windows:
-    if: github.ref == 'refs/heads/feature/multi-branch-management-v2-desktop' || github.ref == 'refs/heads/integration/darmaltoon-desktop-rehearsal-20261208'
+    if: github.ref == 'refs/heads/feature/multi-branch-management-v2-desktop' || github.ref == 'refs/heads/integration/darmaltoon-desktop-rehearsal-20261208' || github.ref == 'refs/heads/feat/darmaltoon-desktop-integrated-parity-20261209'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4

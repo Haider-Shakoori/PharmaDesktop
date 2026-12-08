@@ -127,7 +127,8 @@ public sealed record CreateOpeningStockRequest(
     decimal Quantity,
     decimal PurchaseCost,
     decimal? SalePrice,
-    string? Notes);
+    string? Notes,
+    string? ImportIdempotencyKey = null);
 
 public sealed record InventoryAdjustmentRequest(
     string ProductBatchId,

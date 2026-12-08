@@ -158,8 +158,9 @@ public static class DesktopHost
 
                     syncOptions.Validate();
                     services.AddSingleton(syncOptions);
-                    services.AddSingleton<ICloudSyncTransport>(
-                        _ => new CloudSyncClient(syncOptions));
+                    services.AddSingleton(_ => new CloudSyncClient(syncOptions));
+                    services.AddSingleton<ICloudSyncTransport>(sp => sp.GetRequiredService<CloudSyncClient>());
+                    services.AddSingleton<NativeDesktopWorkspace>();
                     services.AddSingleton<ICloudSyncChangeSignal, CloudSyncChangeSignal>();
                     services.AddSingleton<ICloudSyncService, CloudSyncService>();
                     services.AddHostedService<CloudSyncWorker>();
@@ -196,7 +197,14 @@ public static class DesktopHost
                 services.AddSingleton<PurchasingViewModel>();
                 services.AddSingleton<CustomersViewModel>();
                 services.AddSingleton<ISaleReceiptPrinter, SaleReceiptPrinter>();
-                services.AddSingleton<PosViewModel>();
+                services.AddSingleton(sp => new PosViewModel(
+                    sp.GetRequiredService<BusinessOS.Pharmacy.Application.Abstractions.Sales.IPosService>(),
+                    sp.GetService<ICloudSyncStore>(),
+                    sp.GetRequiredService<IUserSessionService>(),
+                    sp.GetRequiredService<IPermissionAuthorizer>(),
+                    sp.GetRequiredService<BusinessOS.Pharmacy.Application.Abstractions.Time.IClock>(),
+                    sp.GetRequiredService<ISaleReceiptPrinter>(),
+                    sp.GetRequiredService<PosSettingsStore>()));
                 services.AddSingleton<ReturnsViewModel>();
                 services.AddSingleton<ExpensesViewModel>();
                 services.AddSingleton<DailyClosingViewModel>();

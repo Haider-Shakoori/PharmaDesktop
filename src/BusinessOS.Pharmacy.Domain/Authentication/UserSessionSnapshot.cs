@@ -10,7 +10,8 @@ public sealed record UserSessionSnapshot(
     IReadOnlySet<string> Roles,
     IReadOnlySet<string> Permissions,
     DateTimeOffset IssuedAt,
-    DateTimeOffset ExpiresAt)
+    DateTimeOffset ExpiresAt,
+    bool NativeWalkInAdjustmentEnabled = false)
 {
     public bool IsValidAt(DateTimeOffset trustedNow) =>
         trustedNow >= IssuedAt && trustedNow < ExpiresAt;

@@ -45,7 +45,8 @@ internal sealed class DailyClosingService:IDailyClosingService
   var cashRows=await c.Set<SalePaymentEntity>().AsNoTracking().Where(p=>p.Method=="cash"&&p.Sale.StockLocationId==row.StockLocationId&&p.Sale.CreatedBy==row.UserId&&p.Sale.BusinessDate==row.BusinessDate&&p.Sale.Status=="completed").Select(p=>new{p.Amount,p.PaidAt}).ToListAsync(ct);
   var changeRows=await c.Set<SaleEntity>().AsNoTracking().Where(s=>s.StockLocationId==row.StockLocationId&&s.CreatedBy==row.UserId&&s.BusinessDate==row.BusinessDate&&s.Status=="completed").Select(s=>new{s.ChangeTotal,s.CompletedAt}).ToListAsync(ct);
   var cashTotal=cashRows.Where(x=>x.PaidAt>=row.OpenedAt).Sum(x=>x.Amount);var changeTotal=changeRows.Where(x=>x.CompletedAt is not null&&x.CompletedAt.Value>=row.OpenedAt).Sum(x=>x.ChangeTotal);
-  var expected=S(row.OpeningCash+cashTotal-changeTotal);var counted=S(countedCash);row.Status="closed";row.ExpectedCash=expected;row.CountedCash=counted;row.Variance=S(counted-expected);row.ClosedAt=_clock.UtcNow;row.ClosingNotes=notes;row.UpdatedAt=_clock.UtcNow;await c.SaveChangesAsync(ct);await InventoryWriteTransaction.CommitAsync(c, tx, ct);return Map(row);
+  var supplierCash=await SupplierRefundCashAsync(c,row.StockLocationId,row.BusinessDate,ct,row.UserId,row.OpenedAt);
+  var expected=S(row.OpeningCash+cashTotal-changeTotal+supplierCash);var counted=S(countedCash);row.Status="closed";row.ExpectedCash=expected;row.CountedCash=counted;row.Variance=S(counted-expected);row.ClosedAt=_clock.UtcNow;row.ClosingNotes=notes;row.UpdatedAt=_clock.UtcNow;await c.SaveChangesAsync(ct);await InventoryWriteTransaction.CommitAsync(c, tx, ct);return Map(row);
  }
 
  public async Task<DailyClosingItem> FinalizeAsync(string locationId,decimal? countedCash,string? notes,CancellationToken ct=default)
@@ -83,7 +84,18 @@ internal sealed class DailyClosingService:IDailyClosingService
   var shifts=await c.Set<CashierShiftEntity>().AsNoTracking().Where(x=>x.StockLocationId==loc&&x.BusinessDate==date).ToListAsync(ct);
   decimal P(string method)=>S(pays.Where(x=>x.Method==method).Sum(x=>x.Amount));decimal R(string method)=>S(refunds.Where(x=>x.Method==method).Sum(x=>x.Amount));
   var change=S(sales.Sum(x=>x.ChangeTotal));var opening=S(shifts.Sum(x=>x.OpeningCash));var cash=S(P("cash")-change-R("cash"));var credit=S(sales.Sum(x=>x.DueTotal)-R("credit"));
-  return new(date,S(sales.Sum(x=>x.GrandTotal)),S(sales.Sum(x=>x.DiscountTotal)),S(returns.Sum(x=>x.RefundTotal)),cash,S(P("bank")-R("bank")),S(P("mobile")-R("mobile")),credit,opening,S(opening+cash));
+  var supplierCash=await SupplierRefundCashAsync(c,loc,date,ct);
+  return new(date,S(sales.Sum(x=>x.GrandTotal)),S(sales.Sum(x=>x.DiscountTotal)),S(returns.Sum(x=>x.RefundTotal)),cash,S(P("bank")-R("bank")),S(P("mobile")-R("mobile")),credit,opening,S(opening+cash+supplierCash));
+ }
+ private static async Task<decimal> SupplierRefundCashAsync(PharmacyDbContext c,string location,DateOnly date,CancellationToken ct,string? actor=null,DateTimeOffset? opened=null)
+ {
+  var rows=await c.Set<JournalLineEntity>().AsNoTracking()
+      .Where(x=>x.StockLocationId==location&&x.LedgerAccount.SystemKey=="cash_on_hand"&&
+          x.JournalEntry.SourceType=="supplier_refund"&&x.JournalEntry.Status=="posted"&&
+          x.JournalEntry.BusinessDate==date)
+      .Select(x=>new{x.Debit,x.Credit,x.JournalEntry.PostedBy,x.JournalEntry.OccurredAt}).ToListAsync(ct);
+  return S(rows.Where(x=>(actor is null||x.PostedBy==actor)&&
+      (opened is null||x.OccurredAt>=opened.Value)).Sum(x=>x.Debit-x.Credit));
  }
  private async Task PostVariance(PharmacyDbContext c,DailyClosingEntity closing,DailyClosingEventEntity ev,decimal variance,string user,CancellationToken ct)
  {

@@ -62,6 +62,12 @@ public sealed partial class NetworkSettingsViewModel : ObservableObject
     [ObservableProperty] private bool receiptShowFooter = true;
     [ObservableProperty] private string receiptFooterText = "Thank you for your purchase";
     [ObservableProperty] private bool posShowTopSellers = true;
+    [ObservableProperty] private bool posShowAvailableMedicines;
+    [ObservableProperty] private bool posAllowWalkInAdjustment;
+    public string PosAllowWalkInAdjustmentLabel => T(
+        "Allow walk-in invoice total adjustment (standalone cash sales)",
+        "اجازه تعدیل مجموع بل نقدی (فروش مستقل)",
+        "د نغدي بل مجموع سمون اجازه کړئ (خپلواک پلور)");
     [ObservableProperty] private int posTopSellerCount = 10;
     [ObservableProperty] private int posTopSellerDays = 30;
     [ObservableProperty] private bool useGlassTheme;
@@ -111,7 +117,7 @@ public sealed partial class NetworkSettingsViewModel : ObservableObject
         UploadProfileImageCommand = new RelayCommand(UploadProfileImage);
         SaveProfileCommand = new RelayCommand(SaveProfile);
         SaveReceiptSettingsCommand = new RelayCommand(SaveReceiptSettings);
-        SavePosSettingsCommand = new RelayCommand(SavePosSettings);
+        SavePosSettingsCommand = new AsyncRelayCommand(SavePosSettingsAsync);
         SaveNotificationSettingsCommand = new RelayCommand(SaveNotificationSettings);
         SaveAutoBackupSettingsCommand = new AsyncRelayCommand(SaveAutoBackupSettingsAsync);
         RefreshTopSellersCommand = new AsyncRelayCommand(RefreshTopSellersAsync, () => PosShowTopSellers && !IsBusy);
@@ -216,6 +222,7 @@ public sealed partial class NetworkSettingsViewModel : ObservableObject
         "Control the quick-add top sellers strip in the POS workspace",
         "نوار پرفروش‌ترین‌ها برای افزودن سریع در صفحه فروش",
         "په خرڅلاو کې د ژر اضافولو لپاره د ډېر پلورېدونکو درملو په ونډه کنټرول کړئ");
+    public string PosShowAvailableMedicinesLabel => T("Show available medicines in POS", "نمایش دواهای موجود در فروش", "په خرڅلاو کې شته درمل ښودل");
     public string PosShowTopSellersLabel => T(
         "Show top selling medicines in POS",
         "نمایش پرفروش‌ترین دواها در فروش",
@@ -395,16 +402,25 @@ public sealed partial class NetworkSettingsViewModel : ObservableObject
     {
         var settings = _posSettings.Load();
         PosShowTopSellers = settings.ShowTopSellers;
+        PosShowAvailableMedicines = settings.ShowAvailableMedicines;
         PosTopSellerCount = settings.TopSellerCount;
         PosTopSellerDays = settings.TopSellerDays;
         _ = RefreshTopSellersAsync();
     }
 
-    private void SavePosSettings()
+    private async Task SavePosSettingsAsync()
     {
         try
         {
-            _posSettings.Save(new Pos.PosSettings(PosShowTopSellers, PosTopSellerCount, PosTopSellerDays));
+            _services.GetRequiredService<BusinessOS.Pharmacy.Application.Abstractions.Authentication.IPermissionAuthorizer>()
+                .Demand("settings.manage");
+            if (IsStandaloneIsolated)
+            {
+                await _services.GetRequiredService<ILocalSettingsStore>().SetAsync(
+                    BusinessOS.Pharmacy.Persistence.PosService.WalkInAdjustmentPolicyKey,
+                    PosAllowWalkInAdjustment ? "true" : "false");
+            }
+            _posSettings.Save(new Pos.PosSettings(PosShowTopSellers, PosTopSellerCount, PosTopSellerDays, PosShowAvailableMedicines));
 
             _notifications.ShowSuccess(T(
                 "Point of sale options saved.",
@@ -648,6 +664,9 @@ public sealed partial class NetworkSettingsViewModel : ObservableObject
             LoadProfile();
             LoadReceiptSettings();
             LoadPosSettings();
+            PosAllowWalkInAdjustment = IsStandaloneIsolated &&
+                string.Equals(await _services.GetRequiredService<ILocalSettingsStore>().GetAsync(
+                    BusinessOS.Pharmacy.Persistence.PosService.WalkInAdjustmentPolicyKey), "true", StringComparison.Ordinal);
             LoadAppearance();
             LoadNotificationSettings();
             await LoadAutoBackupSettingsAsync();
@@ -1272,6 +1291,8 @@ public sealed partial class NetworkSettingsViewModel : ObservableObject
         OnPropertyChanged(nameof(PosTitle));
         OnPropertyChanged(nameof(PosSubtitle));
         OnPropertyChanged(nameof(PosShowTopSellersLabel));
+        OnPropertyChanged(nameof(PosShowAvailableMedicinesLabel));
+        OnPropertyChanged(nameof(PosAllowWalkInAdjustmentLabel));
         OnPropertyChanged(nameof(PosShowTopSellersHint));
         OnPropertyChanged(nameof(PosTopSellerCountLabel));
         OnPropertyChanged(nameof(PosTopSellerDaysLabel));

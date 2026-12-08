@@ -61,7 +61,11 @@ public static class DependencyInjection
         services.AddSingleton<IStandalonePharmacyProfile>(sp => sp.GetRequiredService<LocalDatabaseInitializer>());
         services.AddSingleton<LocalBackupService>();
         services.AddSingleton<ILocalBackupService>(sp => sp.GetRequiredService<LocalBackupService>());
-        if (!isolateCloud) services.AddSingleton<ICloudSyncStore, CloudSyncStore>();
+        if (!isolateCloud)
+        {
+            services.AddSingleton<ICloudSyncStore, CloudSyncStore>();
+            services.AddSingleton<INativePurchaseRequestStore, NativePurchaseRequestStore>();
+        }
         services.AddSingleton<ILocalSettingsStore, LocalSettingsStore>();
         services.AddSingleton<ILocalSequenceService, LocalSequenceService>();
         services.AddSingleton<ILocalDashboardQueryService, LocalDashboardQueryService>();
@@ -77,7 +81,15 @@ public static class DependencyInjection
         services.AddSingleton<ICustomerService>(sp => sp.GetRequiredService<CustomerService>());
         services.AddSingleton<ICustomerCreditPolicy>(sp => sp.GetRequiredService<CustomerService>());
         services.AddSingleton<IPurchasingService, PurchasingService>();
-        services.AddSingleton<IPosService, PosService>();
+        services.AddSingleton<IPosService>(sp => new PosService(
+            sp.GetRequiredService<IDbContextFactory<PharmacyDbContext>>(),
+            sp.GetRequiredService<BusinessOS.Pharmacy.Application.Abstractions.Authentication.IPermissionAuthorizer>(),
+            sp.GetRequiredService<BusinessOS.Pharmacy.Application.Abstractions.Authentication.IUserSessionService>(),
+            sp.GetRequiredService<BusinessOS.Pharmacy.Application.Abstractions.Time.IClock>(),
+            sp.GetRequiredService<StockLedger>(),
+            sp.GetService<ICloudSyncChangeSignal>(),
+            branchAuthority: sp.GetService<IBranchPosWriteAuthority>(),
+            standaloneAdjustmentSupported: isolateCloud && enforceStandaloneWrites));
         services.AddSingleton<ISaleReturnService, SaleReturnService>();
         services.AddSingleton<AccountingProvisioner>();
         services.AddSingleton<LedgerPostingService>();

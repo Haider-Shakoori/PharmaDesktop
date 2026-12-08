@@ -359,13 +359,29 @@
                                 Padding="11,7"
                                 Margin="0,0,8,0"/>
 
-                        <Button Grid.Column="4"
-                                Content="{Binding ImportLabel}"
-                                Click="OnImportCsvClick"
-                                Style="{StaticResource SecondaryButton}"
-                                Height="38"
-                                Padding="11,7"
-                                Margin="0,0,8,0"/>
+                        <StackPanel Grid.Column="4" Orientation="Horizontal">
+                            <Button
+                                    Content="{Binding ImportLabel}"
+                                    Click="OnImportCsvClick"
+                                    Style="{StaticResource SecondaryButton}"
+                                    Height="38"
+                                    Padding="11,7"
+                                    Margin="0,0,8,0"/>
+                            <Button Content="{Binding RetryServerCsvLabel}"
+                                    Command="{Binding RetryServerCsvCommand}"
+                                    Height="38" Padding="11,7" Margin="0,0,8,0">
+                                <Button.Style>
+                                    <Style TargetType="Button" BasedOn="{StaticResource SecondaryButton}">
+                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding HasNativeCsvWorkspace}" Value="True">
+                                                <Setter Property="Visibility" Value="Visible"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Button.Style>
+                            </Button>
+                        </StackPanel>
 
                         <Button Grid.Column="5"
                                 Command="{Binding NewCommand}"

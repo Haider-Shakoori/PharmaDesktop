@@ -166,9 +166,11 @@ public sealed class MedicineMasterTests
             Assert.Single(templateLines);
             Assert.Contains("medicine_code", templateLines[0]);
             Assert.Contains("brand_name", templateLines[0]);
-            Assert.Contains("batch_tracking_required", templateLines[0]);
+            Assert.Equal("medicine_code,brand_name,generic_name,strength,barcode,sale_unit", templateLines[0]);
+            Assert.Equal(6, csv.Columns.Count);
 
-            var header = string.Join(",", csv.Columns);
+            // The legacy full template must remain importable.
+            var header = "medicine_code,brand_name,generic_name,strength,dosage_form,category,manufacturer,manufacturer_country,barcode,purchase_unit,sale_unit,units_per_purchase_unit,reorder_level,prescription_required,batch_tracking_required,expiry_tracking_required,is_active,notes";
             var content = string.Join(Environment.NewLine,
             [
                 header,
@@ -208,6 +210,12 @@ public sealed class MedicineMasterTests
 
             var duplicatePreview = await csv.PreviewAsync(csvPath);
             Assert.Equal(0, duplicatePreview.ValidRows);
+            await File.WriteAllTextAsync(csvPath, string.Join(Environment.NewLine,
+                [templateLines[0], "SHORT-001,دوای نمونه,,500 mg,,tablet"]));
+            Assert.Equal(1, (await csv.ImportAsync(csvPath)).Imported);
+            var shortMedicine = Assert.Single(await catalog.SearchAsync(new MedicineSearchFilter("SHORT-001")));
+            Assert.Equal("دوای نمونه", shortMedicine.BrandName);
+            Assert.True(shortMedicine.ExpiryTrackingRequired);
         }
         finally
         {

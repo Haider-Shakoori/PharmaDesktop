@@ -1,5 +1,7 @@
 using BusinessOS.Pharmacy.Application.Abstractions.Authentication;
+using BusinessOS.Pharmacy.Application.Abstractions.DailyClosing;
 using BusinessOS.Pharmacy.Application.Abstractions.Inventory;
+using BusinessOS.Pharmacy.Application.Abstractions.Licensing;
 using BusinessOS.Pharmacy.Application.Abstractions.Medicines;
 using BusinessOS.Pharmacy.Application.Abstractions.Persistence;
 using BusinessOS.Pharmacy.Application.Abstractions.Purchasing;
@@ -309,6 +311,27 @@ public sealed class PurchasingTests
             Assert.Equal(19.5m, batch.PurchaseCost);
             Assert.Equal(30m, batch.SalePrice);
 
+            Assert.Empty(await purchasing.GetReturnCandidatesAsync(orderId));
+            var line = Assert.Single(receipt.Lines);
+            var preview = await purchasing.PreviewReturnAsync(new PurchaseReturnPreviewRequest(
+                invoice.Id, line.Id, batch.Id, 2m, RefundableLanded: false));
+            Assert.Equal(40m, preview.Subtotal);
+            Assert.Equal(2m, preview.Discount);
+            Assert.Equal(1m, preview.Landed);
+            Assert.Equal(39m, preview.InventoryValue);
+            Assert.Equal(38m, preview.SupplierCredit);
+            Assert.Equal(1m, preview.RetainedLanded);
+            Assert.Equal(157m, preview.RevisedDue);
+            var refundable = await purchasing.PreviewReturnAsync(new PurchaseReturnPreviewRequest(
+                invoice.Id, line.Id, batch.Id, 2m, RefundableLanded: true));
+            Assert.Equal(39m, refundable.SupplierCredit);
+            Assert.Equal(156m, refundable.RevisedDue);
+            await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+                purchasing.PreviewReturnAsync(new PurchaseReturnPreviewRequest(
+                    invoice.Id, line.Id, batch.Id, 11m, RefundableLanded: false)));
+            var unchanged = await purchasing.GetOrderAsync(orderId);
+            Assert.Equal(195m, Assert.Single(unchanged!.Invoices).BalanceDue);
+
             var summary = await suppliers.GetSummaryAsync();
             Assert.Equal(195m, summary.TotalDealValue);
             Assert.Equal(0m, summary.TotalPaid);
@@ -321,10 +344,52 @@ public sealed class PurchasingTests
         }
     }
 
+    [Fact]
+    public async Task Unnumbered_receipts_with_same_expiry_keep_distinct_stock_provenance()
+    {
+        var root = CreateTemporaryRoot();
+        try
+        {
+            await using var provider = BuildProvider(root);
+            await InitializeAsync(provider);
+            var purchasing = provider.GetRequiredService<IPurchasingService>();
+            var inventory = provider.GetRequiredService<IInventoryService>();
+            await inventory.EnsureDefaultsAsync();
+            var supplier = await CreateSupplierAsync(provider, paymentTermsDays: 30);
+            var medicine = await CreateMedicineAsync(provider, "UNNUMBERED-LOT", "Unnumbered lot medicine");
+            var expiry = new DateOnly(2035, 1, 2);
+
+            async Task<string> ReceiveAsync(decimal cost) =>
+                await purchasing.CompletePurchaseAsync(new CompletePurchaseRequest(
+                    supplier, new DateOnly(2026, 10, 6), "AFN", null, 0m, "cash", null, null,
+                    [new CompletePurchaseLineRequest(
+                        medicine, 5m, cost, BatchNumber: null, ExpiresAt: expiry, SalePrice: 30m)]));
+
+            var first = await ReceiveAsync(10m);
+            var second = await ReceiveAsync(20m);
+            Assert.NotEqual(first, second);
+            var paths = provider.GetRequiredService<ApplicationPaths>();
+            await using var db = new SqliteConnection($"Data Source={paths.DatabasePath};Mode=ReadOnly");
+            await db.OpenAsync();
+            await using var query = db.CreateCommand();
+            query.CommandText = "SELECT COUNT(*) FROM product_batches WHERE batch_number IS NULL";
+            Assert.Equal(2L, Convert.ToInt64(await query.ExecuteScalarAsync()));
+            query.CommandText = "SELECT COUNT(DISTINCT goods_receipt_id) FROM product_batches WHERE batch_number IS NULL";
+            Assert.Equal(2L, Convert.ToInt64(await query.ExecuteScalarAsync()));
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            DeleteTemporaryRoot(root);
+        }
+    }
+
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Purchase_stock_commit_refusal_keeps_pending_receipt_or_leaves_no_one_step_records(bool oneStep)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task Purchase_stock_commit_refusal_keeps_pending_receipt_or_leaves_no_one_step_records(bool oneStep, bool omitLot)
     {
         var root = CreateTemporaryRoot();
         var gate = new TestPurchaseReceiptWriteGate { RefuseCommit = true };
@@ -341,7 +406,7 @@ public sealed class PurchasingTests
             var medicine = await CreateMedicineAsync(provider, "GRN-COMMIT-GUARD", "Commit guard receipt medicine");
             var orderDate = new DateOnly(2026, 10, 6);
             var expires = new DateOnly(2035, 1, 2);
-            const string lot = "GRN-GUARD-LOT";
+            string? lot = omitLot ? null : "GRN-GUARD-LOT";
 
             string? orderId = null;
             string? receiptId = null;
@@ -758,6 +823,234 @@ public sealed class PurchasingTests
         }
     }
 
+    [Fact]
+    public async Task Standalone_return_posts_exact_debt_and_stock_once_without_mutating_receipt()
+    {
+        var root = CreateTemporaryRoot();
+        try
+        {
+            await using var provider = BuildProvider(root, standalone: true);
+            await InitializeAsync(provider);
+            var purchasing = provider.GetRequiredService<IPurchasingService>();
+            var inventory = provider.GetRequiredService<IInventoryService>();
+            await inventory.EnsureDefaultsAsync();
+            var supplier = await CreateSupplierAsync(provider, paymentTermsDays: 30);
+            var medicine = await CreateMedicineAsync(provider, "RETURN-001", "Return Medicine");
+            var orderId = await purchasing.CompletePurchaseAsync(new CompletePurchaseRequest(
+                supplier, new DateOnly(2026, 10, 6), "AFN", null, 0m, "cash", null, null,
+                [new CompletePurchaseLineRequest(medicine, 10m, 20m, DiscountAmount: 10m,
+                    LandedCostAllocated: 5m, BatchNumber: "RETURN-LOT", ExpiresAt: new DateOnly(2035, 1, 1), SalePrice: 30m)]));
+            var original = (await purchasing.GetOrderAsync(orderId))!;
+            var receipt = Assert.Single(original.Receipts);
+            var invoice = Assert.Single(original.Invoices);
+            var batch = Assert.Single(await inventory.SearchBatchesAsync(new InventoryBatchFilter(Search: "RETURN-LOT", Take: 20)));
+            var candidate = Assert.Single(await purchasing.GetReturnCandidatesAsync(orderId));
+            Assert.Equal(invoice.Id, candidate.InvoiceId);
+            Assert.Equal(Assert.Single(receipt.Lines).Id, candidate.ReceiptLineId);
+            Assert.Equal(batch.Id, candidate.BatchId);
+            Assert.Equal(10m, candidate.AvailableQuantity);
+            Assert.True(candidate.HasLandedCost);
+            Assert.Empty(await purchasing.GetReturnCandidatesAsync(Guid.NewGuid().ToString()));
+            var request = new PurchaseReturnPreviewRequest(invoice.Id, candidate.ReceiptLineId, batch.Id, 2m, false);
+            var preview = await purchasing.PreviewReturnAsync(request);
+            var command = new PostPurchaseReturnRequest(request, preview, Guid.NewGuid().ToString(), "Supplier return");
+            var id = await purchasing.PostReturnAsync(command);
+            Assert.Equal(id, await purchasing.PostReturnAsync(command));
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                purchasing.PostReturnAsync(command with { Reason = "Changed" }));
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                purchasing.PostReturnAsync(command with { IdempotencyKey = Guid.NewGuid().ToString() }));
+            var revised = (await purchasing.GetOrderAsync(orderId))!;
+            Assert.Equal(157m, Assert.Single(revised.Invoices).GrandTotal);
+            Assert.Equal(157m, Assert.Single(revised.Invoices).BalanceDue);
+            Assert.Equal(10m, Assert.Single(Assert.Single(revised.Receipts).Lines).ReceivedQuantity);
+            Assert.Equal(8m, Assert.Single(await inventory.SearchBatchesAsync(new InventoryBatchFilter(Search: "RETURN-LOT", Take: 20))).AvailableQuantity);
+            Assert.Equal(8m, Assert.Single(await purchasing.GetReturnCandidatesAsync(orderId)).AvailableQuantity);
+            var paths = provider.GetRequiredService<ApplicationPaths>();
+            await using var db = new SqliteConnection($"Data Source={paths.DatabasePath};Mode=ReadOnly");
+            await db.OpenAsync();
+            await using var query = db.CreateCommand();
+            query.CommandText = "SELECT COUNT(*) FROM stock_movements WHERE movement_type='supplier_return'";
+            Assert.Equal(1L, Convert.ToInt64(await query.ExecuteScalarAsync()));
+            query.CommandText = "SELECT COUNT(*) FROM journal_entries WHERE source_type='purchase_return'";
+            Assert.Equal(1L, Convert.ToInt64(await query.ExecuteScalarAsync()));
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            DeleteTemporaryRoot(root);
+        }
+    }
+
+    [Theory]
+    [InlineData("bank")]
+    [InlineData("cash")]
+    public async Task Standalone_paid_return_refunds_only_excess_and_reconciles_settlement(string method)
+    {
+        var root = CreateTemporaryRoot();
+        try
+        {
+            await using var provider = BuildProvider(root, standalone: true);
+            await InitializeAsync(provider);
+            var purchasing = provider.GetRequiredService<IPurchasingService>();
+            var inventory = provider.GetRequiredService<IInventoryService>();
+            var closing = provider.GetRequiredService<IDailyClosingService>();
+            await inventory.EnsureDefaultsAsync();
+            var supplier = await CreateSupplierAsync(provider, paymentTermsDays: 30);
+            var medicine = await CreateMedicineAsync(provider, "PAID-RETURN", "Paid Return Medicine");
+            var orderId = await purchasing.CompletePurchaseAsync(new CompletePurchaseRequest(
+                supplier, closing.BusinessDate(), "AFN", null, 60m, "bank", "BANK-1", null,
+                [new CompletePurchaseLineRequest(medicine, 10m, 10m, BatchNumber: "PAID-LOT",
+                    ExpiresAt: new DateOnly(2035, 1, 1), SalePrice: 20m)]));
+            var original = (await purchasing.GetOrderAsync(orderId))!;
+            var receipt = Assert.Single(original.Receipts);
+            var invoice = Assert.Single(original.Invoices);
+            var batch = Assert.Single(await inventory.SearchBatchesAsync(new InventoryBatchFilter(Search: "PAID-LOT", Take: 20)));
+            await purchasing.RecordSupplierPaymentAsync(invoice.Id,
+                new RecordSupplierPaymentRequest(20m, "AFN", "bank", "BANK-2", DateTimeOffset.UtcNow, "paid-return-payment", null));
+            var request = new PurchaseReturnPreviewRequest(invoice.Id, Assert.Single(receipt.Lines).Id, batch.Id, 3m, true);
+            var preview = await purchasing.PreviewReturnAsync(request);
+            Assert.Equal(10m, preview.RefundRequired);
+            Assert.Equal(70m, preview.RevisedPaid);
+            Assert.Equal(0m, preview.RevisedDue);
+            var command = new PostPurchaseReturnRequest(request, preview, Guid.NewGuid().ToString(), "Supplier return",
+                method, 10m, "REF-1");
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                purchasing.PostReturnAsync(command with { ConfirmedRefund = 9m }));
+            string? shift = null;
+            if (method == "cash")
+            {
+                await Assert.ThrowsAsync<InvalidOperationException>(() => purchasing.PostReturnAsync(command));
+                shift = (await closing.OpenShiftAsync(receipt.StockLocationId!, 100m)).Id;
+            }
+            var id = await purchasing.PostReturnAsync(command);
+            Assert.Equal(id, await purchasing.PostReturnAsync(command));
+            var revised = Assert.Single((await purchasing.GetOrderAsync(orderId))!.Invoices);
+            Assert.Equal(70m, revised.GrandTotal);
+            Assert.Equal(70m, revised.PaidTotal);
+            Assert.Equal(0m, revised.BalanceDue);
+            Assert.Equal(3, revised.Payments.Count);
+            Assert.Equal(-10m, revised.Payments.Single(x => x.Amount < 0m).Amount);
+            var remaining = request with { Quantity = 1m };
+            var next = await purchasing.PreviewReturnAsync(remaining);
+            Assert.Equal(10m, next.RefundRequired);
+            await purchasing.PostReturnAsync(new PostPurchaseReturnRequest(remaining, next, Guid.NewGuid().ToString(),
+                "Return fully paid stock", "bank", 10m, "REF-2"));
+            if (shift is not null)
+            {
+                var closed = await closing.CloseShiftAsync(shift, 110m, null);
+                Assert.Equal(110m, closed.ExpectedCash);
+                Assert.Equal(0m, closed.Variance);
+                var final = await closing.FinalizeAsync(receipt.StockLocationId!, 110m, null);
+                Assert.Equal(110m, final.Snapshot.ExpectedCash);
+                Assert.Equal(0m, final.Variance);
+            }
+            var paths = provider.GetRequiredService<ApplicationPaths>();
+            await using var db = new SqliteConnection($"Data Source={paths.DatabasePath};Mode=ReadOnly");
+            await db.OpenAsync();
+            await using var query = db.CreateCommand();
+            query.CommandText = "SELECT COUNT(*) FROM journal_entries WHERE source_type='supplier_payment'";
+            Assert.Equal(2L, Convert.ToInt64(await query.ExecuteScalarAsync()));
+            query.CommandText = "SELECT COUNT(*) FROM journal_entries WHERE source_type='supplier_refund'";
+            Assert.Equal(2L, Convert.ToInt64(await query.ExecuteScalarAsync()));
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            DeleteTemporaryRoot(root);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Posted_purchase_correction_reverses_stock_and_journal_and_optionally_creates_linked_draft(bool replacement)
+    {
+        var root = CreateTemporaryRoot();
+        try
+        {
+            await using var provider = BuildProvider(root, standalone: true);
+            await InitializeAsync(provider);
+            var purchasing = provider.GetRequiredService<IPurchasingService>();
+            var inventory = provider.GetRequiredService<IInventoryService>();
+            await inventory.EnsureDefaultsAsync();
+            var supplier = await CreateSupplierAsync(provider, paymentTermsDays: 30);
+            var medicine = await CreateMedicineAsync(provider, "CORRECTION", "Correction Medicine");
+            var second = await CreateMedicineAsync(provider, "CORRECTION-2", "Second Medicine");
+            var orderId = await purchasing.CompletePurchaseAsync(new CompletePurchaseRequest(
+                supplier, new DateOnly(2026, 10, 6), "AFN", null, 0m, "cash", null, null,
+                [new CompletePurchaseLineRequest(medicine, 10m, 20m, BatchNumber: "CORRECTION-LOT",
+                    ExpiresAt: new DateOnly(2035, 1, 1), SalePrice: 30m),
+                 new CompletePurchaseLineRequest(second, 5m, 10m, BatchNumber: "CORRECTION-LOT2",
+                    ExpiresAt: new DateOnly(2035, 1, 1), SalePrice: 20m)]));
+            var command = new ReversePostedPurchaseRequest(orderId, Guid.NewGuid().ToString(), "Incorrect receipt", replacement);
+            var result = await purchasing.ReversePostedPurchaseAsync(command);
+            Assert.Equal(result, await purchasing.ReversePostedPurchaseAsync(command));
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                purchasing.ReversePostedPurchaseAsync(command with { Reason = "Changed" }));
+            var original = (await purchasing.GetOrderAsync(orderId))!;
+            Assert.Equal("cancelled", original.Order.Status);
+            Assert.Equal("cancelled", Assert.Single(original.Invoices).Status);
+            Assert.Equal(250m, Assert.Single(original.Invoices).GrandTotal);
+            Assert.Equal(0m, Assert.Single(original.Invoices).BalanceDue);
+            Assert.Equal(2, Assert.Single(original.Receipts).Lines.Count);
+            Assert.All(await inventory.SearchBatchesAsync(new InventoryBatchFilter(Search: "CORRECTION-LOT", Take: 20)),
+                batch => Assert.Equal(0m, batch.AvailableQuantity));
+            if (replacement)
+            {
+                var draft = (await purchasing.GetOrderAsync(result))!;
+                Assert.Equal("draft", draft.Order.Status);
+                Assert.Equal(250m, draft.Order.GrandTotal);
+                Assert.All(draft.Lines, line => Assert.Equal(0m, line.ReceivedQuantity));
+                Assert.Empty(draft.Receipts);
+                Assert.Empty(draft.Invoices);
+                Assert.Contains(orderId, draft.Notes!);
+                var edit = new UpdatePurchaseDraftRequest(result, draft.Lines,
+                    [new CreatePurchaseOrderLineRequest(medicine, 4m, 25m, 5m, 2m)]);
+                await purchasing.UpdatePurchaseDraftAsync(edit);
+                var edited = (await purchasing.GetOrderAsync(result))!;
+                Assert.Equal("draft", edited.Order.Status);
+                Assert.Equal(97m, edited.Order.GrandTotal);
+                Assert.Equal(4m, Assert.Single(edited.Lines).OrderedQuantity);
+                Assert.Contains(orderId, edited.Notes!);
+                Assert.Empty(edited.Receipts);
+                Assert.Empty(edited.Invoices);
+                await Assert.ThrowsAsync<InvalidOperationException>(() => purchasing.UpdatePurchaseDraftAsync(edit));
+                await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                    purchasing.UpdatePurchaseDraftAsync(edit with { OrderId = orderId }));
+                var post = new CompleteCorrectionDraftRequest(result, edited.Lines,
+                    [new CompletePurchaseLineRequest(medicine, 4m, 25m, 5m, 2m, "CORRECTION-LOT", new DateOnly(2035, 1, 1), 30m)],
+                    Guid.NewGuid().ToString());
+                await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                    purchasing.CompleteCorrectionDraftAsync(post with { ExpectedLines = draft.Lines }));
+                Assert.Equal(result, await purchasing.CompleteCorrectionDraftAsync(post));
+                Assert.Equal(result, await purchasing.CompleteCorrectionDraftAsync(post));
+                await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                    purchasing.CompleteCorrectionDraftAsync(post with { IdempotencyKey = Guid.NewGuid().ToString() }));
+                var posted = (await purchasing.GetOrderAsync(result))!;
+                Assert.Equal("received", posted.Order.Status);
+                Assert.Equal(4m, Assert.Single(posted.Lines).ReceivedQuantity);
+                Assert.Equal(97m, Assert.Single(posted.Invoices).BalanceDue);
+                Assert.Equal(4m, Assert.Single(Assert.Single(posted.Receipts).Lines).ReceivedQuantity);
+                Assert.Contains(orderId, posted.Notes!);
+            }
+            else Assert.Equal(command.IdempotencyKey, result);
+            var paths = provider.GetRequiredService<ApplicationPaths>();
+            await using var db = new SqliteConnection($"Data Source={paths.DatabasePath};Mode=ReadOnly");
+            await db.OpenAsync();
+            await using var query = db.CreateCommand();
+            query.CommandText = "SELECT COUNT(*) FROM stock_movements WHERE source_type='purchase_correction'";
+            Assert.Equal(2L, Convert.ToInt64(await query.ExecuteScalarAsync()));
+            query.CommandText = "SELECT COUNT(*) FROM journal_entries WHERE source_type='purchase_invoice' AND source_event='reversal'";
+            Assert.Equal(1L, Convert.ToInt64(await query.ExecuteScalarAsync()));
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            DeleteTemporaryRoot(root);
+        }
+    }
+
     private static async Task InitializeAsync(ServiceProvider provider)
     {
         await provider.GetRequiredService<ILocalDatabaseInitializer>()
@@ -813,7 +1106,7 @@ public sealed class PurchasingTests
                 null));
     }
 
-    private static ServiceProvider BuildProvider(string root, IPurchaseReceiptWriteGate? gate = null)
+    private static ServiceProvider BuildProvider(string root, IPurchaseReceiptWriteGate? gate = null, bool standalone = false)
     {
         var services = new ServiceCollection();
         var paths = new ApplicationPaths(root);
@@ -823,7 +1116,8 @@ public sealed class PurchasingTests
         services.AddSingleton<IUserSessionService>(new TestUserSessionService());
         if (gate is not null)
             services.AddSingleton(gate);
-        services.AddBusinessOSPersistence();
+        if (standalone) services.AddSingleton<IStandaloneWriteGuard, TestStandaloneGuard>();
+        services.AddBusinessOSPersistence(isolateCloud: standalone, enforceStandaloneWrites: standalone);
 
         return services.BuildServiceProvider(validateScopes: true);
     }
@@ -839,6 +1133,18 @@ public sealed class PurchasingTests
         if (Directory.Exists(root))
         {
             Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private sealed class TestStandaloneGuard : IStandaloneWriteGuard
+    {
+        public int BranchLimit => 1;
+        public void DemandWrite() { }
+        public void DemandRestore(string tenantId, Guid databaseId) { }
+        public void Commit(Action commit, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            commit();
         }
     }
 

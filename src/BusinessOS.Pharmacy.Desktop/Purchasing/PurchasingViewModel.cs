@@ -6,6 +6,7 @@ using BusinessOS.Pharmacy.Application.Abstractions.Time;
 using BusinessOS.Pharmacy.Desktop.Localization;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using BusinessOS.Pharmacy.Sync;
 
 namespace BusinessOS.Pharmacy.Desktop.Purchasing;
 
@@ -15,6 +16,10 @@ public sealed partial class PurchasingViewModel : ObservableObject
     private readonly IPurchasingService _purchasing;
     private readonly IPermissionAuthorizer _permissions;
     private readonly IClock _clock;
+    private readonly NativeDesktopWorkspace? _nativeWorkspace;
+    public bool HasConnectedPurchasing => _nativeWorkspace is not null;
+    public IRelayCommand OpenConnectedPurchasingCommand { get; }
+    public string ConnectedPurchasingLabel => Translate("Connected corrections and returns", "اصلاح و برگشت متصل", "تړلي سمونونه او بېرته ورکړې");
     private UiLanguage _language = UiLanguageCatalog.All[0];
     private List<SupplierListItem> _matchingSuppliers = [];
 
@@ -100,8 +105,9 @@ public sealed partial class PurchasingViewModel : ObservableObject
         ISupplierService suppliers,
         IPurchasingService purchasing,
         IPermissionAuthorizer permissions,
-        IClock clock)
+        IClock clock, NativeDesktopWorkspace? nativeWorkspace = null)
     {
+        _nativeWorkspace = nativeWorkspace;
         _suppliers = suppliers;
         _purchasing = purchasing;
         _permissions = permissions;
@@ -112,6 +118,7 @@ public sealed partial class PurchasingViewModel : ObservableObject
         orderDateText = today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         invoiceDateText = orderDateText;
 
+        OpenConnectedPurchasingCommand = new RelayCommand(OpenConnectedPurchasing, () => !IsBusy && HasConnectedPurchasing);
         RefreshCommand = new AsyncRelayCommand(LoadAsync, () => !IsBusy);
         SearchSuppliersCommand = new AsyncRelayCommand(SearchSuppliersAsync, () => !IsBusy);
         NewSupplierCommand = new RelayCommand(NewSupplier, () => !IsBusy && CanManagePurchases);
@@ -146,6 +153,15 @@ public sealed partial class PurchasingViewModel : ObservableObject
         PostReceiptCommand = new AsyncRelayCommand(PostReceiptAsync, CanPostReceipt);
         CreateInvoiceCommand = new AsyncRelayCommand(CreateInvoiceAsync, CanCreateInvoice);
         RecordPaymentCommand = new AsyncRelayCommand(RecordPaymentAsync, CanRecordPayment);
+        LoadReturnCandidatesCommand = new AsyncRelayCommand(LoadReturnCandidatesAsync, CanLoadReturnCandidates);
+        PreviewSupplierReturnCommand = new AsyncRelayCommand(PreviewSupplierReturnAsync, CanPreviewSupplierReturn);
+        PostSupplierReturnCommand = new AsyncRelayCommand(PostSupplierReturnAsync, CanPostSupplierReturn);
+        ReversePostedPurchaseCommand = new AsyncRelayCommand(ReversePostedPurchaseAsync, CanReversePostedPurchase);
+        LoadCorrectionDraftCommand = new AsyncRelayCommand(LoadCorrectionDraftAsync, CanLoadCorrectionDraft);
+        SaveCorrectionDraftCommand = new AsyncRelayCommand(SaveCorrectionDraftAsync, CanSaveCorrectionDraft);
+        PostCorrectionDraftCommand = new AsyncRelayCommand(PostCorrectionDraftAsync, CanPostCorrectionDraft);
+        AddCorrectionLineCommand = new RelayCommand(AddCorrectionLine, () => !IsBusy && HasCorrectionDraft && CorrectionMedicine is not null);
+        RemoveCorrectionLineCommand = new RelayCommand<CorrectionLine>(RemoveCorrectionLine, line => !IsBusy && HasCorrectionDraft && line is not null);
     }
 
     public ObservableCollection<SupplierListItem> Suppliers { get; } = new();
@@ -295,6 +311,9 @@ public sealed partial class PurchasingViewModel : ObservableObject
     public void SetLanguage(UiLanguage language)
     {
         _language = language;
+        NotifyReturnLanguage();
+        NotifyCorrectionLanguage();
+        OnPropertyChanged(nameof(ConnectedPurchasingLabel));
         OnPropertyChanged(nameof(Title));
         OnPropertyChanged(nameof(Subtitle));
         OnPropertyChanged(nameof(SupplierEyebrow));
@@ -387,6 +406,8 @@ public sealed partial class PurchasingViewModel : ObservableObject
 
     partial void OnSelectedOrderChanged(PurchaseOrderListItem? value)
     {
+        ResetReturnSelection();
+        ResetCorrectionSelection();
         if (value is null)
         {
             SelectedOrderDetail = null;
@@ -745,16 +766,6 @@ public sealed partial class PurchasingViewModel : ObservableObject
             return;
         }
 
-        if (SelectedDraftMedicine.BatchTrackingRequired &&
-            string.IsNullOrWhiteSpace(DraftBatchNumber))
-        {
-            StatusMessage = Translate(
-                "This medicine requires a batch number.",
-                "این دوا به شماره بچ نیاز دارد.",
-                "دا درمل د بچ شمېرې ته اړتیا لري.");
-            return;
-        }
-
         if (SelectedDraftMedicine.ExpiryTrackingRequired && expiry is null)
         {
             StatusMessage = Translate(
@@ -817,7 +828,6 @@ public sealed partial class PurchasingViewModel : ObservableObject
         DraftLines.All(x =>
             x.OrderedQuantity > 0m &&
             x.UnitCost >= 0m &&
-            (!x.Medicine.BatchTrackingRequired || !string.IsNullOrWhiteSpace(x.BatchNumber)) &&
             (!x.Medicine.ExpiryTrackingRequired || x.ExpiresAt is not null));
 
     private async Task SavePurchaseAsync()
@@ -1286,6 +1296,18 @@ public sealed partial class PurchasingViewModel : ObservableObject
         PostReceiptCommand.NotifyCanExecuteChanged();
         CreateInvoiceCommand.NotifyCanExecuteChanged();
         RecordPaymentCommand.NotifyCanExecuteChanged();
+        NotifyReturnCommands();
+        NotifyCorrectionCommands();
+        OpenConnectedPurchasingCommand?.NotifyCanExecuteChanged();
+    }
+
+    private void OpenConnectedPurchasing()
+    {
+        if (_nativeWorkspace is null || IsBusy) return;
+        var window = new NativePurchasingWindow(_nativeWorkspace, Translate);
+        if (System.Windows.Application.Current?.MainWindow is { IsLoaded: true } owner)
+            window.Owner = owner;
+        window.ShowDialog();
     }
 
     private static DateOnly ParseRequiredDate(string value, string field)

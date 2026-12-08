@@ -2,6 +2,25 @@ namespace BusinessOS.Pharmacy.Application.Abstractions.Purchasing;
 
 public interface IPurchasingService
 {
+    Task<string> CompleteCorrectionDraftAsync(CompleteCorrectionDraftRequest request,
+        CancellationToken cancellationToken = default) =>
+        Task.FromException<string>(new NotSupportedException("Correction draft posting is unavailable."));
+    Task UpdatePurchaseDraftAsync(UpdatePurchaseDraftRequest request,
+        CancellationToken cancellationToken = default) =>
+        Task.FromException(new NotSupportedException("Purchase draft editing is unavailable."));
+    Task<string> ReversePostedPurchaseAsync(ReversePostedPurchaseRequest request,
+        CancellationToken cancellationToken = default) =>
+        Task.FromException<string>(new NotSupportedException("Posted purchase correction is unavailable."));
+    Task<IReadOnlyList<PurchaseReturnCandidate>> GetReturnCandidatesAsync(
+        string orderId, CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<PurchaseReturnCandidate>>([]);
+    Task<string> PostReturnAsync(PostPurchaseReturnRequest request,
+        CancellationToken cancellationToken = default) =>
+        Task.FromException<string>(new NotSupportedException("Return posting is unavailable."));
+    Task<PurchaseReturnPreview> PreviewReturnAsync(
+        PurchaseReturnPreviewRequest request,
+        CancellationToken cancellationToken = default) =>
+        Task.FromException<PurchaseReturnPreview>(new NotSupportedException("Return preview is unavailable."));
     Task<PurchaseReferenceData> GetReferenceDataAsync(
         CancellationToken cancellationToken = default);
 
@@ -250,3 +269,39 @@ public sealed record SupplierPaymentItem(
     string? Reference,
     DateTimeOffset PaidAt,
     string? Notes);
+
+public sealed record PurchaseReturnPreviewRequest(
+    string InvoiceId, string ReceiptLineId, string BatchId,
+    decimal Quantity, bool RefundableLanded);
+
+public sealed record PurchaseReturnPreview(
+    string InvoiceId, string ReceiptId, string ReceiptLineId, string BatchId,
+    string StockLocationId, decimal AvailableQuantity, decimal AlreadyReturned,
+    decimal Quantity, decimal Subtotal, decimal Discount, decimal Landed,
+    decimal InventoryValue, decimal SupplierCredit, decimal RetainedLanded,
+    decimal RefundRequired, decimal RevisedTotal, decimal RevisedPaid, decimal RevisedDue);
+
+public sealed record PostPurchaseReturnRequest(
+    PurchaseReturnPreviewRequest Return,
+    PurchaseReturnPreview Expected,
+    string IdempotencyKey,
+    string Reason,
+    string? RefundMethod = null,
+    decimal ConfirmedRefund = 0m,
+    string? RefundReference = null);
+
+public sealed record PurchaseReturnCandidate(
+    string InvoiceId, string InvoiceNumber, string ReceiptLineId, string ReceiptNumber,
+    string BatchId, string MedicineName, string? BatchNumber, DateOnly? Expiry,
+    decimal AvailableQuantity, bool HasLandedCost);
+
+public sealed record ReversePostedPurchaseRequest(string OrderId, string IdempotencyKey, string Reason,
+    bool CreateReplacementDraft = false);
+
+public sealed record UpdatePurchaseDraftRequest(
+    string OrderId, IReadOnlyList<PurchaseOrderLineItem> ExpectedLines,
+    IReadOnlyList<CreatePurchaseOrderLineRequest> Lines);
+
+public sealed record CompleteCorrectionDraftRequest(
+    string OrderId, IReadOnlyList<PurchaseOrderLineItem> ExpectedLines,
+    IReadOnlyList<CompletePurchaseLineRequest> Lines, string IdempotencyKey);
