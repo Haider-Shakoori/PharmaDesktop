@@ -121,11 +121,23 @@ public sealed class NativeDesktopWorkspace(CloudSyncClient client, INativePurcha
         var batches = scope.ReturnEnabled
             ? await client.ReadNativePurchaseStreamAsync(token, scope, "inventory", ct)
             : Array.Empty<JsonElement>();
+        var medicines = scope.CorrectionEnabled
+            ? await client.ReadNativePurchaseStreamAsync(token, scope, "medicines", ct)
+            : Array.Empty<JsonElement>();
         var (currentUser, _, currentScope) = await AuthorityAsync(ct);
         if (currentUser != user || currentScope.Revision != scope.Revision ||
             currentScope.BusinessDate != scope.BusinessDate)
             throw new InvalidOperationException("Purchasing authority changed while reading. Refresh records.");
-        return NativePurchasingSnapshot.Create(scope, location, orders, invoices, receipts, batches);
+        return NativePurchasingSnapshot.Create(scope, location, orders, invoices, receipts, batches) with
+        {
+            Medicines = medicines.Where(x => x.GetProperty("is_active").GetBoolean())
+                .Select(x => new NativeCorrectionMedicine(x.GetProperty("id").GetString()!,
+                    x.GetProperty("brand_name").GetString()!,
+                    x.TryGetProperty("strength", out var strength) && strength.ValueKind == JsonValueKind.String
+                        ? strength.GetString() : null))
+                .OrderBy(x => x.Label, StringComparer.CurrentCulture).ToArray(),
+            BusinessDate = scope.BusinessDate
+        };
     }
 
     public async Task<NativeReturnPreview> PreviewReturnAsync(NativeReturnInput input, CancellationToken ct = default)
