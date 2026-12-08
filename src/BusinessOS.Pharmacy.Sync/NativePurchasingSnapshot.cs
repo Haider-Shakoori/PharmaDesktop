@@ -78,13 +78,17 @@ public sealed record NativePurchasingSnapshot(string Revision, string Location,
                 {
                     var lineId = Id(line, "id");
                     var medicineId = Id(line, "medicine_id");
+                    var orderLine = order.GetProperty("lines").EnumerateArray().SingleOrDefault(x =>
+                        Text(x, "id") == Text(line, "purchase_order_line_id") && Text(x, "medicine_id") == medicineId);
+                    if (orderLine.ValueKind != JsonValueKind.Object) continue;
+                    var medicineLabel = Text(orderLine, "description") ?? medicineId;
                     var matching = batches.Where(x => Text(x, "stock_location_id") == location &&
                         Text(x, "goods_receipt_id") == receiptId && Text(x, "purchase_order_id") == orderId &&
                         Text(x, "supplier_id") == supplier && Text(x, "medicine_id") == medicineId &&
                         Text(x, "status") != "recalled" && Amount(x, "available_quantity") > 0m);
                     foreach (var batch in matching)
                         returns.Add(new(orderId, number, invoiceId, supplier, lineId, Id(batch, "id"),
-                            location, medicineId, Text(batch, "batch_number") ?? "", Amount(batch, "available_quantity")));
+                            location, medicineLabel, Text(batch, "batch_number") ?? "", Amount(batch, "available_quantity")));
                 }
             }
         }
