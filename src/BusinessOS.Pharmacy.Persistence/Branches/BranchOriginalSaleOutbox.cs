@@ -12,7 +12,7 @@ namespace BusinessOS.Pharmacy.Persistence;
 /// Only exact, provably branch-owned completed sales are eligible. Unsupported work is retained.
 /// </summary>
 public sealed class BranchOriginalSaleOutbox(IDbContextFactory<PharmacyDbContext> database,
-    IBranchOperationAuthority workspace, IUserSessionService staff, IClock clock)
+    IBranchOperationAuthority workspace, IUserSessionService staff, IClock clock) : IBranchOriginalSaleOutbox
 {
     public async Task<IReadOnlyList<CloudSyncOutboxItem>> ReadPendingAsync(BranchSyncScope expected,
         CancellationToken ct = default)

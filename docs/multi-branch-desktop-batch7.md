@@ -149,3 +149,7 @@ The signed workspace now exposes its verified revision. `ConnectedBranchSyncScop
 ### Exact original sale acknowledgement
 
 `BranchOriginalSaleOutbox` selects only pending completed sales whose exact persisted actor, tenant, local sale, location and key match the current signed scope and active database. It preserves the original payload and rejects altered, unowned or unsupported work. Acknowledgement checks the exact outbox record again in a SQLite write transaction and commits while holding the workspace lock. No deletion, legacy repair or reattribution is performed. It remains explicitly composed rather than registered in normal startup; verified transport/token binding, end-to-end scoped push/pull orchestration and operational materialization are still required.
+
+### Explicit sale push composition
+
+`ConnectedBranchSalePush` captures the signed workspace generation, checks the protected bearer digest and exact actor/device/activation, reads original eligible events through `IBranchOriginalSaleOutbox`, and routes only scoped sale pushes through `BranchCloudSync`. It rechecks the pinned session before acknowledgement. The push-only adapter rejects all operational pull methods. Synthetic regressions cover lost-response retry and token/generation replacement. Operational pull materialization, live host registration and non-sale events remain separate gates; no production startup or legacy outbox migration is enabled.

@@ -64,3 +64,11 @@ public interface IBranchCloudSyncStore
         string? serverId, DateTimeOffset? serverUpdatedAt, CancellationToken cancellationToken);
 }
 
+
+/// <summary>Original operational sales only. No legacy fallback or event rewriting.</summary>
+public interface IBranchOriginalSaleOutbox
+{
+    Task<IReadOnlyList<CloudSyncOutboxItem>> ReadPendingAsync(BranchSyncScope expected, CancellationToken ct = default);
+    Task AcceptOriginalAsync(BranchSyncScope expected, CloudSyncOutboxItem original,
+        string? serverId, DateTimeOffset? serverUpdatedAt, CancellationToken ct = default);
+}

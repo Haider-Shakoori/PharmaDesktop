@@ -1,5 +1,7 @@
 using System.Collections.Frozen;
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using System.Runtime.Versioning;
 using BusinessOS.Pharmacy.Application.Abstractions.Branches;
 
@@ -83,7 +85,7 @@ public sealed class WindowsBranchReadWorkspace(WindowsOfflineBranchGrantStore gr
             return operation(new BranchOperationScope(
                 new BranchReadScope(grant.TenantId, branch, session.DatabaseInstanceId, session.AccessStamp, locations),
                 grant.UserId.ToString(CultureInfo.InvariantCulture), grant.ActivationId, grant.DeviceId,
-                session.SelectedLocation, grant.Permissions.ToFrozenSet(StringComparer.Ordinal)) { Revision = grant.Revision });
+                session.SelectedLocation, grant.Permissions.ToFrozenSet(StringComparer.Ordinal)) { Revision = grant.Revision, SessionBinding = session.SessionBinding });
         }
     }
 
@@ -132,6 +134,7 @@ public sealed class WindowsBranchReadWorkspace(WindowsOfflineBranchGrantStore gr
     {
         internal string ActivationLease { get; } = activationLease;
         internal string AccessToken { get; } = accessToken;
+        internal string SessionBinding { get; } = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(accessToken)));
         internal Guid DatabaseInstanceId { get; } = databaseInstanceId;
         internal string TenantId { get; } = grant.TenantId;
         internal long UserId { get; } = grant.UserId;

@@ -34,6 +34,7 @@ public sealed record BranchOperationScope(BranchReadScope Branch, string UserId,
     string ActivationId, string DeviceId, string? SelectedLocationId, IReadOnlySet<string> Permissions)
 {
     public string? Revision { get; init; }
+    public string? SessionBinding { get; init; }
 }
 
 /// <summary>Runs a synchronous operation under the same lock as branch selection and closure.
