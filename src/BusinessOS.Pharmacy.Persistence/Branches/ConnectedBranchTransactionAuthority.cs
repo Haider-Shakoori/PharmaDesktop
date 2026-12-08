@@ -7,8 +7,18 @@ namespace BusinessOS.Pharmacy.Persistence;
 /// The host must bind the protected workspace to verified provisioning and clear it on session changes.
 /// </summary>
 public sealed class ConnectedBranchTransactionAuthority(IBranchOperationAuthority workspace, IUserSessionService sessions) :
-    IBranchPosWriteAuthority, IBranchPurchaseReceiptAuthority, IBranchExpenseAuthority, IBranchInventoryWriteAuthority
+    IBranchPosWriteAuthority, IBranchPurchaseReceiptAuthority, IBranchExpenseAuthority, IBranchInventoryWriteAuthority, IBranchReadAuthority
 {
+    public BranchReadScope DemandCurrent(BranchReadResource resource) =>
+        With(resource switch
+        {
+            BranchReadResource.Inventory => "inventory.status",
+            BranchReadResource.Sales => "reports.view",
+            BranchReadResource.GoodsReceipts => "purchases.manage",
+            BranchReadResource.Expenses or BranchReadResource.PostedLedger => "accounting.manage",
+            _ => throw Denied(),
+        }, s => s.Branch);
+
     public BranchPosWriteScope DemandCurrentPos() => With("pos.sell", Pos);
     public BranchPurchaseReceiptScope DemandCurrentPurchase() => With("purchases.manage", Purchase);
     public BranchExpenseScope DemandCurrentExpenseScope() => With("accounting.manage", Expense);
