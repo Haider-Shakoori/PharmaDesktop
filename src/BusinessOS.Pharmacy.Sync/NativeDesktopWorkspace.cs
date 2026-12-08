@@ -73,16 +73,25 @@ public sealed class NativeDesktopWorkspace(CloudSyncClient client, INativePurcha
             !string.Equals(state.User.DeviceId, user.DeviceId, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("Sign in online with the current pharmacy account.");
         var scope = await client.GetNativeScopeAsync(state.AccessToken, ct);
-        if (scope.TenantId != user.TenantId || scope.UserId != user.UserId || sessions.Current != user)
+        DemandCurrentSession(user);
+        if (scope.TenantId != user.TenantId || scope.UserId != user.UserId)
             throw new InvalidOperationException("Current scope identity changed.");
         return (user, state.AccessToken, scope);
+    }
+
+    private void DemandCurrentSession(UserSessionSnapshot user)
+    {
+        if (sessions.Current != user || !user.IsValidAt(clock.UtcNow))
+            throw new InvalidOperationException("Current session changed or expired.");
     }
 
     public async Task<NativeReturnPreview> PreviewReturnAsync(NativeReturnInput input, CancellationToken ct = default)
     {
         var (user, token, scope) = await AuthorityAsync(ct);
         scope.DemandPurchase(user, input.Location, correction: false, refund: false);
-        return await client.GetReturnPreviewAsync(token, scope, input, ct);
+        var preview = await client.GetReturnPreviewAsync(token, scope, input, ct);
+        DemandCurrentSession(user);
+        return preview;
     }
 
     public async Task<CloudSyncPushAcknowledgement> PostReturnAsync(NativeReturnPreview preview, decimal confirmedRefund,
@@ -120,6 +129,9 @@ public sealed class NativeDesktopWorkspace(CloudSyncClient client, INativePurcha
             var (user, token, scope) = await AuthorityAsync(ct);
             scope.DemandPurchase(user, location, correction, refund);
             var pending = await requests.PendingAsync(ct);
+            DemandCurrentSession(user);
+            if (pending is not null && (pending.TenantId != user.TenantId || pending.ActorUserId != user.UserId))
+                throw new InvalidOperationException("Retained request belongs to a different account.");
             var command = build(user, scope, pending is null ? Guid.NewGuid() : Guid.Parse(pending.IdempotencyKey),
                 pending?.CreatedAt ?? clock.UtcNow);
             if (pending is not null && (pending.EventType != command.Event.EventType ||
@@ -137,6 +149,9 @@ public sealed class NativeDesktopWorkspace(CloudSyncClient client, INativePurcha
         {
             var (user, token, scope) = await AuthorityAsync(ct);
             var pending = await requests.PendingAsync(ct);
+            DemandCurrentSession(user);
+            if (pending is not null && (pending.TenantId != user.TenantId || pending.ActorUserId != user.UserId))
+                throw new InvalidOperationException("Retained request belongs to a different account.");
             if (pending is null) return null;
             var command = NativePurchaseCommand.Restore(pending);
             using var document = JsonDocument.Parse(pending.PayloadJson);
@@ -156,7 +171,9 @@ public sealed class NativeDesktopWorkspace(CloudSyncClient client, INativePurcha
     {
         var (user, token, scope) = await AuthorityAsync(ct);
         scope.DemandCsv(user, kind, location);
-        return await client.GetCsvTemplateAsync(token, scope.Revision, kind, location, ct);
+        var template = await client.GetCsvTemplateAsync(token, scope.Revision, kind, location, ct);
+        DemandCurrentSession(user);
+        return template;
     }
 
     public async Task<NativeCsvImportReceipt> ImportCsvAsync(string kind, string? location, string csv, CancellationToken ct = default)
@@ -167,6 +184,9 @@ public sealed class NativeDesktopWorkspace(CloudSyncClient client, INativePurcha
             var (user, token, scope) = await AuthorityAsync(ct);
             scope.DemandCsv(user, kind, location);
             var pending = await requests.PendingAsync(ct);
+            DemandCurrentSession(user);
+            if (pending is not null && (pending.TenantId != user.TenantId || pending.ActorUserId != user.UserId))
+                throw new InvalidOperationException("Retained request belongs to a different account.");
             NativeCsvCommand command;
             if (pending is not null)
             {
@@ -190,6 +210,9 @@ public sealed class NativeDesktopWorkspace(CloudSyncClient client, INativePurcha
         {
             var (user, token, scope) = await AuthorityAsync(ct);
             var pending = await requests.PendingAsync(ct);
+            DemandCurrentSession(user);
+            if (pending is not null && (pending.TenantId != user.TenantId || pending.ActorUserId != user.UserId))
+                throw new InvalidOperationException("Retained request belongs to a different account.");
             if (pending is null) return null;
             var command = NativeCsvCommand.Restore(pending);
             using var payload = JsonDocument.Parse(pending.PayloadJson);
