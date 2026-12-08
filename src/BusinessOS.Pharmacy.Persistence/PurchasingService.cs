@@ -1639,6 +1639,73 @@ public sealed class PurchasingService : IPurchasingService
         }
     }
 
+    public async Task UpdatePurchaseDraftAsync(UpdatePurchaseDraftRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        _permissions.Demand("purchases.manage");
+        _ = CurrentUserId();
+        await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
+        if (context.StandaloneWriteGuard is null)
+            throw new InvalidOperationException("Draft correction requires standalone authority.");
+        await using var transaction = await InventoryWriteTransaction.BeginAsync(context, cancellationToken);
+        var order = await context.Set<PurchaseOrderEntity>()
+            .Include(x => x.Lines).Include(x => x.Receipts).Include(x => x.Invoices)
+            .SingleOrDefaultAsync(x => x.Id == request.OrderId, cancellationToken)
+            ?? throw new InvalidOperationException("Purchase draft was not found.");
+        if (order.Status != "draft" || order.Receipts.Count != 0 || order.Invoices.Count != 0 ||
+            order.Lines.Any(x => x.ReceivedQuantity != 0m))
+            throw new InvalidOperationException("Only an unreceived purchase draft can be edited.");
+        var actual = order.Lines.OrderBy(x => x.Id, StringComparer.Ordinal)
+            .Select(x => (x.Id, x.MedicineId, x.OrderedQuantity, x.UnitCost, x.DiscountAmount, x.LandedCostAllocated));
+        var expected = request.ExpectedLines.OrderBy(x => x.Id, StringComparer.Ordinal)
+            .Select(x => (x.Id, x.MedicineId, x.OrderedQuantity, x.UnitCost, x.DiscountAmount, x.LandedCostAllocated));
+        if (!actual.SequenceEqual(expected))
+            throw new InvalidOperationException("The purchase draft changed. Reload before editing.");
+        ValidateOrder(new CreatePurchaseOrderRequest(order.SupplierId, order.OrderDate,
+            order.ExpectedDate, order.Currency, order.Notes, request.Lines));
+        if (!await context.Set<SupplierEntity>().AnyAsync(x => x.Id == order.SupplierId && x.IsActive, cancellationToken))
+            throw new InvalidOperationException("The original supplier is inactive.");
+        var ids = request.Lines.Select(x => x.MedicineId).Distinct().ToList();
+        var medicines = await context.Set<MedicineEntity>().Where(x => ids.Contains(x.Id) && x.IsActive)
+            .ToDictionaryAsync(x => x.Id, cancellationToken);
+        if (medicines.Count != ids.Count)
+            throw new InvalidOperationException("One or more medicines are inactive.");
+        var now = _clock.UtcNow;
+        var replacements = new List<PurchaseOrderLineEntity>();
+        decimal subtotal = 0m, discountTotal = 0m, landedTotal = 0m;
+        foreach (var line in request.Lines)
+        {
+            var quantity = ScaleQuantity(line.OrderedQuantity);
+            var cost = ScaleMoney(line.UnitCost);
+            var discount = ScaleMoney(line.DiscountAmount);
+            var landed = ScaleMoney(line.LandedCostAllocated);
+            var gross = quantity * cost;
+            if (quantity <= 0m || discount > gross)
+                throw new ArgumentException("Invalid purchase line quantity or discount.");
+            subtotal += gross;
+            discountTotal += discount;
+            landedTotal += landed;
+            replacements.Add(new PurchaseOrderLineEntity
+            {
+                Id = Guid.CreateVersion7().ToString(), PurchaseOrderId = order.Id,
+                MedicineId = line.MedicineId, Description = BuildMedicineDescription(medicines[line.MedicineId]),
+                OrderedQuantity = quantity, ReceivedQuantity = 0m, UnitCost = cost,
+                DiscountAmount = discount, LandedCostAllocated = landed,
+                LineTotal = ScaleMoney(gross - discount + landed), CreatedAt = now, UpdatedAt = now
+            });
+        }
+        context.RemoveRange(order.Lines);
+        context.AddRange(replacements);
+        order.Subtotal = ScaleMoney(subtotal);
+        order.DiscountTotal = ScaleMoney(discountTotal);
+        order.LandedCostTotal = ScaleMoney(landedTotal);
+        order.GrandTotal = ScaleMoney(order.Subtotal - order.DiscountTotal + order.LandedCostTotal);
+        order.UpdatedAt = now;
+        await context.SaveChangesAsync(cancellationToken);
+        await InventoryWriteTransaction.CommitAsync(context, transaction, cancellationToken);
+    }
+
     public async Task<string> ReversePostedPurchaseAsync(ReversePostedPurchaseRequest request,
         CancellationToken cancellationToken = default)
     {

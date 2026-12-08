@@ -1005,6 +1005,19 @@ public sealed class PurchasingTests
                 Assert.Empty(draft.Receipts);
                 Assert.Empty(draft.Invoices);
                 Assert.Contains(orderId, draft.Notes!);
+                var edit = new UpdatePurchaseDraftRequest(result, draft.Lines,
+                    [new CreatePurchaseOrderLineRequest(medicine, 4m, 25m, 5m, 2m)]);
+                await purchasing.UpdatePurchaseDraftAsync(edit);
+                var edited = (await purchasing.GetOrderAsync(result))!;
+                Assert.Equal("draft", edited.Order.Status);
+                Assert.Equal(97m, edited.Order.GrandTotal);
+                Assert.Equal(4m, Assert.Single(edited.Lines).OrderedQuantity);
+                Assert.Contains(orderId, edited.Notes!);
+                Assert.Empty(edited.Receipts);
+                Assert.Empty(edited.Invoices);
+                await Assert.ThrowsAsync<InvalidOperationException>(() => purchasing.UpdatePurchaseDraftAsync(edit));
+                await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                    purchasing.UpdatePurchaseDraftAsync(edit with { OrderId = orderId }));
             }
             else Assert.Equal(command.IdempotencyKey, result);
             var paths = provider.GetRequiredService<ApplicationPaths>();
