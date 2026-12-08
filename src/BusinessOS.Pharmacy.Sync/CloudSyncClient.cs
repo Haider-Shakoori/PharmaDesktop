@@ -104,7 +104,11 @@ public sealed class CloudSyncClient : ICloudSyncTransport, IDisposable
             using var document = JsonDocument.Parse(item.PayloadJson);
             payloadEvents.Add(new PushEvent(
                 item.IdempotencyKey,
-                item.EventType,
+                item.EventType == "sale.completed" &&
+                    document.RootElement.ValueKind == JsonValueKind.Object &&
+                    document.RootElement.TryGetProperty("walk_in_adjustment_v1", out _)
+                        ? "sale.walk_in_adjusted.v1"
+                        : item.EventType,
                 document.RootElement.Clone()));
         }
 

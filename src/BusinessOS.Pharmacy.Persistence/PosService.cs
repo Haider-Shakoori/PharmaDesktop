@@ -626,6 +626,8 @@ public sealed class PosService : IPosService
         subtotal = ScaleMoney(subtotal);
         discountTotal = ScaleMoney(discountTotal);
         var grandTotal = ScaleMoney(subtotal - discountTotal);
+        var originalGrandTotal = grandTotal;
+        var originalLineTotals = new Dictionary<string, decimal>(StringComparer.Ordinal);
         if (request.WalkInTotal is decimal target)
         {
             if (grandTotal <= 0m || target < grandTotal)
@@ -638,6 +640,7 @@ public sealed class PosService : IPosService
             for (var i = 0; i < lines.Length; i++)
             {
                 var line = lines[i];
+                originalLineTotals[line.Id] = line.LineTotal;
                 var net = line.LineTotal + shares[i];
                 var gross = net + line.DiscountAmount;
                 var allocations = line.Allocations.OrderBy(x => x.Id, StringComparer.Ordinal).ToArray();
@@ -716,6 +719,10 @@ public sealed class PosService : IPosService
         credit = ScaleMoney(credit);
         paidInput = ScaleMoney(paidInput);
         var settled = ScaleMoney(paidInput + credit);
+        if (request.WalkInTotal is decimal adjustedTarget && settled != adjustedTarget)
+        {
+            throw new ArgumentException("Adjusted invoice total must equal the cash received.");
+        }
 
         if (settled < grandTotal)
         {
@@ -784,13 +791,20 @@ public sealed class PosService : IPosService
             ["prescriber_name"] = sale.PrescriberName,
             ["prescription_date"] = sale.PrescriptionDate?
                 .ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
-            ["lines"] = sale.Lines.Select(line => new Dictionary<string, object?>
+            ["lines"] = (request.WalkInTotal is null
+                ? sale.Lines.AsEnumerable()
+                : sale.Lines.OrderBy(x => x.Id, StringComparer.Ordinal))
+                .Select(line => new Dictionary<string, object?>
             {
                 ["medicine_id"] = line.MedicineId,
                 ["medicine_code"] = medicines[line.MedicineId].MedicineCode,
                 ["quantity"] = line.Quantity.ToString("0.0000", CultureInfo.InvariantCulture),
                 ["unit_price"] = line.UnitPrice.ToString("0.0000", CultureInfo.InvariantCulture),
                 ["discount_amount"] = line.DiscountAmount.ToString("0.0000", CultureInfo.InvariantCulture),
+                ["original_line_total"] = originalLineTotals.TryGetValue(line.Id, out var original)
+                    ? original.ToString("0.0000", CultureInfo.InvariantCulture) : null,
+                ["adjusted_line_total"] = request.WalkInTotal is null
+                    ? null : line.LineTotal.ToString("0.0000", CultureInfo.InvariantCulture),
             }).ToList(),
             ["payments"] = sale.Payments.Select(payment => new Dictionary<string, object?>
             {
@@ -799,6 +813,23 @@ public sealed class PosService : IPosService
                 ["reference"] = payment.Reference,
             }).ToList(),
         };
+
+        if (request.WalkInTotal is decimal adjusted)
+        {
+            syncPayload["walk_in_adjustment_v1"] = new Dictionary<string, string>
+            {
+                ["original_total"] = originalGrandTotal.ToString("0.0000", CultureInfo.InvariantCulture),
+                ["target_total"] = adjusted.ToString("0.0000", CultureInfo.InvariantCulture),
+            };
+        }
+        else
+        {
+            foreach (var line in (List<Dictionary<string, object?>>)syncPayload["lines"]!)
+            {
+                line.Remove("original_line_total");
+                line.Remove("adjusted_line_total");
+            }
+        }
 
         context.Add(new CloudSyncOutboxEntity
         {
