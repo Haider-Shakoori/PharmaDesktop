@@ -415,6 +415,12 @@ public sealed class PurchasingService : IPurchasingService
         var currency = request.Currency.Trim().ToUpperInvariant();
 
         await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
+        // Journal only new unpaid AFN standalone purchases; do not fabricate
+        // historic accounting entries from an already modified invoice.
+        var journalPurchase = context.StandaloneWriteGuard is not null &&
+            currency == "AFN" && request.PaymentAmount == 0m;
+        if (journalPurchase)
+            await new AccountingProvisioner(_contextFactory, _clock).EnsureDefaultsAsync(cancellationToken);
         await using var transaction = await InventoryWriteTransaction.BeginAsync(context, cancellationToken);
 
         var supplier = await context.Set<SupplierEntity>()
@@ -429,6 +435,10 @@ public sealed class PurchasingService : IPurchasingService
             .FirstOrDefaultAsync(cancellationToken)
             ?? throw new InvalidOperationException(
                 "No active stock location exists. Create or enable a stock location before saving a purchase.");
+
+        if (journalPurchase && await DailyClosingService.SalesBlockedAsync(
+            context, stockLocation.Id, StockLedger.BusinessDate(now), cancellationToken))
+            throw new InvalidOperationException("The business day is finalized.");
 
         var medicineIds = request.Lines.Select(x => x.MedicineId).Distinct().ToList();
         var medicines = await context.Set<MedicineEntity>()
@@ -699,6 +709,19 @@ public sealed class PurchasingService : IPurchasingService
         }
 
         await context.SaveChangesAsync(cancellationToken);
+        if (journalPurchase && grandTotal > 0m)
+        {
+            var inventory = await context.Set<LedgerAccountEntity>().SingleAsync(
+                x => x.SystemKey == "inventory" && x.IsActive, cancellationToken);
+            var payable = await context.Set<LedgerAccountEntity>().SingleAsync(
+                x => x.SystemKey == "accounts_payable" && x.IsActive, cancellationToken);
+            await new LedgerPostingService(_clock).PostAsync(context,
+                new JournalPostDraft(StockLedger.BusinessDate(now), now, currency, "purchase_invoice",
+                    invoice.Id, "posted", invoice.InvoiceNumber, "accounting:purchase-invoice:" + invoice.Id,
+                    null, "Purchase " + invoice.InvoiceNumber, actorId),
+                [new JournalLineDraft(inventory, stockLocation.Id, grandTotal, 0m, "supplier", supplier.Id),
+                 new JournalLineDraft(payable, null, 0m, grandTotal, "supplier", supplier.Id)], cancellationToken);
+        }
         await QueuePostedReceiptAsync(context, receipt, stockLocation, cancellationToken);
         await context.SaveChangesAsync(cancellationToken);
         if (_receiptWriteGate is null)
@@ -1399,6 +1422,8 @@ public sealed class PurchasingService : IPurchasingService
 
         var invoice = await context.Set<PurchaseInvoiceEntity>()
             .SingleAsync(x => x.Id == preview.InvoiceId, cancellationToken);
+        if (invoice.PaidTotal != 0m)
+            throw new InvalidOperationException("Supplier payment accounting requires reconciliation before returning stock.");
         var batch = await context.Set<ProductBatchEntity>()
             .SingleAsync(x => x.Id == preview.BatchId, cancellationToken);
         var originalJournal = await context.Set<JournalEntryEntity>().AsNoTracking()
