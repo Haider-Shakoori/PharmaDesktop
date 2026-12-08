@@ -40,10 +40,13 @@ public sealed class BranchStockMetadataMaterializer(
                 row => row.Id == grant.Scope.BranchId && row.IsActive, ct))
             throw new InvalidOperationException("The branch metadata does not match the local pharmacy.");
 
-        // The table must be provided explicitly for acceptance. No schema change is made here.
+        // Only the opt-in writer provisions its dedicated cursor table, inside the
+        // verified transaction. Legacy cursors and pharmacy schemas are untouched.
         var connection = db.Database.GetDbConnection();
         await using var checkpoint = connection.CreateCommand();
         checkpoint.Transaction = tx;
+        checkpoint.CommandText = "CREATE TABLE IF NOT EXISTS branch_stock_metadata_checkpoints (scope_key TEXT PRIMARY KEY NOT NULL, cursor TEXT NULL)";
+        await checkpoint.ExecuteNonQueryAsync(ct);
         checkpoint.CommandText = "SELECT cursor FROM branch_stock_metadata_checkpoints WHERE scope_key=@scope";
         var scopeParameter = checkpoint.CreateParameter();
         scopeParameter.ParameterName = "@scope";
@@ -98,7 +101,7 @@ public sealed class BranchStockMetadataMaterializer(
         {
             var matches = row.EnumerateObject().Where(property => property.NameEquals(field)).Take(2).ToArray();
             if (matches.Length == 1 && matches[0].Value.ValueKind == JsonValueKind.String &&
-                matches[0].Value.GetString() is { Length: > 0 } value && value.Length <= limit && !string.IsNullOrWhiteSpace(value))
+                matches[0].Value.GetString() is { Length: > 0 } value && value.Length <= limit && !string.IsNullOrWhiteSpace(value) && !value.Any(char.IsControl))
                 return value;
         }
 

@@ -153,3 +153,7 @@ The signed workspace now exposes its verified revision. `ConnectedBranchSyncScop
 ### Explicit sale push composition
 
 `ConnectedBranchSalePush` captures the signed workspace generation, checks the protected bearer digest and exact actor/device/activation, reads original eligible events through `IBranchOriginalSaleOutbox`, and routes only scoped sale pushes through `BranchCloudSync`. It rechecks the pinned session before acknowledgement. The push-only adapter rejects all operational pull methods. Synthetic regressions cover lost-response retry and token/generation replacement. Operational pull materialization, live host registration and non-sale events remain separate gates; no production startup or legacy outbox migration is enabled.
+
+### Scoped incoming stock-location metadata
+
+`ConnectedBranchStockMetadataPull` pins the exact protected bearer, branch generation and inventory read permission before requesting the fixed stock-location stream. `ConnectedBranchStockMetadataStore` independently revalidates the local database identity, current staff and signed grant, then commits through the existing atomic metadata writer. The opt-in writer can provision only its dedicated cursor table inside that transaction. New stock-location creation, stock quantity updates, financial materialization and unsupported streams remain blocked; no legacy bulk materializer is invoked. Added first-page regression coverage. This is an isolated pull component, not the normal operational host integration.

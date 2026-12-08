@@ -14,6 +14,7 @@ public sealed class BranchStockMetadataMaterializerTests
 {
     [Theory]
     [InlineData("valid")]
+    [InlineData("first-page")]
     [InlineData("unknown")]
     [InlineData("cross-branch")]
     [InlineData("newer-local")]
@@ -74,6 +75,14 @@ public sealed class BranchStockMetadataMaterializerTests
                 await cmd.ExecuteNonQueryAsync();
             }
 
+            if (scenario == "first-page")
+            {
+                await using var reset = new SqliteConnection(connectionString);
+                await reset.OpenAsync();
+                await using var drop = reset.CreateCommand();
+                drop.CommandText = "DROP TABLE branch_stock_metadata_checkpoints";
+                await drop.ExecuteNonQueryAsync();
+            }
             var guard = new FixtureWriteGuard(scenario);
             var interceptorType = typeof(PharmacyDbContext).Assembly.GetType(
                 "BusinessOS.Pharmacy.Persistence.StandaloneMutationInterceptor", throwOnError: true)!;
@@ -87,9 +96,9 @@ public sealed class BranchStockMetadataMaterializerTests
             if (scenario == "unknown") rows.Add(Row("missing-stock", "branch-a", "Unknown", initial.AddDays(1)));
             if (scenario == "cross-branch") rows.Add(Row("stock-b", "branch-a", "Wrong branch", initial.AddDays(1)));
             if (scenario == "newer-local") rows.Add(Row("stock-a2", "branch-a", "Older remote", initial.AddDays(1)));
-            Task Apply() => writer.ApplyAsync(grant, scenario == "cursor" ? "wrong" : "base", "next", rows);
+            Task Apply() => writer.ApplyAsync(grant, scenario == "first-page" ? null : scenario == "cursor" ? "wrong" : "base", "next", rows);
 
-            if (scenario == "valid")
+            if (scenario is "valid" or "first-page")
             {
                 await Apply();
                 Assert.Equal(1, guard.CommitCount);
@@ -107,11 +116,11 @@ public sealed class BranchStockMetadataMaterializerTests
                 return (await check.ExecuteScalarAsync())?.ToString();
             }
 
-            Assert.Equal(scenario == "valid" ? "Approved remote" : "First local",
+            Assert.Equal(scenario is "valid" or "first-page" ? "Approved remote" : "First local",
                 await Scalar("SELECT name FROM stock_locations WHERE id='stock-a'"));
             Assert.Equal("Second local", await Scalar("SELECT name FROM stock_locations WHERE id='stock-a2'"));
             Assert.Equal("Other branch", await Scalar("SELECT name FROM stock_locations WHERE id='stock-b'"));
-            Assert.Equal(scenario == "valid" ? "next" : "base",
+            Assert.Equal(scenario is "valid" or "first-page" ? "next" : "base",
                 await Scalar("SELECT cursor FROM branch_stock_metadata_checkpoints"));
             Assert.Equal("1", await Scalar("SELECT count(*) FROM branch_stock_metadata_checkpoints"));
             Assert.Equal("7", await Scalar("SELECT available_quantity FROM product_batches WHERE id='batch'"));
