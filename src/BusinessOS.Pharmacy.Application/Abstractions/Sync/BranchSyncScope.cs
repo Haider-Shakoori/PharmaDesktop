@@ -9,7 +9,7 @@ public sealed class BranchSyncScope
     private readonly HashSet<string> _locations;
 
     public BranchSyncScope(string tenantId, string userId, string activationId, string branchId,
-        string revision, IEnumerable<string> locationIds, bool canPostSales)
+        string revision, IEnumerable<string> locationIds, bool canPostSales, Guid accessStamp = default)
     {
         TenantId = RequireId(tenantId);
         UserId = RequireId(userId);
@@ -18,6 +18,7 @@ public sealed class BranchSyncScope
         Revision = RequireRevision(revision);
         _locations = locationIds.Select(RequireId).ToHashSet(StringComparer.Ordinal);
         CanPostSales = canPostSales;
+        AccessStamp = accessStamp;
         ScopeKey = "branch-sync-v1:" + Convert.ToHexStringLower(SHA256.HashData(
             JsonSerializer.SerializeToUtf8Bytes(new[] { TenantId, UserId, ActivationId, BranchId, Revision })));
     }
@@ -29,10 +30,13 @@ public sealed class BranchSyncScope
     public string Revision { get; }
     public bool CanPostSales { get; }
     public string ScopeKey { get; }
+    public Guid AccessStamp { get; }
+    // Checkpoints survive re-selection, but delayed operations must not.
+    public string ActiveScopeKey => AccessStamp == Guid.Empty ? ScopeKey : ScopeKey + ":" + AccessStamp.ToString("N");
 
     public bool IncludesLocation(string id) => _locations.Contains(id);
 
-    public bool Matches(BranchSyncScope current) => ScopeKey == current.ScopeKey &&
+    public bool Matches(BranchSyncScope current) => ActiveScopeKey == current.ActiveScopeKey &&
         CanPostSales == current.CanPostSales && _locations.SetEquals(current._locations);
 
     public static string RequireRevision(string revision) =>

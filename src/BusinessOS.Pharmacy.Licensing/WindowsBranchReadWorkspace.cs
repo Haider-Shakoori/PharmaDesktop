@@ -83,7 +83,7 @@ public sealed class WindowsBranchReadWorkspace(WindowsOfflineBranchGrantStore gr
             return operation(new BranchOperationScope(
                 new BranchReadScope(grant.TenantId, branch, session.DatabaseInstanceId, session.AccessStamp, locations),
                 grant.UserId.ToString(CultureInfo.InvariantCulture), grant.ActivationId, grant.DeviceId,
-                session.SelectedLocation, grant.Permissions.ToFrozenSet(StringComparer.Ordinal)));
+                session.SelectedLocation, grant.Permissions.ToFrozenSet(StringComparer.Ordinal)) { Revision = grant.Revision });
         }
     }
 

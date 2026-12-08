@@ -27,8 +27,8 @@ public sealed class BranchSyncStagingStore : IBranchCloudSyncStore
     public Task ChangeScopeAsync(BranchSyncScope? expected, BranchSyncScope? next, CancellationToken ct = default) =>
         ExecuteAsync<object?>(async (db, tx) =>
         {
-            await RequireScopeAsync(db, tx, expected?.ScopeKey, ct);
-            using var cmd = Command(db, tx, "UPDATE current_scope SET scope_key=$key WHERE id=1", ("$key", next?.ScopeKey));
+            await RequireScopeAsync(db, tx, expected?.ActiveScopeKey, ct);
+            using var cmd = Command(db, tx, "UPDATE current_scope SET scope_key=$key WHERE id=1", ("$key", next?.ActiveScopeKey));
             await cmd.ExecuteNonQueryAsync(ct);
             return null;
         }, ct);
@@ -36,7 +36,7 @@ public sealed class BranchSyncStagingStore : IBranchCloudSyncStore
     public Task<string?> ReadCheckpointAsync(BranchSyncScope scope, string stream, CancellationToken ct) =>
         ExecuteAsync(async (db, tx) =>
         {
-            await RequireScopeAsync(db, tx, scope.ScopeKey, ct);
+            await RequireScopeAsync(db, tx, scope.ActiveScopeKey, ct);
             return await CursorAsync(db, tx, scope.ScopeKey, stream, ct);
         }, ct);
 
@@ -44,7 +44,7 @@ public sealed class BranchSyncStagingStore : IBranchCloudSyncStore
         IReadOnlyList<CloudSyncRemoteRecord> records, CancellationToken ct) =>
         ExecuteAsync<object?>(async (db, tx) =>
         {
-            await RequireScopeAsync(db, tx, scope.ScopeKey, ct);
+            await RequireScopeAsync(db, tx, scope.ActiveScopeKey, ct);
             if (await CursorAsync(db, tx, scope.ScopeKey, stream, ct) != expectedCursor)
                 throw new InvalidOperationException("The scoped checkpoint moved before this page committed.");
             foreach (var record in records)

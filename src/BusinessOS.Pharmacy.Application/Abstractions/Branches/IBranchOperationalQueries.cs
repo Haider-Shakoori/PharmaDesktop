@@ -31,7 +31,10 @@ public sealed record BranchLedgerLineRow(string Id, string AccountId, string Loc
 
 /// <summary>Immutable signed branch operation snapshot. No bearer credentials are exposed.</summary>
 public sealed record BranchOperationScope(BranchReadScope Branch, string UserId,
-    string ActivationId, string DeviceId, string? SelectedLocationId, IReadOnlySet<string> Permissions);
+    string ActivationId, string DeviceId, string? SelectedLocationId, IReadOnlySet<string> Permissions)
+{
+    public string? Revision { get; init; }
+}
 
 /// <summary>Runs a synchronous operation under the same lock as branch selection and closure.
 /// Host integration must close the session on logout, activation change or authoritative denial.

@@ -47,4 +47,32 @@ public sealed class BranchSyncStagingStoreTests
         }
         finally { dir.Delete(recursive: true); }
     }
+
+    [Fact]
+    public async Task Reselecting_same_branch_keeps_checkpoint_but_rejects_old_generation()
+    {
+        var dir = Directory.CreateTempSubdirectory("darmaltoon-branch-generation-");
+        try
+        {
+            var path = Path.Combine(dir.FullName, "branch-sync-staging-v1.sqlite");
+            var one = new BranchSyncStagingStore(path);
+            var two = new BranchSyncStagingStore(path);
+            BranchSyncScope Scope(string branch) => new("tenant", "7", "activation", branch,
+                new string('a', 64), ["stock-a"], true, Guid.NewGuid());
+            var old = Scope("branch-a");
+            var other = Scope("branch-b");
+            var fresh = Scope("branch-a");
+            Assert.Equal(old.ScopeKey, fresh.ScopeKey);
+            Assert.False(old.Matches(fresh));
+            await one.ChangeScopeAsync(null, old);
+            await one.ApplyPageAsync(old, "sales", null, "first", [], default);
+            await two.ChangeScopeAsync(old, other);
+            await two.ChangeScopeAsync(other, fresh);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => one.ApplyPageAsync(old, "sales", "first", "stale", [], default));
+            Assert.Equal("first", await two.ReadCheckpointAsync(fresh, "sales", default));
+            await two.ApplyPageAsync(fresh, "sales", "first", "second", [], default);
+            Assert.Equal("second", await two.ReadCheckpointAsync(fresh, "sales", default));
+        }
+        finally { dir.Delete(recursive: true); }
+    }
 }

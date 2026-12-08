@@ -27,7 +27,8 @@ public sealed class BranchCloudSync(
         await RequireCurrentAsync(scope, ct);
         var boundedTake = Math.Clamp(take, 1, 250);
         var page = await transport.PullBranchAsync(accessToken, scope.Revision, stream, cursor, boundedTake, ct);
-        if (page.Stream != stream || page.Records.Count > boundedTake || page.NextCursor is { Length: > 1000 } ||
+        if (page.Stream != stream || page.Records.Count > boundedTake ||
+            page.Records.Select(r => r.ServerId).Distinct(StringComparer.Ordinal).Count() != page.Records.Count || page.NextCursor is { Length: > 1000 } ||
             (page.HasMore && (string.IsNullOrWhiteSpace(page.NextCursor) || page.NextCursor == cursor)) ||
             (cursor is not null && page.NextCursor is null))
             throw new CloudSyncTransportException("The branch synchronization page cannot be checkpointed.", retryable: false);

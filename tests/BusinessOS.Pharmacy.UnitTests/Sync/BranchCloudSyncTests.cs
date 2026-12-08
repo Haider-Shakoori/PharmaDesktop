@@ -45,6 +45,22 @@ public sealed class BranchCloudSyncTests
     }
 
     [Fact]
+    public async Task Old_generation_cannot_apply_a_delayed_page_to_the_same_branch()
+    {
+        BranchSyncScope NewScope() => new("tenant-a", "7", "activation-a", "branch-a", Revision,
+            ["stock-a"], true, Guid.NewGuid());
+        var old = NewScope();
+        var current = NewScope();
+        Assert.Equal(old.ScopeKey, current.ScopeKey);
+        var checks = 0;
+        var store = new Store();
+        var flow = new BranchCloudSync(new Transport(), store, _ =>
+            Task.FromResult<BranchSyncScope?>(++checks == 1 ? old : current));
+        await Assert.ThrowsAsync<CloudSyncAuthorizationException>(() => flow.PullPageAsync(old, "fixture", "sales", 10));
+        Assert.Equal(0, store.Commits);
+    }
+
+    [Fact]
     public async Task Pending_sales_preserve_original_keys_and_other_branch_rows()
     {
         var scope = Scope();
