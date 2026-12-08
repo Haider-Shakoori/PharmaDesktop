@@ -56,7 +56,9 @@ public sealed record PosCustomerItem(
 public sealed record PosProductSearchFilter(
     string Query,
     string StockLocationId,
-    int Take = 20);
+    int Take = 20,
+    bool BrowseAvailable = false,
+    int Offset = 0);
 
 public sealed record PosProductSearchItem(
     string Id,

@@ -120,6 +120,12 @@ public sealed class PosSalesTests
             Assert.Equal(25m, medicine.MaxPrice);
             Assert.Equal("EARLY", medicine.Batches[0].BatchNumber);
             Assert.Equal("LATE", medicine.Batches[1].BatchNumber);
+            Assert.Empty(await pos.SearchProductsAsync(new PosProductSearchFilter("", location.Id)));
+            var page = await pos.SearchProductsAsync(new PosProductSearchFilter("", location.Id, 1, BrowseAvailable: true));
+            Assert.Equal(medicineId, Assert.Single(page).Id);
+            Assert.Empty(await pos.SearchProductsAsync(new PosProductSearchFilter("", location.Id, 1, BrowseAvailable: true, Offset: 1)));
+            await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+                pos.SearchProductsAsync(new PosProductSearchFilter("", location.Id, BrowseAvailable: true, Offset: -1)));
         }
         finally
         {
