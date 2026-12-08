@@ -360,6 +360,10 @@ public sealed class InventoryService : IInventoryService
             ? null
             : StockLedger.ScaleMoney(request.SalePrice.Value);
         var operationId = Guid.CreateVersion7().ToString();
+        var importKey = request.ImportIdempotencyKey;
+        if (importKey is not null && (importKey.Length != 64 || !importKey.All(Uri.IsHexDigit)))
+            throw new ArgumentException("Invalid inventory import identity.");
+        var movementKey = importKey is null ? $"opening:{operationId}" : $"opening:csv:v1:{importKey.ToUpperInvariant()}";
         var batchKey = BuildBatchKey(
             request.BatchNumber,
             request.ExpiresAt,
@@ -369,6 +373,21 @@ public sealed class InventoryService : IInventoryService
         await using var transaction = await InventoryWriteTransaction.BeginAsync(
             context,
             cancellationToken);
+
+        if (importKey is not null)
+        {
+            var prior = await context.Set<StockMovementEntity>().AsNoTracking()
+                .SingleOrDefaultAsync(x => x.IdempotencyKey == movementKey, cancellationToken);
+            if (prior is not null)
+            {
+                if (prior.MovementType != "opening_stock" || prior.MedicineId != request.MedicineId ||
+                    prior.StockLocationId != request.StockLocationId || prior.QuantityDelta != quantity ||
+                    prior.UnitCost != purchaseCost)
+                    throw new InvalidOperationException("Inventory import identity conflicts with a previous row.");
+                await InventoryWriteTransaction.CommitAsync(context, transaction, cancellationToken);
+                return prior.ProductBatchId;
+            }
+        }
 
         var medicine = await context.Set<MedicineEntity>()
             .SingleOrDefaultAsync(
@@ -443,7 +462,7 @@ public sealed class InventoryService : IInventoryService
             "opening_stock",
             "opening_stock",
             operationId,
-            $"opening:{operationId}",
+            movementKey,
             actorId,
             null,
             NormalizeOptional(request.Notes, 255) ?? "Opening stock",

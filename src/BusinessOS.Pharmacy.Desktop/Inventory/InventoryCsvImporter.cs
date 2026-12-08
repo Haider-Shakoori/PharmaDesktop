@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text.Json;
 using System.Globalization;
 using System.IO;
 using System.Text;
@@ -98,6 +100,7 @@ public static class InventoryCsvImporter
 
         var errors = new List<string>();
         var imported = 0;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (var row in rows)
         {
@@ -154,21 +157,28 @@ public static class InventoryCsvImporter
 
             try
             {
-                await inventory.CreateOpeningStockAsync(
-                    new CreateOpeningStockRequest(
-                        medicine.Id,
-                        stockLocationId,
-                        string.IsNullOrWhiteSpace(row.BatchNumber) ? null : row.BatchNumber.Trim(),
-                        manufacturedDate,
-                        expiryDate,
-                        quantity,
-                        purchaseCost ?? 0m,
-                        salePrice,
-                        string.IsNullOrWhiteSpace(row.Notes) ? "CSV import" : row.Notes.Trim()),
-                    cancellationToken);
+                var normalized = new CreateOpeningStockRequest(
+                    medicine.Id, stockLocationId,
+                    string.IsNullOrWhiteSpace(row.BatchNumber) ? null : row.BatchNumber.Trim(),
+                    manufacturedDate, expiryDate, quantity, purchaseCost ?? 0m, salePrice,
+                    string.IsNullOrWhiteSpace(row.Notes) ? "CSV import" : row.Notes.Trim());
+                var identity = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
+                {
+                    normalized.MedicineId, normalized.StockLocationId, normalized.BatchNumber,
+                    normalized.ManufacturedAt, normalized.ExpiresAt,
+                    Quantity = normalized.Quantity.ToString("0.####", CultureInfo.InvariantCulture),
+                    Cost = normalized.PurchaseCost.ToString("0.####", CultureInfo.InvariantCulture),
+                    Price = normalized.SalePrice?.ToString("0.####", CultureInfo.InvariantCulture)
+                }))));
+                if (!seen.Add(identity))
+                {
+                    errors.Add($"Row {row.LineNumber}: duplicate inventory row.");
+                    continue;
+                }
+                await inventory.CreateOpeningStockAsync(normalized with { ImportIdempotencyKey = identity }, cancellationToken);
                 imported++;
             }
-            catch (Exception exception)
+            catch (Exception exception) when (exception is not OperationCanceledException)
             {
                 errors.Add($"Row {row.LineNumber}: {exception.Message}");
             }
