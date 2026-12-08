@@ -6,6 +6,8 @@ public sealed class LanClientSessionState
 {
     private readonly object _gate = new();
 
+    private long _generation;
+
     public string? AccessToken { get; private set; }
     public UserSessionSnapshot? User { get; private set; }
 
@@ -16,6 +18,7 @@ public sealed class LanClientSessionState
 
         lock (_gate)
         {
+            _generation++;
             AccessToken = accessToken;
             User = user;
         }
@@ -31,10 +34,17 @@ public sealed class LanClientSessionState
         }
     }
 
+    internal (string AccessToken, UserSessionSnapshot User, long Generation)? Capture()
+    {
+        lock (_gate)
+            return AccessToken is null || User is null ? null : (AccessToken, User, _generation);
+    }
+
     public void Clear()
     {
         lock (_gate)
         {
+            _generation++;
             AccessToken = null;
             User = null;
         }

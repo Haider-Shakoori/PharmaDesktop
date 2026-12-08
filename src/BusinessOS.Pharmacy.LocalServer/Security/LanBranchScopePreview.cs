@@ -28,7 +28,8 @@ public sealed class LanBranchScopePreview(ISignedDesktopSessionVerifier verifier
     public void Attach(LocalLanSessionPrincipal local, DesktopSessionState cloud)
     {
         var now = clock.UtcNow;
-        if (local.TenantId != cloud.User.TenantId || local.UserId != cloud.User.UserId ||
+        if (!cloud.User.IsValidAt(now) || string.IsNullOrWhiteSpace(cloud.AccessToken) ||
+            local.TenantId != cloud.User.TenantId || local.UserId != cloud.User.UserId ||
             local.ExpiresAt > cloud.User.ExpiresAt || local.ExpiresAt <= now)
             throw new UnauthorizedAccessException("The terminal session does not match the authenticated branch user.");
         lock (_gate)
@@ -84,7 +85,7 @@ public sealed class LanBranchScopePreview(ISignedDesktopSessionVerifier verifier
         if (!_entries.TryGetValue(principal.TerminalId, out var entry) ||
             entry.Local.SessionId != principal.SessionId || entry.Local.UserId != principal.UserId ||
             entry.Local.TenantId != principal.TenantId || principal.ExpiresAt != entry.Local.ExpiresAt ||
-            clock.UtcNow >= entry.Local.ExpiresAt)
+            clock.UtcNow >= entry.Local.ExpiresAt || !entry.Cloud.User.IsValidAt(clock.UtcNow))
             throw new UnauthorizedAccessException("A current online terminal branch session is required.");
 
         return entry;

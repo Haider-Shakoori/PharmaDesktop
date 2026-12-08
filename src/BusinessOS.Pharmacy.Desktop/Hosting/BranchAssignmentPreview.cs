@@ -82,7 +82,7 @@ internal static class BranchAssignmentPreview
                 "یوازې د لوستلو ازمایښتي بڼه. د ټاکلې څانګې مالي ټولګې او د لېږد حالت وګورئ. معاملې او همغږي نشته.");
             refresh.Content = T("Refresh assignments", "تازه‌سازی شعبه‌ها", "څانګې بیا وګورئ");
             branches.IsEnabled = !busy && active?.Catalog.Branches.Count > 1;
-            refresh.IsEnabled = !busy;
+            refresh.IsEnabled = language.IsEnabled = !busy;
             from.IsEnabled = to.IsEnabled = loadReports.IsEnabled = !busy && active?.Selected is not null;
             fromLabel.Text = T("From", "از", "له");
             toLabel.Text = T("To", "تا", "تر");
@@ -156,25 +156,24 @@ internal static class BranchAssignmentPreview
                     ("non_afn_lines", T("Non-AFN entries excluded", "اقلام غیر افغانی شامل نیست", "له افغانۍ پرته ثبتونه نه دي شامل")),
                 };
                 var unknown = T("Unavailable", "ناموجود", "نشته");
-                report.Text = string.Join(Environment.NewLine, metrics.Select(item => item.Label + ": " +
+                var reportText = string.Join(Environment.NewLine, metrics.Select(item => item.Label + ": " +
                     (accounts.Totals.TryGetValue(item.Key, out var amount) ? amount + " AFN" : unknown))
                     .Concat(cautions.Where(item => accounts.Totals.TryGetValue(item.Key, out var count) && count != "0")
                         .Select(item => item.Label + ": " + accounts.Totals[item.Key])));
-            }
-            catch (Exception)
-            {
-                report.Text = T("Financial report unavailable.", "گزارش مالی در دسترس نیست.", "مالي راپور نشته.");
-            }
-            try
-            {
                 var rows = await client.ReadTransfersAsync(choice);
+                // Do not leave financial figures visible when the subsequent
+                // scoped transfer request fails or the authorization changes.
+                report.Text = reportText;
                 transfers.ItemsSource = rows.Count == 0
                     ? new[] { T("No transfers in this branch.", "در این شعبه انتقالی نیست.", "په دې څانګه کې لېږد نشته.") }
                     : rows.Select(row => new TransferListItem(row.Id, Side(row.Side) + " · " + TransferStatus(row.Status) + " · " + row.Id)).ToArray();
             }
             catch (Exception)
             {
-                transfers.ItemsSource = new[] { T("Transfer statuses unavailable.", "وضعیت انتقالات در دسترس نیست.", "د لېږد حالتونه نشته.") };
+                ClearSummaries();
+                report.Text = T("Branch summaries unavailable. Refresh assignments and try again.",
+                    "خلاصهٔ شعبه در دسترس نیست. شعبه‌ها را تازه‌سازی کنید و دوباره تلاش کنید.",
+                    "د څانګې لنډیز نشته. څانګې بیا وګورئ او هڅه وکړئ.");
             }
             finally
             {

@@ -12,6 +12,7 @@ public sealed record FinancialHeader(string Key, string LocationId, string Curre
     string Status, decimal Total, decimal Paid, decimal Due);
 public sealed record FinancialReview(FinancialReviewOutcome Outcome, FinancialHeader? Local,
     FinancialHeader Remote);
+public sealed record ExpenseJournalReview(FinancialReview Review, bool HasExactBalancedPosting);
 
 /// <summary>Read-only comparison of authenticated remote financial headers against a verified
 /// local branch. Header equality is not proof of payment-line or ledger equality.
@@ -50,6 +51,55 @@ public sealed class ScopedBranchFinancialReconciliation(IDbContextFactory<Pharma
         await tx.RollbackAsync(ct);
         Demand(expected, "reports.view");
         return new(outcome, local, remote);
+    }
+
+    public async Task<ExpenseJournalReview> ReviewExpenseAsync(BranchOperationScope expected,
+        FinancialHeader remote, CancellationToken ct = default)
+    {
+        var scope = Demand(expected, "accounting.manage");
+        Validate(remote);
+        if (!scope.Branch.AllowedLocationIds.Contains(remote.LocationId) || remote.Paid != remote.Total || remote.Due != 0m)
+            throw Denied();
+        await using var db = await database.CreateDbContextAsync(ct);
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        if (!await db.Set<LocalDatabaseIdentityEntity>().AsNoTracking().AnyAsync(x =>
+                x.Id == 1 && x.TenantId == scope.Branch.TenantId && x.DatabaseInstanceId == scope.Branch.DatabaseInstanceId, ct) ||
+            !await db.Set<StockLocationEntity>().AsNoTracking().AnyAsync(x => x.Id == remote.LocationId &&
+                x.BranchId == scope.Branch.BranchId && x.IsActive && x.Branch.IsActive, ct))
+            throw Denied();
+
+        var expenses = await db.Set<ExpenseEntity>().AsNoTracking()
+            .Where(x => x.IdempotencyKey == remote.Key && x.StockLocationId == remote.LocationId)
+            .Take(2).ToListAsync(ct);
+        if (expenses.Count > 1) throw Denied();
+        var expense = expenses.SingleOrDefault();
+        FinancialHeader? local = expense is null ? null : new(expense.IdempotencyKey, remote.LocationId,
+            expense.Currency, expense.BusinessDate, expense.Status, expense.Amount, expense.Amount, 0m);
+        var pending = await db.Set<CloudSyncOutboxEntity>().AsNoTracking().AnyAsync(x => x.Status != "synced", ct);
+        var outcome = Compare(local, remote, pending);
+        var balanced = false;
+        if (expense is not null && expense.Status == "posted")
+        {
+            var journals = await db.Set<JournalEntryEntity>().AsNoTracking().Include(x => x.Lines)
+                .Where(x => x.SourceType == "expense" && x.SourceId == expense.Id).Take(2).ToListAsync(ct);
+            if (journals.Count == 1)
+            {
+                var journal = journals[0];
+                balanced = journal.Status == "posted" && journal.SourceEvent == "posted" &&
+                    journal.Currency == expense.Currency && journal.BusinessDate == expense.BusinessDate &&
+                    journal.TotalDebit == expense.Amount && journal.TotalCredit == expense.Amount &&
+                    journal.Lines.Count == 2 && journal.Lines.All(x => x.StockLocationId == remote.LocationId) &&
+                    journal.Lines.Count(x => x.LedgerAccountId == expense.ExpenseAccountId &&
+                        x.Debit == expense.Amount && x.Credit == 0m) == 1 &&
+                    journal.Lines.Count(x => x.LedgerAccountId == expense.PaymentAccountId &&
+                        x.Credit == expense.Amount && x.Debit == 0m) == 1;
+            }
+        }
+        if (outcome == FinancialReviewOutcome.MatchedHeaders && !balanced)
+            outcome = FinancialReviewOutcome.DifferenceRequiresReview;
+        await tx.RollbackAsync(ct);
+        Demand(expected, "accounting.manage");
+        return new(new(outcome, local, remote), balanced);
     }
 
     public static FinancialReviewOutcome Compare(FinancialHeader? local, FinancialHeader remote, bool pending)
