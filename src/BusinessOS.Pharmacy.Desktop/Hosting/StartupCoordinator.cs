@@ -94,7 +94,14 @@ public sealed class StartupCoordinator
             var catalog = new DesktopBranchCatalogClient(http,
                 _services.GetRequiredService<IUserSessionStore>(),
                 _services.GetRequiredService<ISignedDesktopSessionVerifier>());
-            BranchAssignmentPreview.Show(catalog, _networkConfiguration.InitialUiLanguageCode);
+            var paths = _services.GetRequiredService<BusinessOS.Pharmacy.Application.Abstractions.Storage.IApplicationPaths>();
+            var signingKey = _services.GetRequiredService<Microsoft.Extensions.Options.IOptions<LicenseApiOptions>>().Value.SigningPublicKey;
+            var workspace = new ConnectedBranchPreviewWorkspace(catalog, _services.GetRequiredService<IActivationStore>(),
+                _services.GetRequiredService<IUserSessionStore>(), session, paths,
+                _services.GetRequiredService<BusinessOS.Pharmacy.Application.Abstractions.Time.IClock>(), signingKey);
+            using var transfers = new BranchTransferAttemptCoordinator(new BranchTransferAttemptStore(paths),
+                _services.GetRequiredService<IUserSessionStore>(), _services.GetRequiredService<ISignedDesktopSessionVerifier>());
+            BranchAssignmentPreview.Show(catalog, _networkConfiguration.InitialUiLanguageCode, workspace, transfers);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch

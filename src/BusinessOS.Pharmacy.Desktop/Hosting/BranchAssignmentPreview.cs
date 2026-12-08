@@ -1,4 +1,5 @@
 using System.Net.Http;
+using BusinessOS.Pharmacy.Application.Abstractions.Branches;
 using System.Windows;
 using System.Windows.Controls;
 using BusinessOS.Pharmacy.Desktop.Localization;
@@ -30,7 +31,8 @@ internal static class BranchAssignmentPreview
         Show(client);
     }
 
-    internal static void Show(DesktopBranchCatalogClient client, string? languageCode = null)
+    internal static void Show(DesktopBranchCatalogClient client, string? languageCode = null,
+        ConnectedBranchPreviewWorkspace? workspace = null, BranchTransferAttemptCoordinator? coordinator = null)
     {
         var window = new Window
         {
@@ -67,6 +69,20 @@ internal static class BranchAssignmentPreview
         foreach (var item in new UIElement[] { language, heading, notice, branches, refresh, status, fromLabel, from, toLabel, to, loadReports, report, transfers, loadTransfer, transferLines })
             panel.Children.Add(item);
 
+        var localResource = new ComboBox { Margin = new Thickness(0, 8, 0, 4) };
+        var localRead = new Button { Margin = new Thickness(0, 4, 0, 4) };
+        var localRows = new ListBox { MaxHeight = 180 };
+        var pending = new ListBox { MaxHeight = 120 };
+        var loadPending = new Button { Margin = new Thickness(0, 8, 0, 4) };
+        var retry = new Button { Margin = new Thickness(0, 4, 0, 4) };
+        var approve = new Button { Margin = new Thickness(0, 4, 0, 4) };
+        var dispatch = new Button { Margin = new Thickness(0, 4, 0, 4) };
+        var commandStatus = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        if (workspace is not null)
+            foreach (var item in new UIElement[] { localResource, localRead, localRows }) panel.Children.Add(item);
+        if (coordinator is not null)
+            foreach (var item in new UIElement[] { approve, dispatch, loadPending, pending, retry, commandStatus }) panel.Children.Add(item);
+
         string T(string en, string fa, string ps) => (language.SelectedItem as UiLanguage)?.Code switch { "fa" => fa, "ps" => ps, _ => en };
         DesktopBranchSelection? active = null;
         var busy = false;
@@ -77,12 +93,22 @@ internal static class BranchAssignmentPreview
             window.FlowDirection = (language.SelectedItem as UiLanguage)?.IsRightToLeft == true
                 ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
             heading.Text = T("Branch assignments", "شعبه‌های تعیین‌شده", "ټاکل شوې څانګې");
-            notice.Text = T("Read-only preview. You can request financial totals and transfer statuses for the selected branch. No transactions or sync.",
+            notice.Text = coordinator is not null ? T("Staging only. Scoped local reads and online transfer approval/dispatch; no POS or background sync.", "محیط آزمایشی. خواندن محلی و تأیید/ارسال آنلاین انتقال؛ بدون فروش یا همگام‌سازی پس‌زمینه.", "ازمایښتي بڼه. محلي لوستل او آنلاین تایید/لېږل؛ پلور او شالید همغږي نشته.") : T("Read-only preview. You can request financial totals and transfer statuses for the selected branch. No transactions or sync.",
                 "پیش‌نمایش فقط‌خواندنی. گزارش مالی و وضعیت انتقالات شعبهٔ انتخاب‌شده را ببینید. معامله و همگام‌سازی انجام نمی‌شود.",
                 "یوازې د لوستلو ازمایښتي بڼه. د ټاکلې څانګې مالي ټولګې او د لېږد حالت وګورئ. معاملې او همغږي نشته.");
             refresh.Content = T("Refresh assignments", "تازه‌سازی شعبه‌ها", "څانګې بیا وګورئ");
             branches.IsEnabled = !busy && active?.Catalog.Branches.Count > 1;
             refresh.IsEnabled = language.IsEnabled = !busy;
+            localRead.Content = T("Read local branch records", "نمایش اطلاعات محلی شعبه", "د څانګې محلي ریکارډونه");
+            loadPending.Content = T("Load pending transfer commands", "نمایش انتقالات در انتظار", "پاتې لېږدیز امرونه");
+            retry.Content = T("Retry original command", "تلاش دوبارهٔ امر اصلی", "اصلي امر بیا هڅه کړئ");
+            approve.Content = T("Approve selected transfer", "تأیید انتقال انتخاب‌شده", "ټاکلی لېږد تایید کړئ");
+            dispatch.Content = T("Dispatch selected transfer", "ارسال انتقال انتخاب‌شده", "ټاکلی لېږد واستوئ");
+            localResource.IsEnabled = localRead.IsEnabled = loadPending.IsEnabled = !busy && active?.Selected is not null;
+            pending.IsEnabled = !busy;
+            retry.IsEnabled = !busy && active?.Selected is not null && pending.SelectedItem is PendingItem;
+            approve.IsEnabled = !busy && active?.Selected is not null && transfers.SelectedItem is TransferListItem { Status: "requested" };
+            dispatch.IsEnabled = !busy && active?.Selected is not null && transfers.SelectedItem is TransferListItem { Status: "approved" };
             from.IsEnabled = to.IsEnabled = loadReports.IsEnabled = !busy && active?.Selected is not null;
             fromLabel.Text = T("From", "از", "له");
             toLabel.Text = T("To", "تا", "تر");
@@ -104,6 +130,9 @@ internal static class BranchAssignmentPreview
             report.Text = string.Empty;
             transfers.ItemsSource = null;
             transferLines.ItemsSource = null;
+            localRows.ItemsSource = null;
+            pending.ItemsSource = null;
+            commandStatus.Text = string.Empty;
         }
 
         string Side(string side) => side == "inbound" ? T("Incoming", "ورودی", "راتلونکی") : T("Outgoing", "خروجی", "وتونکی");
@@ -166,7 +195,7 @@ internal static class BranchAssignmentPreview
                 report.Text = reportText;
                 transfers.ItemsSource = rows.Count == 0
                     ? new[] { T("No transfers in this branch.", "در این شعبه انتقالی نیست.", "په دې څانګه کې لېږد نشته.") }
-                    : rows.Select(row => new TransferListItem(row.Id, Side(row.Side) + " · " + TransferStatus(row.Status) + " · " + row.Id)).ToArray();
+                    : rows.Select(row => new TransferListItem(row.Id, row.Status, Side(row.Side) + " · " + TransferStatus(row.Status) + " · " + row.Id)).ToArray();
             }
             catch (Exception)
             {
@@ -236,6 +265,89 @@ internal static class BranchAssignmentPreview
                 Render();
             }
         }
+        void SetResources()
+        {
+            localResource.ItemsSource = new ResourceItem[]
+            {
+                new(BranchReadResource.Inventory, T("Inventory", "موجودی", "موجودي")),
+                new(BranchReadResource.Sales, T("Sales", "فروشات", "پلور")),
+                new(BranchReadResource.GoodsReceipts, T("Purchase receipts", "رسیدهای خرید", "د پېر رسیدونه")),
+                new(BranchReadResource.Expenses, T("Expenses", "مصارف", "لګښتونه")),
+                new(BranchReadResource.PostedLedger, T("Posted ledger lines", "اقلام دفتر ثبت‌شده", "ثبت شوي حسابونه")),
+            };
+            localResource.SelectedIndex = 0;
+        }
+
+        async Task ReadLocalAsync()
+        {
+            if (busy || workspace is null || active is not { Selected: not null } selection ||
+                localResource.SelectedItem is not ResourceItem resource) return;
+            busy = true;
+            localRows.ItemsSource = null;
+            Render();
+            try { localRows.ItemsSource = await workspace.ReadAsync(selection, resource.Resource); }
+            catch { localRows.ItemsSource = new[] { T("Local branch records unavailable.", "اطلاعات محلی شعبه در دسترس نیست.", "محلي ریکارډونه نشته.") }; }
+            finally { busy = false; Render(); }
+        }
+
+        async Task LoadPendingAsync()
+        {
+            if (busy || coordinator is null || active is not { Selected: not null } selection) return;
+            busy = true; pending.ItemsSource = null; Render();
+            try { pending.ItemsSource = (await coordinator.ListPendingAsync(selection)).Select(x => new PendingItem(x)).ToArray(); }
+            catch { commandStatus.Text = T("Pending commands could not be verified.", "امرهای در انتظار تأیید نشدند.", "پاتې امرونه تایید نه شول."); }
+            finally { busy = false; Render(); }
+        }
+
+        async Task SubmitTransferAsync(BranchTransferCommandKind? kind)
+        {
+            if (busy || coordinator is null || active is not { Selected: not null } selection) return;
+            PendingBranchTransfer? original = kind is null ? (pending.SelectedItem as PendingItem)?.Value : null;
+            var selected = transfers.SelectedItem as TransferListItem;
+            if (kind is not null && (selected is null ||
+                (kind == BranchTransferCommandKind.Approve && selected.Status != "requested") ||
+                (kind == BranchTransferCommandKind.Dispatch && selected.Status != "approved"))) return;
+            if (kind is null && original is null) return;
+            if (MessageBox.Show(window, T("Submit this exact transfer command? The server checks current permissions.",
+                "این امر انتقال ارسال شود؟ سرور صلاحیت فعلی را بررسی می‌کند.",
+                "همدا لېږدیز امر واستول شي؟ سرور اوسنۍ اجازه ګوري."),
+                "Darmaltoon", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+            busy = true; Render();
+            try
+            {
+                var intent = original?.IntentId ?? Guid.NewGuid();
+                if (original is null)
+                {
+                    var command = new BranchTransferCommand(kind!.Value, selected!.Id, null, null, null, []);
+                    var existing = (await coordinator.ListPendingAsync(selection)).Where(x =>
+                        x.Command.Kind == command.Kind && x.Command.TransferId == command.TransferId).ToArray();
+                    if (existing.Length > 1) throw new InvalidOperationException("Review pending commands first.");
+                    if (existing.Length == 1) intent = existing[0].IntentId;
+                    else await coordinator.PrepareAsync(intent, selection, command);
+                }
+                var result = await coordinator.SubmitAsync(intent, selection);
+                ClearSummaries();
+                commandStatus.Text = TransferStatus(result.Status);
+            }
+            catch
+            {
+                ClearSummaries();
+                commandStatus.Text = T("Result not confirmed. Load pending commands and retry the original; do not create a new command.",
+                    "نتیجه تأیید نشد. امرهای در انتظار را بررسی و امر اصلی را دوباره ارسال کنید.",
+                    "پایله تایید نه شوه. پاتې امرونه وګورئ او اصلي امر بیا واستوئ.");
+            }
+            finally { busy = false; Render(); }
+        }
+
+        localResource.SelectionChanged += (_, _) => localRows.ItemsSource = null;
+        localRead.Click += async (_, _) => await ReadLocalAsync();
+        loadPending.Click += async (_, _) => await LoadPendingAsync();
+        pending.SelectionChanged += (_, _) => Render();
+        retry.Click += async (_, _) => await SubmitTransferAsync(null);
+        approve.Click += async (_, _) => await SubmitTransferAsync(BranchTransferCommandKind.Approve);
+        dispatch.Click += async (_, _) => await SubmitTransferAsync(BranchTransferCommandKind.Dispatch);
+        SetResources();
+
         branches.SelectionChanged += (_, _) =>
         {
             if (!busy && active is not null && branches.SelectedItem is DesktopBranchChoice selected)
@@ -247,7 +359,7 @@ internal static class BranchAssignmentPreview
         };
         from.SelectedDateChanged += (_, _) => ClearSummaries();
         to.SelectedDateChanged += (_, _) => ClearSummaries();
-        language.SelectionChanged += (_, _) => { ClearSummaries(); Render(); };
+        language.SelectionChanged += (_, _) => { ClearSummaries(); SetResources(); Render(); };
         loadReports.Click += async (_, _) => await ReadSummariesAsync();
         transfers.SelectionChanged += (_, _) => { transferLines.ItemsSource = null; Render(); };
         loadTransfer.Click += async (_, _) => await ReadTransferAsync();
@@ -264,7 +376,17 @@ internal static class BranchAssignmentPreview
         window.ShowDialog();
     }
 
-    private sealed record TransferListItem(string Id, string Label)
+    private sealed record ResourceItem(BranchReadResource Resource, string Label)
+    {
+        public override string ToString() => Label;
+    }
+
+    private sealed record PendingItem(PendingBranchTransfer Value)
+    {
+        public override string ToString() => Value.Command.Kind + " · " + (Value.Command.TransferId ?? Value.IntentId.ToString("D"));
+    }
+
+    private sealed record TransferListItem(string Id, string Status, string Label)
     {
         public override string ToString() => Label;
     }

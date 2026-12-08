@@ -2,6 +2,7 @@ using System.Linq.Expressions;
 using BusinessOS.Pharmacy.Application.Abstractions.Branches;
 using BusinessOS.Pharmacy.Persistence.Entities;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Data.Sqlite;
 
 namespace BusinessOS.Pharmacy.Persistence.Branches;
 
@@ -85,7 +86,10 @@ public sealed class BranchOperationalQueries(
         await using var db = await factory.CreateDbContextAsync(ct);
         // Keep the identity, active-branch check and data query on one SQLite
         // snapshot; no tracked data or unscoped service leaves this method.
-        await using var snapshot = await db.Database.BeginTransactionAsync(ct);
+        var connection = (SqliteConnection)db.Database.GetDbConnection();
+        if (connection.State != System.Data.ConnectionState.Open) await connection.OpenAsync(ct);
+        await using var snapshot = connection.BeginTransaction(deferred: true);
+        await db.Database.UseTransactionAsync(snapshot, ct);
         if (!await db.Set<LocalDatabaseIdentityEntity>().AsNoTracking().AnyAsync(
                 row => row.Id == 1 && row.TenantId == scope.TenantId && row.DatabaseInstanceId == scope.DatabaseInstanceId, ct)
             || !await db.Set<BranchEntity>().AsNoTracking().AnyAsync(
