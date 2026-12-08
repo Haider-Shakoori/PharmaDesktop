@@ -35,4 +35,60 @@ public sealed class NativePurchaseCommandTests
         Assert.Equal("r1", json.RootElement.GetProperty("expected_receipt_ids")[0].GetString());
         Assert.Throws<ArgumentException>(() => Create(["r1", "r1"]));
     }
+
+    private static NativeDesktopScope PreviewScope() => new(
+        "tenant", "1", Revision, "all", new HashSet<string> { "location" },
+        new HashSet<string> { "purchases.manage", "inventory.adjust", "accounting.manage" },
+        true, true, true, new DateOnly(2026, 12, 8));
+
+    private static NativeReturnInput PreviewInput() => new(
+        "order", "invoice", "supplier", "line", "batch", "location", 3m, false);
+
+    private static Dictionary<string, string> PreviewData() => new()
+    {
+        ["scope_revision"] = Revision,
+        ["business_date"] = "2026-12-08",
+        ["expected_quantity"] = "10.0000",
+        ["expected_total"] = "100.0000",
+        ["expected_paid"] = "80.0000",
+        ["expected_due"] = "20.0000",
+        ["expected_credit"] = "30.0000",
+        ["expected_inventory_value"] = "35.0000",
+        ["confirmed_refund"] = "10.0000",
+        ["retained_landed"] = "5.0000",
+        ["revised_total"] = "70.0000",
+        ["revised_paid"] = "70.0000",
+        ["revised_due"] = "0.0000"
+    };
+
+    [Fact]
+    public void Return_preview_preserves_nonrefundable_landed_cost_and_debt_first_refund()
+    {
+        var input = PreviewInput();
+        var preview = NativeReturnPreview.Parse(PreviewScope(), input,
+            JsonSerializer.SerializeToElement(PreviewData()));
+
+        Assert.Equal(input, preview.Input);
+        Assert.Equal(35m, preview.InventoryValue);
+        Assert.Equal(5m, preview.RetainedLanded);
+        Assert.Equal(30m, preview.Credit);
+        Assert.Equal(10m, preview.Refund);
+        Assert.Equal(0m, preview.RevisedDue);
+    }
+
+    [Theory]
+    [InlineData("scope_revision", "stale")]
+    [InlineData("business_date", "2026-12-09")]
+    [InlineData("expected_quantity", "2.0000")]
+    [InlineData("expected_credit", "30.00")]
+    [InlineData("confirmed_refund", "11.0000")]
+    [InlineData("retained_landed", "0.0000")]
+    [InlineData("revised_due", "1.0000")]
+    public void Return_preview_rejects_stale_or_inconsistent_server_amounts(string field, string value)
+    {
+        var data = PreviewData();
+        data[field] = value;
+        Assert.Throws<InvalidOperationException>(() => NativeReturnPreview.Parse(
+            PreviewScope(), PreviewInput(), JsonSerializer.SerializeToElement(data)));
+    }
 }
