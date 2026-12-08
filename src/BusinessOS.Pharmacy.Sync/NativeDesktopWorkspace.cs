@@ -85,6 +85,26 @@ public sealed class NativeDesktopWorkspace(CloudSyncClient client, INativePurcha
             throw new InvalidOperationException("Current session changed or expired.");
     }
 
+    public async Task<NativePurchasingSnapshot> ReadPurchasingAsync(string location, CancellationToken ct = default)
+    {
+        var (user, token, scope) = await AuthorityAsync(ct);
+        scope.DemandPurchase(user, location, correction: !scope.ReturnEnabled, refund: false);
+        var orders = await client.ReadNativePurchaseStreamAsync(token, scope, "purchase_orders", ct);
+        DemandCurrentSession(user);
+        var invoices = await client.ReadNativePurchaseStreamAsync(token, scope, "purchase_invoices", ct);
+        DemandCurrentSession(user);
+        var receipts = await client.ReadNativePurchaseStreamAsync(token, scope, "goods_receipts", ct);
+        DemandCurrentSession(user);
+        var batches = scope.ReturnEnabled
+            ? await client.ReadNativePurchaseStreamAsync(token, scope, "inventory", ct)
+            : Array.Empty<JsonElement>();
+        var (currentUser, _, currentScope) = await AuthorityAsync(ct);
+        if (currentUser != user || currentScope.Revision != scope.Revision ||
+            currentScope.BusinessDate != scope.BusinessDate)
+            throw new InvalidOperationException("Purchasing authority changed while reading. Refresh records.");
+        return NativePurchasingSnapshot.Create(scope, location, orders, invoices, receipts, batches);
+    }
+
     public async Task<NativeReturnPreview> PreviewReturnAsync(NativeReturnInput input, CancellationToken ct = default)
     {
         var (user, token, scope) = await AuthorityAsync(ct);
