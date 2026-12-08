@@ -1,5 +1,8 @@
 using System.Collections.ObjectModel;
 using System.Globalization;
+using System.IO;
+using System.Text;
+using BusinessOS.Pharmacy.Sync;
 using BusinessOS.Pharmacy.Application.Abstractions.Medicines;
 using BusinessOS.Pharmacy.Desktop.Localization;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -11,6 +14,7 @@ public sealed partial class MedicinesViewModel : ObservableObject
 {
     private readonly IMedicineCatalogService _catalog;
     private readonly IMedicineCsvService _csv;
+    private readonly NativeDesktopWorkspace? _nativeWorkspace;
     private UiLanguage _language = UiLanguageCatalog.All[0];
     private string? _pendingCsvPath;
     private List<MedicineListItem> _matchingMedicines = [];
@@ -55,8 +59,9 @@ public sealed partial class MedicinesViewModel : ObservableObject
 
     public MedicinesViewModel(
         IMedicineCatalogService catalog,
-        IMedicineCsvService csv)
+        IMedicineCsvService csv, NativeDesktopWorkspace? nativeWorkspace = null)
     {
+        _nativeWorkspace = nativeWorkspace;
         _catalog = catalog;
         _csv = csv;
 
@@ -160,6 +165,16 @@ public sealed partial class MedicinesViewModel : ObservableObject
 
     public async Task WriteTemplateAsync(string path)
     {
+        if (_nativeWorkspace is not null)
+        {
+            await ExecuteBusyAsync(async () =>
+            {
+                var csv = await _nativeWorkspace.CsvTemplateAsync("medicines", null);
+                await File.WriteAllTextAsync(path, csv, new UTF8Encoding(false));
+                StatusMessage = Translate("Server medicine template saved.", "قالب دوا از سرور ذخیره شد.", "د سرور د درملو نمونه خوندي شوه.");
+            });
+            return;
+        }
         await _csv.WriteTemplateAsync(path);
         StatusMessage = Translate(
             $"CSV template saved to {path}.",
@@ -171,6 +186,30 @@ public sealed partial class MedicinesViewModel : ObservableObject
     {
         await ExecuteBusyAsync(async () =>
         {
+            if (_nativeWorkspace is not null)
+            {
+                _pendingCsvPath = null;
+                HasCsvPreview = false;
+                CanImportCsv = false;
+                CsvPreviewRows.Clear();
+                if (new FileInfo(path).Length > 48000)
+                    throw new InvalidDataException("Cloud CSV exceeds 48 KB; split the file or use the web application.");
+                var content = await File.ReadAllTextAsync(path, new UTF8Encoding(false, true));
+                if (string.IsNullOrWhiteSpace(content)) throw new InvalidDataException("CSV is empty.");
+                if (System.Windows.MessageBox.Show(
+                    Translate("Send this medicine CSV to the server for validation and import? The original request is retained until acknowledgement.",
+                        "این فایل دوا برای بررسی و وارد کردن به سرور ارسال شود؟ درخواست تا تأیید محفوظ می‌ماند.",
+                        "دا د درملو CSV د ارزونې او واردولو لپاره سرور ته واستول شي؟ غوښتنه تر تایید پورې ساتل کېږي."),
+                    Translate("Confirm import", "تأیید وارد کردن", "واردول تایید کړئ"),
+                    System.Windows.MessageBoxButton.YesNo, System.Windows.MessageBoxImage.Question) != System.Windows.MessageBoxResult.Yes) return;
+                var receipt = await _nativeWorkspace.ImportCsvAsync("medicines", null, content);
+                _cloudCsv = null;
+                StatusMessage = Translate(
+                    $"Server confirmed: {receipt.Created} created, {receipt.Skipped} skipped. Synchronize to refresh the catalog.",
+                    $"سرور تأیید کرد: {receipt.Created} ایجاد، {receipt.Skipped} رد شد. فهرست را همگام‌سازی کنید.",
+                    $"سرور تایید کړه: {receipt.Created} جوړ، {receipt.Skipped} پرېښودل شول. فهرست همغږي کړئ.");
+                return;
+            }
             var preview = await _csv.PreviewAsync(path);
             _pendingCsvPath = path;
 
