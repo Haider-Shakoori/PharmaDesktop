@@ -82,6 +82,7 @@ public sealed partial class InventoryViewModel : ObservableObject
         LoadDetailCommand = new AsyncRelayCommand(LoadSelectedDetailAsync, () => !IsBusy && SelectedBatch is not null);
         DownloadCsvTemplateCommand = new AsyncRelayCommand(DownloadCsvTemplateAsync, () => !IsBusy);
         ImportCsvCommand = new AsyncRelayCommand(ImportCsvAsync, () => !IsBusy && CanManageInventory);
+        RetryServerCsvCommand = new AsyncRelayCommand(RetryServerCsvAsync, () => !IsBusy && HasNativeCsvWorkspace);
         OpenOpeningStockCommand = new RelayCommand(OpenOpeningStock, () => !IsBusy && CanManageInventory);
         OpenBatchEditorCommand = new RelayCommand<InventoryBatchListItem>(
             OpenBatchEditor,
@@ -129,6 +130,10 @@ public sealed partial class InventoryViewModel : ObservableObject
     public IAsyncRelayCommand LoadDetailCommand { get; }
     public IAsyncRelayCommand DownloadCsvTemplateCommand { get; }
     public IAsyncRelayCommand ImportCsvCommand { get; }
+    public IAsyncRelayCommand RetryServerCsvCommand { get; }
+    public bool HasNativeCsvWorkspace => _nativeWorkspace is not null;
+    public string RetryServerCsvLabel => Translate("Retry retained CSV", "تکرار CSV محفوظ", "ساتل شوی CSV بیا هڅه کړئ");
+
     public IRelayCommand OpenOpeningStockCommand { get; }
     public IRelayCommand<InventoryBatchListItem> OpenBatchEditorCommand { get; }
     public IRelayCommand CloseEditorCommand { get; }
@@ -665,6 +670,23 @@ public sealed partial class InventoryViewModel : ObservableObject
         });
     }
 
+    private async Task RetryServerCsvAsync()
+    {
+        if (_nativeWorkspace is null) return;
+        await ExecuteBusyAsync(async () =>
+        {
+            var location = SelectedOpeningLocation ?? SelectedFilterLocation
+                ?? throw new InvalidOperationException("Select the original authorized stock location.");
+            var receipt = await _nativeWorkspace.RetryCsvAsync("inventory", location.Id);
+            StatusMessage = receipt is null
+                ? Translate("No retained CSV request.", "درخواست CSV محفوظ وجود ندارد.", "ساتل شوې CSV غوښتنه نشته.")
+                : Translate(
+                    $"Server confirmed: {receipt.Created} created, {receipt.Skipped} skipped. Synchronize to refresh records.",
+                    $"سرور تأیید کرد: {receipt.Created} ایجاد، {receipt.Skipped} رد شد. اطلاعات را همگام‌سازی کنید.",
+                    $"سرور تایید کړه: {receipt.Created} جوړ، {receipt.Skipped} پرېښودل شول. معلومات همغږي کړئ.");
+        });
+    }
+
     private async Task ImportCsvAsync()
     {
         var location = SelectedOpeningLocation ?? SelectedFilterLocation ??
@@ -817,6 +839,7 @@ public sealed partial class InventoryViewModel : ObservableObject
         LoadDetailCommand.NotifyCanExecuteChanged();
         DownloadCsvTemplateCommand.NotifyCanExecuteChanged();
         ImportCsvCommand.NotifyCanExecuteChanged();
+        RetryServerCsvCommand.NotifyCanExecuteChanged();
         OpenOpeningStockCommand.NotifyCanExecuteChanged();
         OpenBatchEditorCommand.NotifyCanExecuteChanged();
         ShowAdjustmentTabCommand.NotifyCanExecuteChanged();
@@ -848,6 +871,7 @@ public sealed partial class InventoryViewModel : ObservableObject
         OnPropertyChanged(nameof(ManageLabel));
         OnPropertyChanged(nameof(TemplateLabel));
         OnPropertyChanged(nameof(ImportLabel));
+        OnPropertyChanged(nameof(RetryServerCsvLabel));
         OnPropertyChanged(nameof(TotalStockCostLabel));
         OnPropertyChanged(nameof(PotentialSalesValueLabel));
         OnPropertyChanged(nameof(PotentialGrossProfitLabel));
