@@ -311,6 +311,7 @@ public sealed class PurchasingTests
             Assert.Equal(19.5m, batch.PurchaseCost);
             Assert.Equal(30m, batch.SalePrice);
 
+            Assert.Empty(await purchasing.GetReturnCandidatesAsync(orderId));
             var line = Assert.Single(receipt.Lines);
             var preview = await purchasing.PreviewReturnAsync(new PurchaseReturnPreviewRequest(
                 invoice.Id, line.Id, batch.Id, 2m, RefundableLanded: false));
@@ -843,7 +844,14 @@ public sealed class PurchasingTests
             var receipt = Assert.Single(original.Receipts);
             var invoice = Assert.Single(original.Invoices);
             var batch = Assert.Single(await inventory.SearchBatchesAsync(new InventoryBatchFilter(Search: "RETURN-LOT", Take: 20)));
-            var request = new PurchaseReturnPreviewRequest(invoice.Id, Assert.Single(receipt.Lines).Id, batch.Id, 2m, false);
+            var candidate = Assert.Single(await purchasing.GetReturnCandidatesAsync(orderId));
+            Assert.Equal(invoice.Id, candidate.InvoiceId);
+            Assert.Equal(Assert.Single(receipt.Lines).Id, candidate.ReceiptLineId);
+            Assert.Equal(batch.Id, candidate.BatchId);
+            Assert.Equal(10m, candidate.AvailableQuantity);
+            Assert.True(candidate.HasLandedCost);
+            Assert.Empty(await purchasing.GetReturnCandidatesAsync(Guid.NewGuid().ToString()));
+            var request = new PurchaseReturnPreviewRequest(invoice.Id, candidate.ReceiptLineId, batch.Id, 2m, false);
             var preview = await purchasing.PreviewReturnAsync(request);
             var command = new PostPurchaseReturnRequest(request, preview, Guid.NewGuid().ToString(), "Supplier return");
             var id = await purchasing.PostReturnAsync(command);
@@ -857,6 +865,7 @@ public sealed class PurchasingTests
             Assert.Equal(157m, Assert.Single(revised.Invoices).BalanceDue);
             Assert.Equal(10m, Assert.Single(Assert.Single(revised.Receipts).Lines).ReceivedQuantity);
             Assert.Equal(8m, Assert.Single(await inventory.SearchBatchesAsync(new InventoryBatchFilter(Search: "RETURN-LOT", Take: 20))).AvailableQuantity);
+            Assert.Equal(8m, Assert.Single(await purchasing.GetReturnCandidatesAsync(orderId)).AvailableQuantity);
             var paths = provider.GetRequiredService<ApplicationPaths>();
             await using var db = new SqliteConnection($"Data Source={paths.DatabasePath};Mode=ReadOnly");
             await db.OpenAsync();
