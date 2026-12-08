@@ -6,6 +6,7 @@ using BusinessOS.Pharmacy.Application.Abstractions.Time;
 using BusinessOS.Pharmacy.Desktop.Localization;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using BusinessOS.Pharmacy.Sync;
 
 namespace BusinessOS.Pharmacy.Desktop.Purchasing;
 
@@ -15,6 +16,10 @@ public sealed partial class PurchasingViewModel : ObservableObject
     private readonly IPurchasingService _purchasing;
     private readonly IPermissionAuthorizer _permissions;
     private readonly IClock _clock;
+    private readonly NativeDesktopWorkspace? _nativeWorkspace;
+    public bool HasConnectedPurchasing => _nativeWorkspace is not null;
+    public IRelayCommand OpenConnectedPurchasingCommand { get; }
+    public string ConnectedPurchasingLabel => Translate("Connected corrections and returns", "اصلاح و برگشت متصل", "تړلي سمونونه او بېرته ورکړې");
     private UiLanguage _language = UiLanguageCatalog.All[0];
     private List<SupplierListItem> _matchingSuppliers = [];
 
@@ -100,8 +105,9 @@ public sealed partial class PurchasingViewModel : ObservableObject
         ISupplierService suppliers,
         IPurchasingService purchasing,
         IPermissionAuthorizer permissions,
-        IClock clock)
+        IClock clock, NativeDesktopWorkspace? nativeWorkspace = null)
     {
+        _nativeWorkspace = nativeWorkspace;
         _suppliers = suppliers;
         _purchasing = purchasing;
         _permissions = permissions;
@@ -112,6 +118,7 @@ public sealed partial class PurchasingViewModel : ObservableObject
         orderDateText = today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         invoiceDateText = orderDateText;
 
+        OpenConnectedPurchasingCommand = new RelayCommand(OpenConnectedPurchasing, () => !IsBusy && HasConnectedPurchasing);
         RefreshCommand = new AsyncRelayCommand(LoadAsync, () => !IsBusy);
         SearchSuppliersCommand = new AsyncRelayCommand(SearchSuppliersAsync, () => !IsBusy);
         NewSupplierCommand = new RelayCommand(NewSupplier, () => !IsBusy && CanManagePurchases);
@@ -306,6 +313,7 @@ public sealed partial class PurchasingViewModel : ObservableObject
         _language = language;
         NotifyReturnLanguage();
         NotifyCorrectionLanguage();
+        OnPropertyChanged(nameof(ConnectedPurchasingLabel));
         OnPropertyChanged(nameof(Title));
         OnPropertyChanged(nameof(Subtitle));
         OnPropertyChanged(nameof(SupplierEyebrow));
@@ -1290,6 +1298,16 @@ public sealed partial class PurchasingViewModel : ObservableObject
         RecordPaymentCommand.NotifyCanExecuteChanged();
         NotifyReturnCommands();
         NotifyCorrectionCommands();
+        OpenConnectedPurchasingCommand?.NotifyCanExecuteChanged();
+    }
+
+    private void OpenConnectedPurchasing()
+    {
+        if (_nativeWorkspace is null || IsBusy) return;
+        var window = new NativePurchasingWindow(_nativeWorkspace, Translate);
+        if (System.Windows.Application.Current?.MainWindow is { IsLoaded: true } owner)
+            window.Owner = owner;
+        window.ShowDialog();
     }
 
     private static DateOnly ParseRequiredDate(string value, string field)
