@@ -1,4 +1,7 @@
 using BusinessOS.Pharmacy.Application.Abstractions.Accounting;
+using BusinessOS.Pharmacy.Application.Abstractions.Branches;
+using BusinessOS.Pharmacy.Application.Abstractions.Time;
+using Microsoft.EntityFrameworkCore;
 using BusinessOS.Pharmacy.Application.Abstractions.Authentication;
 using BusinessOS.Pharmacy.Application.Abstractions.Inventory;
 using BusinessOS.Pharmacy.Application.Abstractions.Persistence;
@@ -119,6 +122,71 @@ public sealed class BranchExpenseTests
             SqliteConnection.ClearAllPools();
             DeleteTemporaryRoot(root);
         }
+    }
+
+    [Fact]
+    public async Task Durable_expense_intent_recovers_lost_confirmation_without_duplicate_posting()
+    {
+        var root = CreateTemporaryRoot();
+        try
+        {
+            var fixture = await PrepareAsync(root);
+            await using var provider = BuildProvider(root);
+            var staff = provider.GetRequiredService<IUserSessionService>();
+            var current = staff.Current!;
+            var branch = fixture.Authority.Scope;
+            var scope = new BranchOperationScope(new BranchReadScope(branch.TenantId, branch.BranchId,
+                branch.DatabaseInstanceId, branch.AccessStamp, new HashSet<string> { branch.StockLocationId }),
+                current.UserId, current.ActivationId, current.DeviceId, branch.StockLocationId,
+                new HashSet<string> { "accounting.manage" })
+            { Revision = new string('a', 64), SessionBinding = new string('B', 64) };
+            var authority = new JournalAuthority(scope);
+            DurableBranchTransactionJournal Open(bool enabled = true) => new(
+                provider.GetRequiredService<IDbContextFactory<PharmacyDbContext>>(), authority, staff,
+                provider.GetRequiredService<IPermissionAuthorizer>(), provider.GetRequiredService<IClock>(), enabled);
+            var id = Guid.NewGuid();
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => Open(false).PrepareExpenseAsync(id, fixture.Request));
+            var journal = Open();
+            await journal.PrepareExpenseAsync(id, fixture.Request);
+            await journal.PrepareExpenseAsync(id, fixture.Request);
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+                journal.PrepareExpenseAsync(id, fixture.Request with { Amount = 82m }));
+            Assert.Equal(id, Assert.Single(await journal.ListPendingAsync()).IntentId);
+            Assert.Equal(0, await CountAsync(root, "SELECT COUNT(*) FROM expenses"));
+
+            authority.Scope = scope with { Branch = scope.Branch with { BranchId = fixture.DefaultBranch,
+                AccessStamp = Guid.NewGuid(), AllowedLocationIds = new HashSet<string> { fixture.DefaultLocation } },
+                SelectedLocationId = fixture.DefaultLocation };
+            Assert.Empty(await journal.ListPendingAsync());
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => journal.SubmitAsync(id));
+            authority.Scope = scope with { Branch = scope.Branch with { AccessStamp = Guid.NewGuid() } };
+            await ExecuteAsync(root, """
+                CREATE TRIGGER simulate_lost_confirmation BEFORE UPDATE OF result_id ON branch_transaction_intents_v1
+                BEGIN SELECT RAISE(ABORT,'synthetic confirmation failure'); END;
+                """);
+            await Assert.ThrowsAsync<SqliteException>(() => journal.SubmitAsync(id));
+            Assert.Equal(1, await CountAsync(root, "SELECT COUNT(*) FROM expenses"));
+            Assert.Equal(1, await CountAsync(root, "SELECT COUNT(*) FROM journal_entries"));
+            Assert.Equal(id, Assert.Single(await Open().ListPendingAsync()).IntentId);
+            await ExecuteAsync(root, "DROP TRIGGER simulate_lost_confirmation");
+            var reopened = Open();
+            var confirmed = await reopened.SubmitAsync(id);
+            Assert.Equal(confirmed, await reopened.SubmitAsync(id));
+            Assert.Empty(await reopened.ListPendingAsync());
+            Assert.Equal(1, await CountAsync(root, "SELECT COUNT(*) FROM expenses"));
+            Assert.Equal(1, await CountAsync(root, "SELECT COUNT(*) FROM journal_entries"));
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            DeleteTemporaryRoot(root);
+        }
+    }
+
+    private sealed class JournalAuthority(BranchOperationScope scope) : IBranchOperationAuthority
+    {
+        public BranchOperationScope Scope { get; set; } = scope;
+        public T WithCurrent<T>(Func<BranchOperationScope, T> operation) => operation(Scope);
     }
 
     private static async Task<Fixture> PrepareAsync(string root)

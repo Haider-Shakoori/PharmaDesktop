@@ -1,6 +1,7 @@
 using System.Net.Http;
 using System.Globalization;
 using BusinessOS.Pharmacy.Application.Abstractions.Branches;
+using BusinessOS.Pharmacy.Persistence;
 using System.Windows;
 using System.Windows.Controls;
 using BusinessOS.Pharmacy.Desktop.Localization;
@@ -86,6 +87,17 @@ internal static class BranchAssignmentPreview
         if (coordinator is not null)
             foreach (var item in new UIElement[] { request, approve, dispatch, receive, loadPending, pending, retry, commandStatus }) panel.Children.Add(item);
 
+        var rehearsal = workspace?.HasRehearsalDatabase == true;
+        var recoveryHeading = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 12, 0, 4) };
+        var recoveryLocation = new ComboBox { DisplayMemberPath = nameof(DesktopBranchLocation.Id) };
+        var recoveryList = new ListBox { MaxHeight = 150 };
+        var recoveryLoad = new Button { Margin = new Thickness(0, 4, 0, 4) };
+        var recoverySubmit = new Button { Margin = new Thickness(0, 4, 0, 4) };
+        var recoveryStatus = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        if (rehearsal)
+            foreach (var item in new UIElement[] { recoveryHeading, recoveryLocation, recoveryLoad, recoveryList, recoverySubmit, recoveryStatus })
+                panel.Children.Add(item);
+
         string T(string en, string fa, string ps) => (language.SelectedItem as UiLanguage)?.Code switch { "fa" => fa, "ps" => ps, _ => en };
         DesktopBranchSelection? active = null;
         var busy = false;
@@ -102,6 +114,12 @@ internal static class BranchAssignmentPreview
             refresh.Content = T("Refresh assignments", "تازه‌سازی شعبه‌ها", "څانګې بیا وګورئ");
             branches.IsEnabled = !busy && active?.Catalog.Branches.Count > 1;
             refresh.IsEnabled = language.IsEnabled = !busy;
+            recoveryHeading.Text = T("Rehearsal database only — pending local transactions", "فقط دیتابیس آزمایشی — معاملات محلی در انتظار", "یوازې ازمایښتي ډیټابیس — پاتې محلي معاملې");
+            recoveryLoad.Content = T("Load pending local commands", "نمایش امرهای محلی در انتظار", "پاتې محلي امرونه وګورئ");
+            recoverySubmit.Content = T("Retry selected original transaction", "ارسال دوبارهٔ معاملهٔ اصلی", "اصلي معامله بیا هڅه کړئ");
+            recoveryLocation.IsEnabled = recoveryList.IsEnabled = !busy;
+            recoveryLoad.IsEnabled = !busy && recoveryLocation.SelectedItem is DesktopBranchLocation;
+            recoverySubmit.IsEnabled = !busy && recoveryList.SelectedItem is PendingBranchTransaction;
             localRead.Content = T("Read local branch records", "نمایش اطلاعات محلی شعبه", "د څانګې محلي ریکارډونه");
             loadPending.Content = T("Load pending transfer commands", "نمایش انتقالات در انتظار", "پاتې لېږدیز امرونه");
             retry.Content = T("Retry original command", "تلاش دوبارهٔ امر اصلی", "اصلي امر بیا هڅه کړئ");
@@ -141,6 +159,8 @@ internal static class BranchAssignmentPreview
             localRows.ItemsSource = null;
             pending.ItemsSource = null;
             commandStatus.Text = string.Empty;
+            recoveryList.ItemsSource = null;
+            recoveryStatus.Text = string.Empty;
         }
 
         string Side(string side) => side == "inbound" ? T("Incoming", "ورودی", "راتلونکی") : T("Outgoing", "خروجی", "وتونکی");
@@ -253,6 +273,7 @@ internal static class BranchAssignmentPreview
             active?.Invalidate();
             active = null;
             ClearSummaries();
+            RefreshRecoveryLocations();
             branches.ItemsSource = null;
             Render();
             try
@@ -260,6 +281,7 @@ internal static class BranchAssignmentPreview
                 active = new DesktopBranchSelection(await client.ReadAsync());
                 branches.ItemsSource = active.Catalog.Branches;
                 branches.SelectedItem = active.Selected;
+                RefreshRecoveryLocations();
             }
             catch (Exception)
             {
@@ -458,6 +480,48 @@ internal static class BranchAssignmentPreview
             finally { busy = false; Render(); }
         }
 
+        void RefreshRecoveryLocations()
+        {
+            recoveryList.ItemsSource = null;
+            recoveryStatus.Text = string.Empty;
+            var locations = active?.Catalog.Locations.Where(x => x.BranchId == active.Selected?.Id).ToArray();
+            recoveryLocation.ItemsSource = locations;
+            recoveryLocation.SelectedIndex = locations?.Length == 1 ? 0 : -1;
+        }
+
+        recoveryLocation.SelectionChanged += (_, _) => { recoveryList.ItemsSource = null; recoveryStatus.Text = string.Empty; Render(); };
+        recoveryList.SelectionChanged += (_, _) => Render();
+        recoveryLoad.Click += async (_, _) =>
+        {
+            if (busy || !rehearsal || workspace is null || active is not { Selected: not null } selection ||
+                recoveryLocation.SelectedItem is not DesktopBranchLocation location) return;
+            busy = true; recoveryList.ItemsSource = null; Render();
+            try { recoveryList.ItemsSource = await workspace.ReadPendingAsync(selection, location.Id); }
+            catch { recoveryStatus.Text = T("Rehearsal identity or pending commands could not be verified.", "دیتابیس آزمایشی یا امرها تأیید نشدند.", "ازمایښتي ډیټابیس یا امرونه تایید نه شول."); }
+            finally { busy = false; Render(); }
+        };
+        recoverySubmit.Click += async (_, _) =>
+        {
+            if (busy || !rehearsal || workspace is null || active is not { Selected: not null } selection ||
+                recoveryLocation.SelectedItem is not DesktopBranchLocation location ||
+                recoveryList.SelectedItem is not PendingBranchTransaction pendingTransaction) return;
+            if (MessageBox.Show(window, T("Retry the persisted original in the rehearsal database only?", "معاملهٔ اصلی فقط در دیتابیس آزمایشی دوباره اجرا شود؟", "اصلي معامله یوازې په ازمایښتي ډیټابیس کې بیا اجرا شي؟") +
+                Environment.NewLine + pendingTransaction.IntentId, "Darmaltoon", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+            busy = true; Render();
+            try
+            {
+                var result = await workspace.RetryAsync(selection, location.Id, pendingTransaction.IntentId);
+                recoveryList.ItemsSource = null;
+                recoveryStatus.Text = T("Confirmed: ", "تأیید شد: ", "تایید شو: ") + result.ResultId;
+            }
+            catch
+            {
+                recoveryList.ItemsSource = null;
+                recoveryStatus.Text = T("Not confirmed. Reload and retry the original.", "تأیید نشد. امر اصلی را دوباره بررسی کنید.", "تایید نه شو. اصلي امر بیا وګورئ.");
+            }
+            finally { busy = false; Render(); }
+        };
+
         localResource.SelectionChanged += (_, _) => localRows.ItemsSource = null;
         localRead.Click += async (_, _) => await ReadLocalAsync();
         loadPending.Click += async (_, _) => await LoadPendingAsync();
@@ -475,6 +539,7 @@ internal static class BranchAssignmentPreview
             {
                 active.Select(selected.Id);
                 ClearSummaries();
+                RefreshRecoveryLocations();
                 Render();
             }
         };

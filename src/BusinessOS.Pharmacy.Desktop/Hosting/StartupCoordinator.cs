@@ -98,7 +98,8 @@ public sealed class StartupCoordinator
             var signingKey = _services.GetRequiredService<Microsoft.Extensions.Options.IOptions<LicenseApiOptions>>().Value.SigningPublicKey;
             var workspace = new ConnectedBranchPreviewWorkspace(catalog, _services.GetRequiredService<IActivationStore>(),
                 _services.GetRequiredService<IUserSessionStore>(), session, paths,
-                _services.GetRequiredService<BusinessOS.Pharmacy.Application.Abstractions.Time.IClock>(), signingKey);
+                _services.GetRequiredService<BusinessOS.Pharmacy.Application.Abstractions.Time.IClock>(), signingKey,
+                _services.GetRequiredService<BusinessOS.Pharmacy.Application.Abstractions.Authentication.IPermissionAuthorizer>());
             using var transfers = new BranchTransferAttemptCoordinator(new BranchTransferAttemptStore(paths),
                 _services.GetRequiredService<IUserSessionStore>(), _services.GetRequiredService<ISignedDesktopSessionVerifier>());
             BranchAssignmentPreview.Show(catalog, _networkConfiguration.InitialUiLanguageCode, workspace, transfers);

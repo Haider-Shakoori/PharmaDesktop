@@ -16,7 +16,7 @@ namespace BusinessOS.Pharmacy.Desktop.Hosting;
 /// <summary>Existing database, read-only SQLite connection, fresh signed grant and no legacy host.</summary>
 internal sealed class ConnectedBranchPreviewWorkspace(DesktopBranchCatalogClient catalog,
     IActivationStore activations, IUserSessionStore sessions, IUserSessionService staff,
-    IApplicationPaths paths, IClock clock, string signingKey)
+    IApplicationPaths paths, IClock clock, string signingKey, IPermissionAuthorizer permissions)
 {
     internal async Task<IReadOnlyList<string>> ReadAsync(DesktopBranchSelection selection,
         BranchReadResource resource, CancellationToken ct = default)
@@ -66,6 +66,62 @@ internal sealed class ConnectedBranchPreviewWorkspace(DesktopBranchCatalogClient
                 selection.SelectionVersion != generation || selection.Selected?.Id != selected)
                 throw Denied();
             return rows;
+        }
+        finally { workspace.Close(); }
+    }
+
+    // Never open the ordinary pharmacy database for transaction recovery from this preview.
+    // Provisioning a disposable rehearsal copy with a distinct database identity is external.
+    internal bool HasRehearsalDatabase => File.Exists(RehearsalPath);
+    private string RehearsalPath => Path.Combine(Path.GetDirectoryName(paths.DatabasePath)!, "branch-transaction-rehearsal.sqlite");
+
+    internal Task<IReadOnlyList<PendingBranchTransaction>> ReadPendingAsync(DesktopBranchSelection selection,
+        string location, CancellationToken ct = default) =>
+        WithRehearsalAsync(selection, location, (journal, token) => journal.ListPendingAsync(token), ct);
+
+    internal Task<BranchTransactionConfirmation> RetryAsync(DesktopBranchSelection selection,
+        string location, Guid intent, CancellationToken ct = default) =>
+        WithRehearsalAsync(selection, location, (journal, token) => journal.SubmitAsync(intent, token), ct);
+
+    private async Task<T> WithRehearsalAsync<T>(DesktopBranchSelection selection, string location,
+        Func<DurableBranchTransactionJournal, CancellationToken, Task<T>> action, CancellationToken ct)
+    {
+        var selected = selection.Selected?.Id ?? throw Denied();
+        var generation = selection.SelectionVersion;
+        if (!selection.Catalog.Locations.Any(x => x.Id == location && x.BranchId == selected) ||
+            !File.Exists(RehearsalPath) || !File.Exists(paths.DatabasePath) ||
+            (File.GetAttributes(RehearsalPath) & FileAttributes.ReparsePoint) != 0)
+            throw Denied();
+        var store = new WindowsOfflineBranchGrantStore(paths, new DesktopOfflineBranchGrantVerifier(signingKey), clock);
+        var refreshed = await catalog.RefreshOfflineGrantAsync(activations, store, ct);
+        if (refreshed.TenantId != selection.Catalog.TenantId || refreshed.UserId != selection.Catalog.UserId ||
+            refreshed.Revision != selection.Catalog.Revision ||
+            !refreshed.Locations.Any(x => x.Id == location && x.BranchId == selected) ||
+            generation != selection.SelectionVersion || selection.Selected?.Id != selected)
+            throw Denied();
+        var activation = await activations.LoadAsync(ct) ?? throw Denied();
+        var session = await sessions.LoadAsync(ct) ?? throw Denied();
+        if (activation.Entitlement.TenantId != refreshed.TenantId || session.User.TenantId != refreshed.TenantId ||
+            session.User.UserId != refreshed.UserId) throw Denied();
+
+        ReadOnlyFactory Factory(string path, SqliteOpenMode mode) => new(new DbContextOptionsBuilder<PharmacyDbContext>()
+            .UseSqlite(new SqliteConnectionStringBuilder { DataSource = path, Mode = mode, Pooling = false, ForeignKeys = true }.ToString()).Options);
+        var primaryId = await VerifiedBranchDatabaseReader.ReadExistingAsync(Factory(paths.DatabasePath, SqliteOpenMode.ReadOnly), refreshed.TenantId, ct);
+        var rehearsalId = await VerifiedBranchDatabaseReader.ReadExistingAsync(Factory(RehearsalPath, SqliteOpenMode.ReadOnly), refreshed.TenantId, ct);
+        if (primaryId == rehearsalId) throw Denied();
+        var factory = Factory(RehearsalPath, SqliteOpenMode.ReadWrite);
+        var workspace = new WindowsBranchReadWorkspace(store);
+        try
+        {
+            workspace.Start(activation.LeaseToken, session.AccessToken, rehearsalId);
+            workspace.SelectBranch(selected);
+            workspace.SelectLocation(location);
+            var journal = new DurableBranchTransactionJournal(factory, workspace, staff, permissions, clock, enabled: true);
+            var result = await action(journal, ct);
+            var current = await sessions.LoadAsync(ct);
+            if (current is null || current.AccessToken != session.AccessToken ||
+                generation != selection.SelectionVersion || selection.Selected?.Id != selected) throw Denied();
+            return result;
         }
         finally { workspace.Close(); }
     }
