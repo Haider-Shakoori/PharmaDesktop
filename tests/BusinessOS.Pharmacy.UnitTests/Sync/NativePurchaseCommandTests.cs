@@ -1,5 +1,6 @@
 using System.Text.Json;
 using BusinessOS.Pharmacy.Sync;
+using BusinessOS.Pharmacy.Domain.Authentication;
 using Xunit;
 
 namespace BusinessOS.Pharmacy.UnitTests.Sync;
@@ -90,5 +91,33 @@ public sealed class NativePurchaseCommandTests
         data[field] = value;
         Assert.Throws<InvalidOperationException>(() => NativeReturnPreview.Parse(
             PreviewScope(), PreviewInput(), JsonSerializer.SerializeToElement(data)));
+    }
+
+    [Fact]
+    public void Purchasing_scope_requires_matching_identity_location_and_both_permission_sets()
+    {
+        var scope = PreviewScope();
+        var now = DateTimeOffset.UtcNow;
+        var user = new UserSessionSnapshot("1", "tenant", "activation", "device",
+            "Test", "test@example.invalid", new HashSet<string>(), scope.Permissions,
+            now.AddMinutes(-1), now.AddHours(1));
+
+        scope.DemandPurchase(user, "location", correction: false, refund: false);
+        Assert.Throws<InvalidOperationException>(() =>
+            scope.DemandPurchase(user, "other-location", false, false));
+        Assert.Throws<InvalidOperationException>(() =>
+            scope.DemandPurchase(user with { TenantId = "other" }, "location", false, false));
+        Assert.Throws<InvalidOperationException>(() =>
+            scope.DemandPurchase(user with { Permissions = new HashSet<string>() }, "location", false, false));
+        Assert.Throws<InvalidOperationException>(() =>
+            (scope with { CorrectionEnabled = false }).DemandPurchase(user, "location", true, false));
+        Assert.Throws<InvalidOperationException>(() =>
+            scope.DemandPurchase(user, "location", false, true));
+
+        var refundPermissions = new HashSet<string>(scope.Permissions) { "purchases.pay" };
+        Assert.Throws<InvalidOperationException>(() =>
+            scope.DemandPurchase(user with { Permissions = refundPermissions }, "location", false, true));
+        (scope with { Permissions = refundPermissions }).DemandPurchase(
+            user with { Permissions = refundPermissions }, "location", false, true);
     }
 }
