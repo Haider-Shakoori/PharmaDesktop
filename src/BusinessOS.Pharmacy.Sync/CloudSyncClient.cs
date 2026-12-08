@@ -171,6 +171,19 @@ public sealed class CloudSyncClient : ICloudSyncTransport, IDisposable
         return NativeDesktopScope.Parse(json.RootElement.GetProperty("data"));
     }
 
+    public async Task<NativeReturnPreview> GetReturnPreviewAsync(string token, NativeDesktopScope scope,
+        NativeReturnInput input, CancellationToken cancellationToken = default)
+    {
+        using var request = CreateRequest(HttpMethod.Post, "/api/v1/desktop/purchases/return-preview", token);
+        request.Headers.Add("X-Darmaltoon-Branch-Scope", scope.Revision);
+        request.Content = JsonContent.Create(input.ToPayload(scope.BusinessDate
+            ?? throw new InvalidOperationException("Server business date is missing.")), options: JsonOptions);
+        using var response = await SendAsync(request, cancellationToken);
+        using var json = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(cancellationToken),
+            cancellationToken: cancellationToken);
+        return NativeReturnPreview.Parse(scope, input, json.RootElement.GetProperty("data"));
+    }
+
     public async Task<string> GetCsvTemplateAsync(string accessToken, string scopeRevision, string kind,
         string? locationId, CancellationToken cancellationToken = default)
     {

@@ -33,6 +33,17 @@ public sealed record NativeDesktopScope(string TenantId, string UserId, string R
             Enabled("native_purchase_correction_v1"), date);
     }
 
+    public void DemandPurchase(UserSessionSnapshot user, string location, bool correction, bool refund)
+    {
+        if (TenantId != user.TenantId || UserId != user.UserId || BusinessDate is null ||
+            !Locations.Contains(location) || (correction ? !CorrectionEnabled : !ReturnEnabled))
+            throw new InvalidOperationException("The purchase operation is outside current server authority.");
+        var required = new List<string> { "purchases.manage", "inventory.adjust", "accounting.manage" };
+        if (refund) required.Add("purchases.pay");
+        if (required.Any(x => !Permissions.Contains(x) || !user.HasPermission(x)))
+            throw new InvalidOperationException("Current purchasing permission is required.");
+    }
+
     public void DemandCsv(UserSessionSnapshot user, string kind, string? location)
     {
         NativeCsvCommand.ValidateScope(Revision, kind, location);
@@ -65,6 +76,80 @@ public sealed class NativeDesktopWorkspace(CloudSyncClient client, INativePurcha
         if (scope.TenantId != user.TenantId || scope.UserId != user.UserId || sessions.Current != user)
             throw new InvalidOperationException("Current scope identity changed.");
         return (user, state.AccessToken, scope);
+    }
+
+    public async Task<NativeReturnPreview> PreviewReturnAsync(NativeReturnInput input, CancellationToken ct = default)
+    {
+        var (user, token, scope) = await AuthorityAsync(ct);
+        scope.DemandPurchase(user, input.Location, correction: false, refund: false);
+        return await client.GetReturnPreviewAsync(token, scope, input, ct);
+    }
+
+    public async Task<CloudSyncPushAcknowledgement> PostReturnAsync(NativeReturnPreview preview, decimal confirmedRefund,
+        string method, string? reference, string reason, CancellationToken ct = default)
+    {
+        if (confirmedRefund != preview.Refund)
+            throw new InvalidOperationException("Confirm the exact received refund or supplier credit.");
+        return await SubmitPurchaseAsync(preview.Input.Location, false, confirmedRefund > 0m,
+            (user, scope, key, createdAt) =>
+            {
+                if (preview.TenantId != user.TenantId || preview.UserId != user.UserId ||
+                    preview.Revision != scope.Revision || preview.BusinessDate != scope.BusinessDate)
+                    throw new InvalidOperationException("Return preview changed; calculate again.");
+                var i = preview.Input;
+                return NativePurchaseCommand.Return(user.TenantId, user.UserId, scope.Revision, key,
+                    preview.BusinessDate, i.Order, i.Invoice, i.Supplier, i.ReceiptLine, i.Batch, i.Location,
+                    i.Quantity, preview.Available, preview.Total, preview.Paid, preview.Due,
+                    preview.Credit, preview.InventoryValue, confirmedRefund, i.RefundableLanded,
+                    method, reference, reason, createdAt);
+            }, ct);
+    }
+
+    public Task<CloudSyncPushAcknowledgement> CorrectPurchaseAsync(string order, string invoice, string supplier,
+        string location, IReadOnlyList<string> receiptIds, decimal total, string reason, CancellationToken ct = default) =>
+        SubmitPurchaseAsync(location, true, false, (user, scope, key, createdAt) =>
+            NativePurchaseCommand.Correction(user.TenantId, user.UserId, scope.Revision, key,
+                scope.BusinessDate!.Value, order, invoice, supplier, location, receiptIds, total, reason, createdAt), ct);
+
+    private async Task<CloudSyncPushAcknowledgement> SubmitPurchaseAsync(string location, bool correction, bool refund,
+        Func<UserSessionSnapshot, NativeDesktopScope, Guid, DateTimeOffset, NativePurchaseCommand> build, CancellationToken ct)
+    {
+        await gate.WaitAsync(ct);
+        try
+        {
+            var (user, token, scope) = await AuthorityAsync(ct);
+            scope.DemandPurchase(user, location, correction, refund);
+            var pending = await requests.PendingAsync(ct);
+            var command = build(user, scope, pending is null ? Guid.NewGuid() : Guid.Parse(pending.IdempotencyKey),
+                pending?.CreatedAt ?? clock.UtcNow);
+            if (pending is not null && (pending.EventType != command.Event.EventType ||
+                pending.PayloadJson != command.Event.PayloadJson))
+                throw new InvalidOperationException("Resolve the original retained request first.");
+            return await new NativePurchaseCommandJournal(requests, client).SubmitAsync(command, token, scope.Revision, ct);
+        }
+        finally { gate.Release(); }
+    }
+
+    public async Task<CloudSyncPushAcknowledgement?> RetryPurchaseAsync(CancellationToken ct = default)
+    {
+        await gate.WaitAsync(ct);
+        try
+        {
+            var (user, token, scope) = await AuthorityAsync(ct);
+            var pending = await requests.PendingAsync(ct);
+            if (pending is null) return null;
+            var command = NativePurchaseCommand.Restore(pending);
+            using var document = JsonDocument.Parse(pending.PayloadJson);
+            var payload = document.RootElement;
+            var correction = pending.EventType == "purchase.correction.v1";
+            scope.DemandPurchase(user, payload.GetProperty("location_id").GetString()!, correction,
+                !correction && payload.GetProperty("confirmed_refund").GetString() != "0.0000");
+            if (scope.Revision != command.ScopeRevision ||
+                payload.GetProperty("business_date").GetString() != scope.BusinessDate!.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))
+                throw new InvalidOperationException("Original purchase scope or business date changed; request retained.");
+            return await new NativePurchaseCommandJournal(requests, client).SubmitAsync(command, token, scope.Revision, ct);
+        }
+        finally { gate.Release(); }
     }
 
     public async Task<string> CsvTemplateAsync(string kind, string? location, CancellationToken ct = default)
