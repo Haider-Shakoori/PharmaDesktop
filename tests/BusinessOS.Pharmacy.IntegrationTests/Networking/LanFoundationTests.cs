@@ -548,7 +548,9 @@ public sealed class LanFoundationTests
         }
 
         if (guard is not null) services.AddSingleton<IStandaloneWriteGuard>(guard);
-        services.AddBusinessOSPersistence(enforceStandaloneWrites: guard is not null);
+        services.AddBusinessOSPersistence(
+            isolateCloud: guard is not null,
+            enforceStandaloneWrites: guard is not null);
 
         return services.BuildServiceProvider();
     }
