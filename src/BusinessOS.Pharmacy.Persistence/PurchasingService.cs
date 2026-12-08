@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using BusinessOS.Pharmacy.Application.Abstractions.Authentication;
 using BusinessOS.Pharmacy.Application.Abstractions.Persistence;
 using BusinessOS.Pharmacy.Application.Abstractions.Purchasing;
@@ -1294,6 +1295,12 @@ public sealed class PurchasingService : IPurchasingService
         _ = CurrentUserId();
 
         await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
+        return await PreviewReturnCoreAsync(context, request, cancellationToken);
+    }
+
+    private async Task<PurchaseReturnPreview> PreviewReturnCoreAsync(
+        PharmacyDbContext context, PurchaseReturnPreviewRequest request, CancellationToken cancellationToken)
+    {
         var invoice = await context.Set<PurchaseInvoiceEntity>().AsNoTracking()
             .SingleOrDefaultAsync(x => x.Id == request.InvoiceId, cancellationToken)
             ?? throw new InvalidOperationException("Purchase invoice was not found.");
@@ -1349,6 +1356,103 @@ public sealed class PurchasingService : IPurchasingService
             values.Subtotal, values.Discount, values.Landed, values.InventoryValue,
             values.SupplierCredit, values.RetainedLanded, settlement.Excess,
             settlement.Total, settlement.Paid, settlement.Due);
+    }
+
+    public async Task<string> PostReturnAsync(PostPurchaseReturnRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        _permissions.Demand("inventory.adjust");
+        _permissions.Demand("purchases.manage");
+        _permissions.Demand("accounting.manage");
+        var actor = CurrentUserId();
+        var reason = NormalizeOptional(request.Reason, 255)
+            ?? throw new ArgumentException("Return reason is required.");
+        if (!Guid.TryParse(request.IdempotencyKey, out var returnGuid))
+            throw new ArgumentException("A unique return request ID is required.");
+        var returnId = returnGuid.ToString();
+        var key = $"supplier-return:{returnId}";
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+            JsonSerializer.Serialize(new { actor, request.Return, request.Expected, reason }))));
+        await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
+        if (context.StandaloneWriteGuard is null)
+            throw new InvalidOperationException("Supplier return posting is not enabled for synchronized clients.");
+        await using var transaction = await InventoryWriteTransaction.BeginAsync(context, cancellationToken);
+        var previous = await context.Set<StockMovementEntity>().AsNoTracking()
+            .SingleOrDefaultAsync(x => x.IdempotencyKey == key, cancellationToken);
+        if (previous is not null)
+        {
+            if (previous.ActorId != actor || previous.MetadataJson is null ||
+                JsonDocument.Parse(previous.MetadataJson).RootElement.GetProperty("requestHash").GetString() != hash)
+                throw new InvalidOperationException("Return request was already used with different details.");
+            await InventoryWriteTransaction.CommitAsync(context, transaction, cancellationToken);
+            return previous.SourceId;
+        }
+
+        var preview = await PreviewReturnCoreAsync(context, request.Return, cancellationToken);
+        if (preview != request.Expected)
+            throw new InvalidOperationException("Purchase return changed; review the refreshed calculation.");
+        if (preview.RefundRequired != 0m)
+            throw new InvalidOperationException("Paid excess requires a reconciled supplier refund workflow.");
+        if (preview.SupplierCredit <= 0m || preview.InventoryValue <= 0m)
+            throw new InvalidOperationException("Return must have a positive valuation.");
+
+        var invoice = await context.Set<PurchaseInvoiceEntity>()
+            .SingleAsync(x => x.Id == preview.InvoiceId, cancellationToken);
+        var batch = await context.Set<ProductBatchEntity>()
+            .SingleAsync(x => x.Id == preview.BatchId, cancellationToken);
+        var originalJournal = await context.Set<JournalEntryEntity>().AsNoTracking()
+            .Include(x => x.Lines).ThenInclude(x => x.LedgerAccount)
+            .SingleOrDefaultAsync(x => x.IdempotencyKey == "accounting:purchase-invoice:" + invoice.Id &&
+                x.SourceType == "purchase_invoice" && x.SourceId == invoice.Id && x.Status == "posted",
+                cancellationToken);
+        if (originalJournal is null || originalJournal.Currency != "AFN" ||
+            originalJournal.Lines.Where(x => x.LedgerAccount.SystemKey == "inventory" &&
+                x.StockLocationId == preview.StockLocationId).Sum(x => x.Debit - x.Credit) < preview.InventoryValue ||
+            originalJournal.Lines.Where(x => x.LedgerAccount.SystemKey == "accounts_payable" &&
+                x.CounterpartyId == invoice.SupplierId).Sum(x => x.Credit - x.Debit) < invoice.GrandTotal)
+            throw new InvalidOperationException("Original purchase accounting requires reconciliation before returning stock.");
+
+        var refundableLanded = preview.Landed - preview.RetainedLanded;
+        if (invoice.GrandTotal != invoice.Subtotal - invoice.DiscountTotal + invoice.LandedCostTotal ||
+            invoice.Subtotal < preview.Subtotal || invoice.DiscountTotal < preview.Discount ||
+            invoice.LandedCostTotal < refundableLanded)
+            throw new InvalidOperationException("Remaining invoice components require reconciliation.");
+
+        async Task<LedgerAccountEntity> Account(string systemKey) =>
+            await context.Set<LedgerAccountEntity>().SingleAsync(x => x.SystemKey == systemKey && x.IsActive,
+                cancellationToken);
+        var payable = await Account("accounts_payable");
+        var inventory = await Account("inventory");
+        var lines = new List<JournalLineDraft>
+        {
+            new(payable, null, preview.SupplierCredit, 0m, "supplier", invoice.SupplierId),
+            new(inventory, preview.StockLocationId, 0m, preview.InventoryValue, "supplier", invoice.SupplierId)
+        };
+        if (preview.RetainedLanded > 0m)
+            lines.Add(new JournalLineDraft(await Account("inventory_adjustment"), preview.StockLocationId,
+                preview.RetainedLanded, 0m, "supplier", invoice.SupplierId));
+
+        var now = _clock.UtcNow;
+        var metadata = JsonSerializer.Serialize(new { requestHash = hash, preview, reason });
+        await _ledger.RecordAsync(context, batch, -preview.Quantity, "supplier_return",
+            "purchase_return", returnId, key, actor, preview.ReceiptLineId, reason,
+            preview.InventoryValue / preview.Quantity, metadata, cancellationToken);
+        invoice.Subtotal -= preview.Subtotal;
+        invoice.DiscountTotal -= preview.Discount;
+        invoice.LandedCostTotal -= refundableLanded;
+        invoice.GrandTotal = preview.RevisedTotal;
+        invoice.PaidTotal = preview.RevisedPaid;
+        invoice.BalanceDue = preview.RevisedDue;
+        invoice.Status = invoice.BalanceDue == 0m ? "paid" : invoice.PaidTotal == 0m ? "open" : "partially_paid";
+        invoice.UpdatedAt = now;
+        await new LedgerPostingService(_clock).PostAsync(context,
+            new JournalPostDraft(StockLedger.BusinessDate(now), now, "AFN", "purchase_return", returnId,
+                "posted", invoice.InvoiceNumber, "accounting:purchase-return:" + returnId,
+                null, reason, actor), lines, cancellationToken);
+        await context.SaveChangesAsync(cancellationToken);
+        await InventoryWriteTransaction.CommitAsync(context, transaction, cancellationToken);
+        return returnId;
     }
 
     private string CurrentUserId() =>
