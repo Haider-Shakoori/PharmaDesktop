@@ -120,4 +120,29 @@ public sealed class NativePurchaseCommandTests
         (scope with { Permissions = refundPermissions }).DemandPurchase(
             user with { Permissions = refundPermissions }, "location", false, true);
     }
+
+    [Fact]
+    public void Completion_preserves_original_snapshot_and_exact_revised_lines_for_retry()
+    {
+        var day = new DateOnly(2026, 12, 8);
+        var original = new NativeCorrectionDraftLine("line", "medicine", "Medicine", 10m, 5m, 0m, 0m);
+        var draft = new NativeCorrectionDraft("order", "PO-COR-test", "location", 50m, [original]);
+        var revised = original with { Quantity = 8m, Cost = 6m, Discount = 2m,
+            ExpiresAt = day.AddYears(1), SalePrice = 9m };
+        var command = NativePurchaseCommand.CompleteCorrection("tenant", "1", Revision, Key,
+            day, draft, [revised], day.AddDays(30), DateTimeOffset.UtcNow);
+        using var document = JsonDocument.Parse(command.Event.PayloadJson);
+        var root = document.RootElement;
+        Assert.Equal("purchase.correction.complete.v1", command.Event.EventType);
+        Assert.Equal("location", root.GetProperty("stock_location_id").GetString());
+        Assert.Equal("10.0000", root.GetProperty("expected_lines")[0].GetProperty("ordered_quantity").GetString());
+        Assert.Equal("8.0000", root.GetProperty("lines")[0].GetProperty("ordered_quantity").GetString());
+        Assert.Equal("6.0000", root.GetProperty("lines")[0].GetProperty("unit_cost").GetString());
+        Assert.Equal(JsonValueKind.Null, root.GetProperty("lines")[0].GetProperty("batch_number").ValueKind);
+        Assert.Equal(command.Event.PayloadJson, NativePurchaseCommand.Restore(command.Event).Event.PayloadJson);
+        Assert.Throws<ArgumentException>(() => NativePurchaseCommand.CompleteCorrection(
+            "tenant", "1", Revision, Key, day, draft, [revised, revised], day, DateTimeOffset.UtcNow));
+        Assert.Throws<ArgumentException>(() => NativePurchaseCommand.CompleteCorrection(
+            "tenant", "1", Revision, Key, day, draft, [revised], day.AddDays(-1), DateTimeOffset.UtcNow));
+    }
 }
