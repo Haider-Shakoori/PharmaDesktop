@@ -746,6 +746,57 @@
                                             </DataGrid.Columns>
                                         </DataGrid>
                                         <Separator Margin="0,12,0,10" />
+                                        <TextBlock Text="{Binding CorrectionTitle}" Style="{StaticResource PoSectionTitle}" />
+                                        <TextBlock Text="{Binding CorrectionHint}" Style="{StaticResource PoHint}" Margin="0,4,0,8" />
+                                        <TextBlock Text="{Binding CorrectionReasonLabel}" Style="{StaticResource PoLabel}" />
+                                        <TextBox Text="{Binding CorrectionReason, UpdateSourceTrigger=PropertyChanged}" MaxLength="255" Margin="0,4,0,8" />
+                                        <CheckBox Content="{Binding CorrectionDraftLabel}" IsChecked="{Binding CreateCorrectionDraft}" Margin="0,0,0,8" />
+                                        <CheckBox Content="{Binding CorrectionConfirmLabel}" IsChecked="{Binding ConfirmCorrection}" Margin="0,0,0,8" />
+                                        <Button Content="{Binding CorrectionReverseLabel}" Command="{Binding ReversePostedPurchaseCommand}"
+                                                Style="{StaticResource PoSecondaryButton}" Margin="0,0,0,8" />
+                                        <Button Content="{Binding CorrectionEditLabel}" Command="{Binding LoadCorrectionDraftCommand}"
+                                                Style="{StaticResource PoSecondaryButton}" Margin="0,0,0,8" />
+                                        <StackPanel>
+                                            <StackPanel.Style>
+                                                <Style TargetType="StackPanel">
+                                                    <Setter Property="Visibility" Value="Collapsed" />
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding HasCorrectionDraft}" Value="True">
+                                                            <Setter Property="Visibility" Value="Visible" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </StackPanel.Style>
+                                            <ComboBox ItemsSource="{Binding MedicineReferences}" SelectedItem="{Binding CorrectionMedicine}"
+                                                      DisplayMemberPath="BrandName" Margin="0,0,0,6" />
+                                            <Button Content="{Binding CorrectionAddLabel}" Command="{Binding AddCorrectionLineCommand}"
+                                                    Style="{StaticResource PoSecondaryButton}" Margin="0,0,0,8" />
+                                            <ItemsControl ItemsSource="{Binding CorrectionLines}">
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate>
+                                                        <Border BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" Padding="8" Margin="0,0,0,6">
+                                                            <StackPanel>
+                                                                <TextBlock Text="{Binding Medicine}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                                                <TextBlock Text="{Binding DataContext.CorrectionQuantityLabel, RelativeSource={RelativeSource AncestorType=UserControl}}" />
+                                                                <TextBox Text="{Binding Quantity, UpdateSourceTrigger=PropertyChanged}" />
+                                                                <TextBlock Text="{Binding DataContext.CorrectionCostLabel, RelativeSource={RelativeSource AncestorType=UserControl}}" />
+                                                                <TextBox Text="{Binding Cost, UpdateSourceTrigger=PropertyChanged}" />
+                                                                <TextBlock Text="{Binding DataContext.CorrectionDiscountLabel, RelativeSource={RelativeSource AncestorType=UserControl}}" />
+                                                                <TextBox Text="{Binding Discount, UpdateSourceTrigger=PropertyChanged}" />
+                                                                <TextBlock Text="{Binding DataContext.CorrectionLandedLabel, RelativeSource={RelativeSource AncestorType=UserControl}}" />
+                                                                <TextBox Text="{Binding Landed, UpdateSourceTrigger=PropertyChanged}" />
+                                                                <Button Content="{Binding DataContext.CorrectionRemoveLabel, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                                        Command="{Binding DataContext.RemoveCorrectionLineCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                                        CommandParameter="{Binding}" Style="{StaticResource PoSecondaryButton}" Margin="0,6,0,0" />
+                                                            </StackPanel>
+                                                        </Border>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                            <Button Content="{Binding CorrectionSaveLabel}" Command="{Binding SaveCorrectionDraftCommand}"
+                                                    Style="{StaticResource PoPrimaryButton}" Margin="0,0,0,8" />
+                                        </StackPanel>
+                                        <Separator Margin="0,8,0,8" />
                                         <TextBlock Text="{Binding ReturnTitle}" Style="{StaticResource PoSectionTitle}" />
                                         <TextBlock Text="{Binding ReturnHint}" Style="{StaticResource PoHint}" Margin="0,4,0,8" />
                                         <Button Content="{Binding ReturnLoadLabel}" Command="{Binding LoadReturnCandidatesCommand}"

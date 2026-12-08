@@ -149,6 +149,11 @@ public sealed partial class PurchasingViewModel : ObservableObject
         LoadReturnCandidatesCommand = new AsyncRelayCommand(LoadReturnCandidatesAsync, CanLoadReturnCandidates);
         PreviewSupplierReturnCommand = new AsyncRelayCommand(PreviewSupplierReturnAsync, CanPreviewSupplierReturn);
         PostSupplierReturnCommand = new AsyncRelayCommand(PostSupplierReturnAsync, CanPostSupplierReturn);
+        ReversePostedPurchaseCommand = new AsyncRelayCommand(ReversePostedPurchaseAsync, CanReversePostedPurchase);
+        LoadCorrectionDraftCommand = new AsyncRelayCommand(LoadCorrectionDraftAsync, CanLoadCorrectionDraft);
+        SaveCorrectionDraftCommand = new AsyncRelayCommand(SaveCorrectionDraftAsync, CanSaveCorrectionDraft);
+        AddCorrectionLineCommand = new RelayCommand(AddCorrectionLine, () => !IsBusy && HasCorrectionDraft && CorrectionMedicine is not null);
+        RemoveCorrectionLineCommand = new RelayCommand<CorrectionLine>(RemoveCorrectionLine, line => !IsBusy && HasCorrectionDraft && line is not null);
     }
 
     public ObservableCollection<SupplierListItem> Suppliers { get; } = new();
@@ -299,6 +304,7 @@ public sealed partial class PurchasingViewModel : ObservableObject
     {
         _language = language;
         NotifyReturnLanguage();
+        NotifyCorrectionLanguage();
         OnPropertyChanged(nameof(Title));
         OnPropertyChanged(nameof(Subtitle));
         OnPropertyChanged(nameof(SupplierEyebrow));
@@ -392,6 +398,7 @@ public sealed partial class PurchasingViewModel : ObservableObject
     partial void OnSelectedOrderChanged(PurchaseOrderListItem? value)
     {
         ResetReturnSelection();
+        ResetCorrectionSelection();
         if (value is null)
         {
             SelectedOrderDetail = null;
@@ -1281,6 +1288,7 @@ public sealed partial class PurchasingViewModel : ObservableObject
         CreateInvoiceCommand.NotifyCanExecuteChanged();
         RecordPaymentCommand.NotifyCanExecuteChanged();
         NotifyReturnCommands();
+        NotifyCorrectionCommands();
     }
 
     private static DateOnly ParseRequiredDate(string value, string field)
