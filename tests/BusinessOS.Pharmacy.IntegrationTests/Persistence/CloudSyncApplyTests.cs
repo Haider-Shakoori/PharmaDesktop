@@ -56,6 +56,63 @@ public sealed class CloudSyncApplyTests
         finally { SqliteConnection.ClearAllPools(); DeleteTemporaryRoot(root); }
     }
 
+    [Fact]
+    public async Task Pending_reference_order_is_preserved_and_terminal_sales_are_not_repaired_automatically()
+    {
+        var root = CreateTemporaryRoot();
+        try
+        {
+            await using var provider = BuildProvider(root);
+            await provider.GetRequiredService<ILocalDatabaseInitializer>().InitializeAsync("tenant-sync-apply");
+            var paths = new ApplicationPaths(root);
+            var now = DateTimeOffset.UtcNow;
+            await using (var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = paths.DatabasePath }.ToString()))
+            {
+                await db.OpenAsync();
+                foreach (var item in new[] {
+                    (Key: "sale", Event: "sale.completed", Status: "pending", Actor: "sync-user", Attempts: 0, Error: ""),
+                    ("adjustment", "inventory.adjusted", "pending", "sync-user", 0, ""),
+                    ("receipt", "goods.receipt.posted", "pending", "sync-user", 0, ""),
+                    ("customer", "customer.upsert", "pending", "sync-user", 0, ""),
+                    ("medicine", "medicine.upsert", "pending", "sync-user", 0, ""),
+                    ("dismissed", "sale.completed", "dismissed", "sync-user", 3, "reference_missing"),
+                    ("terminal", "sale.completed", "conflict", "sync-user", 3, "reference_missing"),
+                    ("other-cashier", "sale.completed", "pending", "other-user", 1, "reference_missing")
+                })
+                {
+                    await using var command = db.CreateCommand();
+                    command.CommandText = """
+                        INSERT INTO cloud_sync_outbox
+                        (id,tenant_id,actor_user_id,event_type,idempotency_key,payload_json,status,attempt_count,last_error_code,created_at,updated_at)
+                        VALUES ($id,'tenant-sync-apply',$actor,$event,$key,'{}',$status,$attempts,$error,$time,$time)
+                        """;
+                    command.Parameters.AddWithValue("$id", Guid.NewGuid().ToString());
+                    command.Parameters.AddWithValue("$actor", item.Item4);
+                    command.Parameters.AddWithValue("$event", item.Item2);
+                    command.Parameters.AddWithValue("$key", item.Item1);
+                    command.Parameters.AddWithValue("$status", item.Item3);
+                    command.Parameters.AddWithValue("$attempts", item.Item5);
+                    command.Parameters.AddWithValue("$error", item.Item6);
+                    command.Parameters.AddWithValue("$time", now);
+                    await command.ExecuteNonQueryAsync();
+                }
+            }
+            var sync = provider.GetRequiredService<ICloudSyncStore>();
+            Assert.Equal(0, await sync.RepairReferenceConflictsAsync("tenant-sync-apply", "sync-user"));
+            var pending = await sync.GetPendingAsync("tenant-sync-apply", "sync-user", 20, now);
+            Assert.Equal(new[] { "medicine", "customer", "receipt", "adjustment", "sale" }, pending.Select(x => x.IdempotencyKey));
+            Assert.False(await sync.RetryConflictAsync("tenant-sync-apply", "dismissed"));
+            var terminal = Assert.Single(await sync.GetConflictsAsync("tenant-sync-apply", 20));
+            Assert.Equal("terminal", terminal.IdempotencyKey);
+            Assert.Equal(3, terminal.AttemptCount);
+            Assert.True(await sync.RetryConflictAsync("tenant-sync-apply", "terminal"));
+            var retry = Assert.Single((await sync.GetPendingAsync("tenant-sync-apply", "sync-user", 20, now)).Where(x => x.IdempotencyKey == "terminal"));
+            Assert.Equal(0, retry.AttemptCount);
+            Assert.Equal("{}", retry.PayloadJson);
+        }
+        finally { SqliteConnection.ClearAllPools(); DeleteTemporaryRoot(root); }
+    }
+
     private sealed class TestStandaloneGuard : IStandaloneWriteGuard
     {
         public bool Allowed { get; set; }
