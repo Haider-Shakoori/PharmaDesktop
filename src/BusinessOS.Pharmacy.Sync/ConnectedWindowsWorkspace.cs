@@ -135,6 +135,9 @@ public sealed class ConnectedWindowsWorkspace(ConnectedWindowsSession session, C
         IReadOnlyList<(string LineId, decimal Quantity)> lines, CancellationToken ct = default) =>
         ReadPurchaseAsync((scope, token) => transport.ReadSaleReturnQuoteAsync(scope, location, source, lines, token), ct);
 
+    public Task<ConnectedAdministration> ReadAdministrationAsync(string location, CancellationToken ct = default) =>
+        ReadPurchaseAsync((scope, token) => transport.ReadAdministrationAsync(scope, location, token), ct);
+
     public Task<ConnectedDetailedReport> ReadDetailedReportAsync(string location, string kind, DateOnly from, DateOnly to,
         string? after = null, CancellationToken ct = default) =>
         ReadPurchaseAsync((scope, token) => transport.ReadDetailedReportAsync(scope, location, kind, from, to, after, token), ct);
