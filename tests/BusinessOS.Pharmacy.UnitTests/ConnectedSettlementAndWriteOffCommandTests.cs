@@ -78,4 +78,40 @@ public sealed class ConnectedSettlementAndWriteOffCommandTests
         Assert.Throws<ArgumentException>(() => NativePurchaseCommand.WriteOff("tenant-a", "7", Revision,
             Guid.NewGuid(), "location-a", batch, Day, "Expired stock", Created));
     }
+
+    [Fact]
+    public void Sale_return_preserves_confirmed_original_lines_and_refunds()
+    {
+        var command = NativePurchaseCommand.SaleReturn("tenant-a", "7", Revision, Guid.NewGuid(), Day,
+            "location-a", "sale-a", 3m, 10m, new[] { ("line-a", 1m) },
+            new[] { ("credit", 3m), ("cash", 7m) }, "Customer return", Created);
+        var restored = NativePurchaseCommand.Restore(command.Event);
+        Assert.Equal("mobile.branch.sale.return", restored.Event.EventType);
+        Assert.Equal(command.Event.PayloadJson, restored.Event.PayloadJson);
+        using var json = JsonDocument.Parse(restored.Event.PayloadJson);
+        Assert.Equal("10.0000", json.RootElement.GetProperty("expected_return_total").GetString());
+        Assert.Equal("3.0000", json.RootElement.GetProperty("expected_due").GetString());
+        Assert.Throws<ArgumentException>(() => NativePurchaseCommand.SaleReturn("tenant-a", "7", Revision, Guid.NewGuid(), Day,
+            "location-a", "sale-a", 3m, 10m, new[] { ("line-a", 1m) },
+            new[] { ("cash", 9m) }, "Customer return", Created));
+    }
+
+    [Fact]
+    public void Transfer_commands_preserve_endpoint_and_reject_invalid_action_quantities()
+    {
+        var request = NativePurchaseCommand.TransferRequest("tenant-a", "7", Revision, Guid.NewGuid(),
+            "location-a", "location-b", new[] { ("batch-a", 2m) }, null, Created);
+        var restored = NativePurchaseCommand.Restore(request.Event);
+        Assert.Equal("connected.branch.transfer.request.v1", restored.Event.EventType);
+        Assert.Equal(request.Event.PayloadJson, restored.Event.PayloadJson);
+        using var json = JsonDocument.Parse(restored.Event.PayloadJson);
+        Assert.Equal("location-b", json.RootElement.GetProperty("destination_location_id").GetString());
+        var receive = NativePurchaseCommand.TransferTransition("tenant-a", "7", Revision, Guid.NewGuid(),
+            "location-b", "transfer-a", "receive", new[] { ("line-a", 2m) }, Created);
+        Assert.Equal("connected.branch.transfer.transition.v1", NativePurchaseCommand.Restore(receive.Event).Event.EventType);
+        Assert.Throws<ArgumentException>(() => NativePurchaseCommand.TransferRequest("tenant-a", "7", Revision, Guid.NewGuid(),
+            "location-a", "location-a", new[] { ("batch-a", 2m) }, null, Created));
+        Assert.Throws<ArgumentException>(() => NativePurchaseCommand.TransferTransition("tenant-a", "7", Revision, Guid.NewGuid(),
+            "location-a", "transfer-a", "dispatch", new[] { ("line-a", 2m) }, Created));
+    }
 }
