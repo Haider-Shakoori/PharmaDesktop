@@ -24,12 +24,16 @@ public sealed class WindowsReleaseVerificationState(string trustedStateDirectory
             throw new CryptographicException("Unsupported release channel.");
 
         Directory.CreateDirectory(_root);
-        var state = Path.Combine(_root, "release-" + channel + ".dpapi");
+        var edition = verifier.Edition;
+        if (edition is not (null or "legacy_offline" or "connected_online"))
+            throw new CryptographicException("Unsupported release edition.");
+        var state = Path.Combine(_root, "release-" + (edition is null ? "" : edition + "-") + channel + ".dpapi");
         var lockPath = state + ".lock";
         // Lock across processes until verification and atomic state write finish.
         // Concurrent attempts fail closed instead of racing the version floor.
         using var gate = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-        var entropy = Encoding.UTF8.GetBytes("darmaltoon.release.accepted.v1.windows." + channel);
+        var entropy = Encoding.UTF8.GetBytes(edition is null ? "darmaltoon.release.accepted.v1.windows." + channel :
+            "darmaltoon.release.accepted.v2.windows." + edition + "." + channel);
         VerifiedReleaseIdentity? known = null;
         if (File.Exists(state))
         {
