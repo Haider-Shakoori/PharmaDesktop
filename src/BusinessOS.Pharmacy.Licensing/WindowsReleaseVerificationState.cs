@@ -16,40 +16,55 @@ public sealed class WindowsReleaseVerificationState(string trustedStateDirectory
 {
     private readonly string _root = Path.GetFullPath(trustedStateDirectory);
 
-    public async Task<VerifiedReleaseIdentity> VerifyAndRememberAsync(
-        byte[] manifest, byte[] signature, FileStream artifact, string channel,
-        string expectedVersion, string minimumVersion, CancellationToken ct = default)
+    /// <summary>Validate discovery against existing accepted state without changing its version.</summary>
+    public (string Name, long Size, string Sha256) ReviewMetadata(
+        byte[] manifest, byte[] signature, string channel, string version, string minimumVersion)
+    {
+        var (state, entropy) = StateTarget(channel);
+        using var gate = new FileStream(state + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        var known = ReadKnown(state, entropy);
+        return verifier.VerifyMetadata(manifest, signature, channel, version, minimumVersion, known);
+    }
+
+    private (string State, byte[] Entropy) StateTarget(string channel)
     {
         if (channel is not ("stable" or "beta" or "internal"))
             throw new CryptographicException("Unsupported release channel.");
-
         Directory.CreateDirectory(_root);
         var edition = verifier.Edition;
         if (edition is not (null or "legacy_offline" or "connected_online"))
             throw new CryptographicException("Unsupported release edition.");
         var state = Path.Combine(_root, "release-" + (edition is null ? "" : edition + "-") + channel + ".dpapi");
-        var lockPath = state + ".lock";
-        // Lock across processes until verification and atomic state write finish.
-        // Concurrent attempts fail closed instead of racing the version floor.
-        using var gate = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         var entropy = Encoding.UTF8.GetBytes(edition is null ? "darmaltoon.release.accepted.v1.windows." + channel :
             "darmaltoon.release.accepted.v2.windows." + edition + "." + channel);
-        VerifiedReleaseIdentity? known = null;
-        if (File.Exists(state))
+        return (state, entropy);
+    }
+
+    private static VerifiedReleaseIdentity? ReadKnown(string state, byte[] entropy)
+    {
+        if (!File.Exists(state)) return null;
+        using var input = new FileStream(state, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (input.Length is < 1 or > 8192)
+            throw new CryptographicException("Invalid stored release identity.");
+        var encrypted = new byte[(int)input.Length];
+        input.ReadExactly(encrypted);
+        var plaintext = ProtectedData.Unprotect(encrypted, entropy, DataProtectionScope.CurrentUser);
+        try
         {
-            using var input = new FileStream(state, FileMode.Open, FileAccess.Read, FileShare.Read);
-            if (input.Length is < 1 or > 8192)
-                throw new CryptographicException("Invalid stored release identity.");
-            var encrypted = new byte[(int)input.Length];
-            await input.ReadExactlyAsync(encrypted, ct);
-            var plaintext = ProtectedData.Unprotect(encrypted, entropy, DataProtectionScope.CurrentUser);
-            try
-            {
-                known = JsonSerializer.Deserialize<VerifiedReleaseIdentity>(plaintext)
-                    ?? throw new CryptographicException("Missing stored release identity.");
-            }
-            finally { CryptographicOperations.ZeroMemory(plaintext); }
+            return JsonSerializer.Deserialize<VerifiedReleaseIdentity>(plaintext)
+                ?? throw new CryptographicException("Missing stored release identity.");
         }
+        finally { CryptographicOperations.ZeroMemory(plaintext); }
+    }
+
+    public async Task<VerifiedReleaseIdentity> VerifyAndRememberAsync(
+        byte[] manifest, byte[] signature, FileStream artifact, string channel,
+        string expectedVersion, string minimumVersion, CancellationToken ct = default)
+    {
+        var (state, entropy) = StateTarget(channel);
+        // Serialize verification and the accepted-state write across processes.
+        using var gate = new FileStream(state + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        var known = ReadKnown(state, entropy);
 
         var accepted = await verifier.VerifyAsync(manifest, signature, artifact, channel, expectedVersion, minimumVersion, known, ct);
         var document = JsonSerializer.SerializeToUtf8Bytes(accepted);
