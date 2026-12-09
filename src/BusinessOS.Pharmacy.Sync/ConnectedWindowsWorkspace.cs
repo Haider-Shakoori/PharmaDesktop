@@ -128,6 +128,16 @@ public sealed class ConnectedWindowsWorkspace(ConnectedWindowsSession session, C
     public Task<ConnectedPosCustomers> SearchPosCustomersAsync(string location, string search, CancellationToken ct = default) =>
         ReadPurchaseAsync((scope, token) => transport.ReadPosCustomersAsync(scope, location, search, token), ct);
 
+    public Task<ConnectedSaleReturnSource> ReadSaleReturnSourceAsync(string location, string number, CancellationToken ct = default) =>
+        ReadPurchaseAsync((scope, token) => transport.ReadSaleReturnSourceAsync(scope, location, number, token), ct);
+
+    public Task<ConnectedSaleReturnQuote> ReadSaleReturnQuoteAsync(string location, ConnectedSaleReturnSource source,
+        IReadOnlyList<(string LineId, decimal Quantity)> lines, CancellationToken ct = default) =>
+        ReadPurchaseAsync((scope, token) => transport.ReadSaleReturnQuoteAsync(scope, location, source, lines, token), ct);
+
+    public Task<ConnectedTransferSnapshot> ReadTransfersAsync(string location, CancellationToken ct = default) =>
+        ReadPurchaseAsync((scope, token) => transport.ReadTransfersAsync(scope, location, token), ct);
+
     public Task<ConnectedSettlementChoices> SearchSettlementChoicesAsync(string location, string kind, string search, CancellationToken ct = default) =>
         ReadPurchaseAsync((scope, token) => transport.ReadSettlementChoicesAsync(scope, location, kind, search, token), ct);
 
