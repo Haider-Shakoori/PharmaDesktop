@@ -370,6 +370,22 @@ public sealed partial class CloudSyncClient : ICloudSyncTransport, IBranchCloudS
         ReadConnectedDataAsync(token, "/api/v2/desktop/pos/customers?branch_id=" + Uri.EscapeDataString(scope.BranchId) +
             "&stock_location_id=" + Uri.EscapeDataString(location) + "&q=" + Uri.EscapeDataString(search), scope.Revision, ct);
 
+    internal Task<JsonElement> ReadSaleReturnSourceAsync(string token, BranchSyncScope scope, string location, string number, CancellationToken ct) =>
+        ReadConnectedDataAsync(token, "/api/v2/desktop/sales/returns/sources?branch_id=" + Uri.EscapeDataString(scope.BranchId) +
+            "&stock_location_id=" + Uri.EscapeDataString(location) + "&sale_number=" + Uri.EscapeDataString(number), scope.Revision, ct);
+
+    internal Task<JsonElement> ReadSaleReturnQuoteAsync(string token, BranchSyncScope scope, string location, ConnectedSaleReturnSource source,
+        IReadOnlyList<(string LineId, decimal Quantity)> lines, CancellationToken ct) =>
+        ReadConnectedDataAsync(token, "/api/v2/desktop/sales/returns/quote", scope.Revision, ct, new
+        {
+            branch_id = scope.BranchId, stock_location_id = location, sale_id = source.SaleId,
+            lines = lines.Select(x => new { sale_line_id = x.LineId, quantity = x.Quantity.ToString("0.0000", System.Globalization.CultureInfo.InvariantCulture) }).ToArray()
+        });
+
+    internal Task<JsonElement> ReadTransfersAsync(string token, BranchSyncScope scope, string location, CancellationToken ct) =>
+        ReadConnectedDataAsync(token, "/api/v2/desktop/transfers/workspace?branch_id=" + Uri.EscapeDataString(scope.BranchId) +
+            "&stock_location_id=" + Uri.EscapeDataString(location), scope.Revision, ct);
+
     internal Task<JsonElement> ReadConnectedSettlementChoicesAsync(string token, BranchSyncScope scope, string location, string kind, string search, CancellationToken ct) =>
         ReadConnectedDataAsync(token, "/api/v2/desktop/settlements/choices?branch_id=" + Uri.EscapeDataString(scope.BranchId) +
             "&stock_location_id=" + Uri.EscapeDataString(location) + "&kind=" + Uri.EscapeDataString(kind) + "&q=" + Uri.EscapeDataString(search), scope.Revision, ct);
