@@ -26,10 +26,11 @@ internal static class ConnectedDetailedReportForm
         var load = new Button { Content = t("Load first page", "دریافت صفحه اول", "لومړۍ پاڼه راوړئ") };
         var next = new Button { Content = t("Next page", "صفحه بعد", "بله پاڼه"), IsEnabled = false };
         var export = new Button { Content = t("Export current page (CSV)", "صدور صفحه فعلی (CSV)", "اوسنۍ پاڼه صادر کړئ (CSV)"), IsEnabled = false };
+        var exportAll = new Button { Content = t("Export entire period (CSV)", "صدور تمام دوره (CSV)", "ټوله موده صادر کړئ (CSV)"), IsEnabled = false };
         var grid = new DataGrid { Height = 320, AutoGenerateColumns = true, IsReadOnly = true, CanUserAddRows = false, CanUserDeleteRows = false };
         var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
         foreach (var element in new UIElement[] { kind, new TextBlock { Text = t("From", "از", "له") }, from,
-            new TextBlock { Text = t("To", "تا", "تر") }, to, load, grid, next, export,
+            new TextBlock { Text = t("To", "تا", "تر") }, to, load, grid, next, export, exportAll,
             new TextBlock { Text = t("Paid and outstanding amounts are current recorded values. Stock movement dates use recorded timestamps.",
                 "مبالغ پرداخت و باقی‌مانده مقادیر ثبت‌شده فعلی هستند؛ تاریخ حرکات موجودی مطابق زمان ثبت است.",
                 "ورکړل شوې او پاتې پیسې اوسني ثبت شوي ارزښتونه دي؛ د زېرمې حرکتونه د ثبت وخت کاروي."), TextWrapping = TextWrapping.Wrap }, status }) panel.Children.Add(element);
@@ -41,12 +42,12 @@ internal static class ConnectedDetailedReportForm
             current = null;
             pageStart = null;
             grid.ItemsSource = null;
-            next.IsEnabled = export.IsEnabled = false;
+            next.IsEnabled = export.IsEnabled = exportAll.IsEnabled = false;
         }
         void Update()
         {
             next.IsEnabled = !busy && current?.NextCursor is not null;
-            export.IsEnabled = !busy && current is not null;
+            export.IsEnabled = exportAll.IsEnabled = !busy && current is not null;
         }
         from.SelectedDateChanged += (_, _) => Clear();
         to.SelectedDateChanged += (_, _) => Clear();
@@ -103,6 +104,54 @@ internal static class ConnectedDetailedReportForm
             }
             catch { Clear(); status.Text = t("Export unavailable.", "صدور ممکن نیست.", "صادرول ممکن نه دي."); }
             finally { busy = false; panel.IsEnabled = true; Update(); }
+        };
+        exportAll.Click += async (_, _) =>
+        {
+            if (busy || current is not ConnectedDetailedReport original) return;
+            busy = true;
+            panel.IsEnabled = false;
+            string? temporary = null;
+            try
+            {
+                var picker = new Microsoft.Win32.SaveFileDialog { Filter = "CSV (*.csv)|*.csv", DefaultExt = ".csv",
+                    FileName = $"{original.Kind}-{original.From:yyyy-MM-dd}-to-{original.To:yyyy-MM-dd}.csv" };
+                if (picker.ShowDialog(window) != true) return;
+                temporary = Path.Combine(Path.GetDirectoryName(picker.FileName)!, "." + Guid.NewGuid().ToString("N") + ".tmp");
+                var count = 0;
+                string? cursor = null;
+                using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                using (var writer = new StreamWriter(stream, new UTF8Encoding(true)))
+                {
+                    await writer.WriteLineAsync(string.Join(",", original.Columns.Select(Csv)));
+                    do
+                    {
+                        var page = await workspace.ReadDetailedReportAsync(location, original.Kind, original.From, original.To, cursor);
+                        if (!page.Columns.SequenceEqual(original.Columns) || count + page.Rows.Count > 100000)
+                            throw new InvalidOperationException("Export limit exceeded; choose a shorter period.");
+                        foreach (var row in page.Rows) await writer.WriteLineAsync(string.Join(",", row.Select(Csv)));
+                        count += page.Rows.Count;
+                        cursor = page.NextCursor;
+                        status.Text = t("Rows prepared: ", "اقلام آماده: ", "چمتو شوي توکي: ") + count.ToString(CultureInfo.InvariantCulture);
+                    } while (cursor is not null);
+                }
+                File.Move(temporary, picker.FileName, overwrite: true);
+                temporary = null;
+                status.Text = t("Period exported. Rows: ", "دوره صادر شد. اقلام: ", "موده صادر شوه. توکي: ") + count.ToString(CultureInfo.InvariantCulture);
+            }
+            catch
+            {
+                Clear();
+                status.Text = t("Export failed or limit exceeded. Choose a shorter period and check access.",
+                    "صدور ناموفق بود یا از حد گذشت. دوره کوتاه‌تر و دسترسی را بررسی کنید.",
+                    "صادرول ناکام یا له حده ډېر شول. لنډه موده او لاسرسی وګورئ.");
+            }
+            finally
+            {
+                if (temporary is not null) { try { File.Delete(temporary); } catch { } }
+                busy = false;
+                panel.IsEnabled = true;
+                Update();
+            }
         };
         window.Closing += (_, e) => { if (busy) e.Cancel = true; };
         window.ShowDialog();
