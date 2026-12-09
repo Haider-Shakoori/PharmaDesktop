@@ -38,7 +38,7 @@ public sealed class WindowsConnectedActivationStore
         var next = _verifier.ReadConnectedLease(token, key);
         var prior = Read(key);
         if (prior is not null &&
-            (next.TenantId != prior.Lease.TenantId || next.SubscriptionId != prior.Lease.SubscriptionId ||
+            (next.ExplicitOnline != prior.Lease.ExplicitOnline || next.TenantId != prior.Lease.TenantId || next.SubscriptionId != prior.Lease.SubscriptionId ||
              next.ActivationId != prior.Lease.ActivationId || next.LicenseId != prior.Lease.LicenseId ||
              next.LicenseVersion != prior.Lease.LicenseVersion || next.Revision < prior.Lease.Revision || next.Edition != prior.Lease.Edition ||
              next.Fingerprint != prior.Lease.Fingerprint || next.IssuedAt < prior.Lease.IssuedAt ||
