@@ -18,6 +18,9 @@ internal static class ConnectedStockPreview
         window.Content = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         var locations = new ComboBox { ItemsSource = scope.LocationIds, SelectedIndex = scope.LocationIds.Count == 1 ? 0 : -1 };
         var query = new TextBox { MaxLength = 120 };
+        var customerPayment = new Button { Content = t("Record customer payment", "ثبت پرداخت مشتری", "د پېرودونکي تادیه ثبت کړئ") };
+        var supplierPayment = new Button { Content = t("Record supplier payment", "ثبت پرداخت عرضه‌کننده", "د عرضه کوونکي تادیه ثبت کړئ") };
+        var writeOff = new Button { Content = t("Write off selected expired batch", "حذف بچ منقضی", "پای ته رسېدلې بسته حذف کړئ") };
         var receive = new Button { Content = t("New received purchase", "خرید جدید دریافت‌شده", "نوی ترلاسه شوی پېرود") };
         var refresh = new Button { Content = t("Load current records", "دریافت معلومات فعلی", "اوسني معلومات راوړئ") };
         var stock = new DataGrid { Height = 210, IsReadOnly = true, AutoGenerateColumns = false, CanUserAddRows = false, CanUserDeleteRows = false };
@@ -64,10 +67,10 @@ internal static class ConnectedStockPreview
         foreach (var control in new UIElement[] {
             new TextBlock { Text = online ? t("Online transactions require explicit current server authorization.", "معاملات آنلاین نیازمند اجازه فعلی سرور است.", "آنلاین معاملې د سرور اوسنۍ اجازه غواړي.") : t("Disposable server only. Return transactions require explicit server authorization.", "فقط سرور آزمایشی؛ برگشت خرید نیازمند اجازه سرور است.", "یوازې ازمایښتي سرور؛ بېرته ورکړه د سرور اجازه غواړي."), TextWrapping = TextWrapping.Wrap },
             new TextBlock { Text = t("Stock location", "محل ذخیره", "د زېرمې ځای") }, locations,
-            new TextBlock { Text = t("Search medicine, batch or invoice number", "جستجوی دوا، بچ یا شماره بل", "درمل، بسته یا بل ولټوئ") }, query, refresh, receive,
+            new TextBlock { Text = t("Search medicine, batch or invoice number", "جستجوی دوا، بچ یا شماره بل", "درمل، بسته یا بل ولټوئ") }, query, refresh, receive, customerPayment, supplierPayment,
             new TextBlock { Text = t("Inventory batches", "بچ‌های موجودی", "د زېرمې بستې") }, stock,
             new TextBlock { Text = t("Quantity change (+/-)", "تغییر تعداد (+/-)", "د مقدار بدلون (+/-)") }, delta, adjustCode,
-            new TextBlock { Text = t("Adjustment reason", "دلیل تعدیل", "د سمون دلیل") }, adjustReason, adjust, retryAdjustment,
+            new TextBlock { Text = t("Adjustment reason", "دلیل تعدیل", "د سمون دلیل") }, adjustReason, adjust, writeOff, retryAdjustment,
             new TextBlock { Text = t("Supplier invoices", "بل‌های عرضه‌کننده", "د عرضه کوونکي بلونه") }, invoices, returnButton, sources,
             new TextBlock { Text = t("Return quantity", "تعداد برگشت", "د بېرته ورکړې مقدار") }, quantity, landed,
             new TextBlock { Text = t("Reason", "دلیل", "دلیل") }, reason,
@@ -104,6 +107,12 @@ internal static class ConnectedStockPreview
         void Update()
         {
             refresh.IsEnabled = valid && !busy && locations.SelectedItem is string;
+            customerPayment.IsEnabled = valid && inspected && !busy && !pending && !adjustmentPending && locations.SelectedItem is string && snapshot?.CustomerSettlementEnabled == true;
+            supplierPayment.IsEnabled = valid && inspected && !busy && !pending && !adjustmentPending && locations.SelectedItem is string && snapshot?.SupplierSettlementEnabled == true;
+            writeOff.IsEnabled = valid && inspected && !busy && !pending && !adjustmentPending && snapshot?.WriteOffEnabled == true &&
+                stock.SelectedItem is ConnectedStockBatch { Available: > 0, Status: not "recalled" } batch &&
+                DateOnly.TryParseExact(batch.ExpiresAt, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var expiryDay) &&
+                expiryDay < snapshot.BusinessDate;
             receive.IsEnabled = valid && inspected && !busy && !pending && !adjustmentPending && locations.SelectedItem is string && snapshot?.CanManagePurchases == true;
             returnButton.IsEnabled = valid && inspected && !busy && !pending && snapshot?.PurchaseWriteEnabled == true && invoices.SelectedItem is ConnectedPurchaseInvoice;
             post.IsEnabled = valid && inspected && !busy && !pending && selectedInvoice is not null && sources.SelectedItem is ConnectedReturnSource;
@@ -159,6 +168,30 @@ internal static class ConnectedStockPreview
                 (!snapshot.CanAdjust ? t("Inventory access unavailable. ", "دسترسی موجودی موجود نیست. ", "زېرمه ته لاسرسی نشته. ") : "") +
                 (!snapshot.CanManagePurchases ? t("Purchasing access unavailable. ", "دسترسی خرید موجود نیست. ", "پېرود ته لاسرسی نشته. ") : "") +
                 (snapshot.BatchesHasMore || snapshot.InvoicesHasMore ? t("Refine search to view more records.", "جستجو را دقیق‌تر کنید.", "لټون دقیق کړئ.") : "");
+        });
+        async Task PaymentAsync(bool supplier)
+        {
+            if (pending || adjustmentPending || locations.SelectedItem is not string location || snapshot is null ||
+                !(supplier ? snapshot.SupplierSettlementEnabled : snapshot.CustomerSettlementEnabled)) return;
+            await SettlementAsync(window, workspace, journal, scope, location, snapshot.BusinessDate, supplier, t);
+            Clear();
+            await InspectAsync();
+        }
+        customerPayment.Click += async (_, _) => await RunAsync(() => PaymentAsync(false));
+        supplierPayment.Click += async (_, _) => await RunAsync(() => PaymentAsync(true));
+        writeOff.Click += async (_, _) => await RunAsync(async () =>
+        {
+            if (pending || adjustmentPending || snapshot?.WriteOffEnabled != true ||
+                stock.SelectedItem is not ConnectedStockBatch batch || locations.SelectedItem is not string location ||
+                !DateOnly.TryParseExact(batch.ExpiresAt, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var expiryDay) ||
+                expiryDay >= snapshot.BusinessDate || string.IsNullOrWhiteSpace(adjustReason.Text)) return;
+            var command = NativePurchaseCommand.WriteOff(scope.TenantId, scope.UserId, scope.Revision, Guid.NewGuid(), location, batch, adjustReason.Text, DateTimeOffset.UtcNow);
+            if (MessageBox.Show(window, t("Write off all remaining expired stock? ", "تمام موجودی منقضی حذف شود؟ ", "ټوله پاتې تاریخ تېره زېرمه حذف شي؟ ") +
+                $"{batch.Medicine} · {batch.BatchNumber} · {batch.Available:0.####}", window.Title, MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
+            var result = await journal.SubmitAsync(command.Event);
+            Clear();
+            await InspectAsync();
+            if (result.ServerId is not null) status.Text = t("Write-off accepted: ", "حذف ثبت شد: ", "حذف ثبت شو: ") + result.ServerId;
         });
         receive.Click += async (_, _) => await RunAsync(async () =>
         {
@@ -458,6 +491,63 @@ internal static class ConnectedStockPreview
             var result = await journal.SubmitAsync(request.Event);
             if (result.ServerId is not null) { status.Text = t("Accepted invoice: ", "بل ثبت شد: ", "بل ثبت شو: ") + result.ServerId; }
             else status.Text = t("Original retained. Close and retry from purchase review.", "درخواست اصلی محفوظ است. از بخش خرید دوباره بفرستید.", "اصلي غوښتنه ساتل شوې؛ د پېرود له برخې بیا ولېږئ.");
+        });
+        dialog.Closing += (_, e) => { if (busy) e.Cancel = true; };
+        dialog.ShowDialog();
+        return Task.CompletedTask;
+    }
+
+    private static Task SettlementAsync(Window owner, ConnectedWindowsWorkspace workspace, ProtectedConnectedPurchaseJournal journal,
+        BranchSyncScope scope, string location, DateOnly day, bool supplier, Func<string, string, string, string> t)
+    {
+        var dialog = new Window { Owner = owner, Title = supplier ? t("Supplier payment", "پرداخت عرضه‌کننده", "د عرضه کوونکي تادیه") : t("Customer settlement", "پرداخت مشتری", "د پېرودونکي تادیه"),
+            Width = 550, Height = 440, WindowStartupLocation = WindowStartupLocation.CenterOwner, FlowDirection = owner.FlowDirection };
+        var panel = new StackPanel { Margin = new Thickness(16) };
+        dialog.Content = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        var query = new TextBox { MaxLength = 120 };
+        var search = new Button { Content = t("Find outstanding invoice", "جستجوی بل باقی‌دار", "پاتې بل ولټوئ") };
+        var choices = new ComboBox { DisplayMemberPath = nameof(ConnectedSettlementInvoice.Label) };
+        var amount = new TextBox { MaxLength = 20 };
+        var method = new ComboBox { ItemsSource = supplier ? new[] { "cash", "bank", "hawala", "other" } : new[] { "cash", "bank", "mobile" }, SelectedIndex = 0 };
+        var reference = new TextBox { MaxLength = 160 };
+        var confirm = new Button { Content = t("Confirm payment", "تأیید پرداخت", "تادیه تایید کړئ") };
+        var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        foreach (var control in new UIElement[] { query, search, choices, new TextBlock { Text = t("Amount AFN", "مبلغ افغانی", "مبلغ افغانۍ") },
+            amount, method, new TextBlock { Text = t("Reference (optional)", "مرجع (اختیاری)", "مرجع (اختیاري)") }, reference, confirm, status }) panel.Children.Add(control);
+        var busy = false;
+        var retained = false;
+        async Task Run(Func<Task> action)
+        {
+            if (busy || retained) return;
+            busy = true;
+            panel.IsEnabled = false;
+            try { await action(); }
+            catch { status.Text = t("Operation unavailable. Check retained request before retrying.", "عملیات ممکن نیست. درخواست محفوظ را بررسی کنید.", "عملیات نشته. ساتل شوې غوښتنه وګورئ."); }
+            finally { busy = false; panel.IsEnabled = !retained; }
+        }
+        search.Click += async (_, _) => await Run(async () =>
+        {
+            choices.ItemsSource = null;
+            if (string.IsNullOrWhiteSpace(query.Text)) return;
+            var result = await workspace.SearchSettlementChoicesAsync(location, supplier ? "supplier" : "customer", query.Text.Trim());
+            if (result.BusinessDate != day) throw new InvalidOperationException();
+            choices.ItemsSource = result.Items;
+            status.Text = result.HasMore ? t("Refine search.", "جستجو را دقیق‌تر کنید.", "لټون دقیق کړئ.") : "";
+        });
+        choices.SelectionChanged += (_, _) => { if (choices.SelectedItem is ConnectedSettlementInvoice item) amount.Text = item.Due.ToString("0.####", CultureInfo.InvariantCulture); };
+        confirm.Click += async (_, _) => await Run(async () =>
+        {
+            if (choices.SelectedItem is not ConnectedSettlementInvoice item || method.SelectedItem is not string selected ||
+                !decimal.TryParse(amount.Text, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var paid) || paid <= 0 || paid > item.Due ||
+                decimal.Round(paid, 4) != paid) return;
+            var command = NativePurchaseCommand.Settlement(scope.TenantId, scope.UserId, scope.Revision, Guid.NewGuid(), day,
+                location, supplier, item, paid, selected, reference.Text, DateTimeOffset.UtcNow);
+            if (MessageBox.Show(dialog, item.Label + "\n" + t("Payment / remaining: ", "پرداخت / باقی: ", "تادیه / پاتې: ") +
+                $"{paid:0.####} / {item.Due - paid:0.####} AFN", dialog.Title, MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+            retained = true;
+            var result = await journal.SubmitAsync(command.Event);
+            status.Text = result.ServerId is not null ? t("Payment accepted: ", "پرداخت ثبت شد: ", "تادیه ثبت شوه: ") + result.ServerId :
+                t("Original payment retained; retry from review.", "پرداخت اصلی محفوظ است؛ از بخش بررسی دوباره بفرستید.", "اصلي تادیه ساتل شوې؛ له کتنې بیا ولېږئ.");
         });
         dialog.Closing += (_, e) => { if (busy) e.Cancel = true; };
         dialog.ShowDialog();

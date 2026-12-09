@@ -25,7 +25,7 @@ public sealed class NativePurchaseCommand
         var payload = json.RootElement;
         var revision = payload.GetProperty("scope_revision").GetString();
         if (revision is null || !Regex.IsMatch(revision, "^[a-f0-9]{64}$") ||
-            item.EventType is not ("purchase.return.v1" or "purchase.correction.v1" or "purchase.correction.complete.v1" or "connected.purchase.receive.v1") ||
+            item.EventType is not ("purchase.return.v1" or "purchase.correction.v1" or "purchase.correction.complete.v1" or "connected.purchase.receive.v1" or "mobile.customer.payment" or "mobile.supplier.payment" or "mobile.inventory.write_off") ||
             !Guid.TryParse(item.IdempotencyKey, out var key) || key == Guid.Empty ||
             payload.GetProperty("actor_id").GetString() != item.ActorUserId ||
             payload.GetProperty("idempotency_key").GetString() != item.IdempotencyKey)
@@ -158,6 +158,45 @@ public sealed class NativePurchaseCommand
             ["expected_total"] = Money(total), ["lines"] = lines.Select(Row).ToArray()
         };
         return Build(tenant, actor, revision, key, "connected.purchase.receive.v1", payload, createdAt);
+    }
+
+    public static NativePurchaseCommand Settlement(string tenant, string actor, string revision, Guid key, DateOnly day,
+        string location, bool supplier, ConnectedSettlementInvoice invoice, decimal amount, string method, string? reference, DateTimeOffset createdAt)
+    {
+        if (amount <= 0 || amount > invoice.Due || invoice.Due <= 0 ||
+            !(supplier ? method is "cash" or "bank" or "hawala" or "other" : method is "cash" or "bank" or "mobile") ||
+            reference?.Length > 160) throw new ArgumentException("Review payment amount and method.");
+        var payload = ConnectedBase(actor, revision, key, location);
+        payload["invoice_id"] = Required(invoice.Id);
+        payload["party_id"] = Required(invoice.PartyId);
+        payload["amount"] = Money(amount);
+        payload["expected_balance"] = Money(invoice.Due);
+        payload["currency"] = "AFN";
+        payload["method"] = method;
+        payload["business_date"] = day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        payload["reference"] = string.IsNullOrWhiteSpace(reference) ? null : reference.Trim();
+        return Build(tenant, actor, revision, key, supplier ? "mobile.supplier.payment" : "mobile.customer.payment", payload, createdAt);
+    }
+
+    public static NativePurchaseCommand WriteOff(string tenant, string actor, string revision, Guid key, string location,
+        ConnectedStockBatch batch, string reason, DateTimeOffset createdAt)
+    {
+        if (batch.Available <= 0 || batch.Status == "recalled" || string.IsNullOrWhiteSpace(reason) || reason.Trim().Length > 500)
+            throw new ArgumentException("Review expired batch and reason.");
+        var payload = ConnectedBase(actor, revision, key, location);
+        payload["batch_id"] = Required(batch.Id);
+        payload["quantity"] = Money(batch.Available);
+        payload["reason"] = reason.Trim();
+        return Build(tenant, actor, revision, key, "mobile.inventory.write_off", payload, createdAt);
+    }
+
+    private static Dictionary<string, object?> ConnectedBase(string actor, string revision, Guid key, string location)
+    {
+        if (key == Guid.Empty || !Regex.IsMatch(revision, "^[a-f0-9]{64}$")) throw new ArgumentException("Current scope required.");
+        return new(StringComparer.Ordinal) {
+            ["idempotency_key"] = key.ToString(), ["actor_id"] = Required(actor), ["scope_revision"] = revision,
+            ["stock_location_id"] = Required(location)
+        };
     }
 
     private static Dictionary<string, object?> Base(string actor, string revision, Guid key, DateOnly day,

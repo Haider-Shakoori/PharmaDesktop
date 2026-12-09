@@ -26,6 +26,12 @@ public sealed record ConnectedPurchaseChoice(string Id, string Name, string Code
 }
 public sealed record ConnectedPurchaseChoices(DateOnly BusinessDate, IReadOnlyList<ConnectedPurchaseChoice> Items, bool HasMore);
 
+public sealed record ConnectedSettlementInvoice(string Id, string Number, string PartyId, string PartyName, decimal Due)
+{
+    public string Label => $"{Number} · {PartyName} · {Due:0.####} AFN";
+}
+public sealed record ConnectedSettlementChoices(DateOnly BusinessDate, IReadOnlyList<ConnectedSettlementInvoice> Items, bool HasMore);
+
 internal static class ConnectedReturnContract
 {
     private static CloudSyncAuthorizationException Denied() => new("The current purchase return evidence is unavailable.");
@@ -56,6 +62,25 @@ internal static class ConnectedReturnContract
             !DateOnly.TryParseExact(Text(e, "business_date"), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date)) throw Denied();
         return date;
     }
+    internal static ConnectedSettlementChoices SettlementChoices(JsonElement e, BranchSyncScope scope, string location, string kind)
+    {
+        var day = Identity(e, scope, location);
+        if (Text(e, "kind") != kind) throw Denied();
+        var rows = e.GetProperty("items");
+        if (rows.GetArrayLength() > 50) throw Denied();
+        var items = new List<ConnectedSettlementInvoice>();
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var row in rows.EnumerateArray())
+        {
+            Unique(row);
+            var id = Text(row, "id");
+            var due = Money(row, "due");
+            if (!ids.Add(id) || due <= 0) throw Denied();
+            items.Add(new(id, Text(row, "number"), Text(row, "party_id"), Text(row, "party_name"), due));
+        }
+        return new(day, items, e.GetProperty("has_more").GetBoolean());
+    }
+
     internal static ConnectedPurchaseChoices PurchaseChoices(JsonElement e, BranchSyncScope scope, string location, string kind)
     {
         var day = Identity(e, scope, location);

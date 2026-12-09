@@ -10,7 +10,8 @@ public sealed record ConnectedPurchaseInvoice(string Id, string Number, string O
 
 public sealed record ConnectedStockSnapshot(string LocationId, DateOnly BusinessDate, bool CanAdjust, bool CanManagePurchases,
     bool AdjustmentWriteEnabled, bool PurchaseWriteEnabled, bool BatchesHasMore, bool InvoicesHasMore,
-    IReadOnlyList<ConnectedStockBatch> Batches, IReadOnlyList<ConnectedPurchaseInvoice> Invoices)
+    IReadOnlyList<ConnectedStockBatch> Batches, IReadOnlyList<ConnectedPurchaseInvoice> Invoices,
+    bool WriteOffEnabled = false, bool CustomerSettlementEnabled = false, bool SupplierSettlementEnabled = false)
 {
     internal static ConnectedStockSnapshot Parse(JsonElement data, BranchSyncScope scope, string location)
     {
@@ -79,7 +80,10 @@ public sealed record ConnectedStockSnapshot(string LocationId, DateOnly Business
                     Text(row, "status"), Text(row, "currency"), Money(row, "total"), Money(row, "paid"), Money(row, "due")));
             }
             return new(location, day, adjust, purchase, adjustWrite, purchaseWrite,
-                data.GetProperty("batches_has_more").GetBoolean(), data.GetProperty("invoices_has_more").GetBoolean(), batchRows, invoiceRows);
+                data.GetProperty("batches_has_more").GetBoolean(), data.GetProperty("invoices_has_more").GetBoolean(), batchRows, invoiceRows,
+                data.TryGetProperty("write_off_enabled", out var writeOff) && writeOff.GetBoolean() && adjust,
+                data.TryGetProperty("customer_settlement_enabled", out var customerSettle) && customerSettle.GetBoolean(),
+                data.TryGetProperty("supplier_settlement_enabled", out var supplierSettle) && supplierSettle.GetBoolean());
         }
         catch (Exception error) when (error is KeyNotFoundException or InvalidOperationException or ArgumentException or JsonException or FormatException or OverflowException)
         {
