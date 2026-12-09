@@ -226,12 +226,14 @@ public sealed class ConnectedWindowsSyncTransportTests
     }
 
     [Theory]
-    [InlineData("purchase.return.v1", false)]
-    [InlineData("purchase.correction.v1", false)]
-    [InlineData("purchase.correction.complete.v1", false)]
-    [InlineData("inventory.adjusted", false)]
-    [InlineData("inventory.adjusted", true)]
-    public async Task Extended_write_requires_exact_proof_and_matching_receipt(string type, bool wrongReceipt)
+    [InlineData("purchase.return.v1", false, false)]
+    [InlineData("purchase.correction.v1", false, false)]
+    [InlineData("purchase.correction.complete.v1", false, false)]
+    [InlineData("inventory.adjusted", false, false)]
+    [InlineData("inventory.adjusted", true, false)]
+    [InlineData("inventory.adjusted", false, true)]
+    [InlineData("inventory.adjusted", true, true)]
+    public async Task Extended_write_requires_exact_proof_and_matching_receipt(string type, bool wrongReceipt, bool online)
     {
         using var server = Key.Create(SignatureAlgorithm.Ed25519);
         using var device = new FixtureDevice();
@@ -249,17 +251,20 @@ public sealed class ConnectedWindowsSyncTransportTests
         typeof(ConnectedWindowsSession).GetProperty(nameof(ConnectedWindowsSession.ActivationId))!.SetValue(session, "activation-a");
         var adjustment = type == "inventory.adjusted";
         var local = Guid.NewGuid().ToString("D");
-        var operation = adjustment ? $"inventory-adjustment:{local}:posted" : local;
+        var operation = adjustment ? $"{(online ? "connected-adjustment" : "inventory-adjustment")}:{local}:posted" : local;
         var database = Guid.NewGuid().ToString("D");
         var payloadHash = new string('a', 64);
         var acceptance = new string('c', 64);
         var item = new CloudSyncOutboxItem(local, "tenant-a", "7", type, operation,
-            adjustment ? JsonSerializer.Serialize(new
+            adjustment ? JsonSerializer.Serialize(new Dictionary<string, object?>
             {
-                protocol = "branch_inventory_adjustment_v1", tenant_id = "tenant-a", actor_user_id = "7",
-                branch_id = "branch-a", stock_location_id = "stock-a", server_product_batch_id = "batch-a",
-                local_id = local, database_instance_id = database, original_payload_sha256 = payloadHash,
-                idempotency_key = operation, quantity_delta = "-1", reason_code = "damage", reason = "fixture",
+                ["protocol"] = online ? "connected_online_adjustment_v1" : "branch_inventory_adjustment_v1",
+                ["tenant_id"] = "tenant-a", ["actor_user_id"] = "7",
+                ["branch_id"] = "branch-a", ["stock_location_id"] = "stock-a", ["server_product_batch_id"] = "batch-a",
+                ["local_id"] = local, [online ? "journal_instance_id" : "database_instance_id"] = database,
+                ["original_payload_sha256"] = payloadHash, ["idempotency_key"] = operation,
+                ["quantity_delta"] = "-1", ["reason_code"] = "damage", ["reason"] = "fixture",
+                ["scope_revision"] = Revision, ["expected_available"] = "7.0000",
             }) : JsonSerializer.Serialize(new
             {
                 actor_id = "7", scope_revision = Revision, idempotency_key = operation,
@@ -310,15 +315,15 @@ public sealed class ConnectedWindowsSyncTransportTests
                 result["aggregate_type"] = "inventory_adjustment";
                 result["local_id"] = local;
                 result["acceptance_id"] = acceptance;
-                result["acceptance_receipt"] = Sign(server, new
+                result["acceptance_receipt"] = Sign(server, new Dictionary<string, object?>
                 {
-                    v = 1, purpose = "desktop_branch_adjustment_acceptance", schema_version = 1,
-                    acceptance_id = acceptance, tenant_id = "tenant-a", user_id = "7",
-                    activation_id = "activation-a", device_id = device.DeviceId, platform = "windows",
-                    database_instance_id = database, branch_id = "branch-a", stock_location_id = "stock-a",
-                    server_product_batch_id = wrongReceipt ? "other-batch" : "batch-a",
-                    idempotency_key = operation, local_id = local, original_payload_sha256 = payloadHash.ToUpperInvariant(),
-                    scope_revision = Revision, server_id = "server-a", issued_at = now, expires_at = now + 60,
+                    ["v"] = 1, ["purpose"] = online ? "connected_online_adjustment_acceptance" : "desktop_branch_adjustment_acceptance",
+                    ["schema_version"] = 1, ["acceptance_id"] = acceptance, ["tenant_id"] = "tenant-a", ["user_id"] = "7",
+                    ["activation_id"] = "activation-a", ["device_id"] = device.DeviceId, ["platform"] = "windows",
+                    [online ? "journal_instance_id" : "database_instance_id"] = database, ["branch_id"] = "branch-a", ["stock_location_id"] = "stock-a",
+                    ["server_product_batch_id"] = wrongReceipt ? "other-batch" : "batch-a",
+                    ["idempotency_key"] = operation, ["local_id"] = local, ["original_payload_sha256"] = payloadHash.ToUpperInvariant(),
+                    ["scope_revision"] = Revision, ["server_id"] = "server-a", ["issued_at"] = now, ["expires_at"] = now + 60,
                 });
             }
             return JsonSerializer.Serialize(new { data = new { results = new[] { result } }, server_time = DateTimeOffset.UtcNow });
