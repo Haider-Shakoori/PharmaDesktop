@@ -185,7 +185,7 @@ internal static class ConnectedStockPreview
                 stock.SelectedItem is not ConnectedStockBatch batch || locations.SelectedItem is not string location ||
                 !DateOnly.TryParseExact(batch.ExpiresAt, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var expiryDay) ||
                 expiryDay >= snapshot.BusinessDate || string.IsNullOrWhiteSpace(adjustReason.Text)) return;
-            var command = NativePurchaseCommand.WriteOff(scope.TenantId, scope.UserId, scope.Revision, Guid.NewGuid(), location, batch, adjustReason.Text, DateTimeOffset.UtcNow);
+            var command = NativePurchaseCommand.WriteOff(scope.TenantId, scope.UserId, scope.Revision, Guid.NewGuid(), location, batch, snapshot.BusinessDate, adjustReason.Text, DateTimeOffset.UtcNow);
             if (MessageBox.Show(window, t("Write off all remaining expired stock? ", "تمام موجودی منقضی حذف شود؟ ", "ټوله پاتې تاریخ تېره زېرمه حذف شي؟ ") +
                 $"{batch.Medicine} · {batch.BatchNumber} · {batch.Available:0.####}", window.Title, MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
             var result = await journal.SubmitAsync(command.Event);
