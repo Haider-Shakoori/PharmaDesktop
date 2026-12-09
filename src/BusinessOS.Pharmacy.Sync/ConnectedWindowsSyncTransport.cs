@@ -477,6 +477,17 @@ public sealed class ConnectedWindowsSyncTransport : IBranchCloudSyncTransport, I
         return ConnectedReturnContract.SaleReturnQuote(data, scope, location, source);
     }
 
+    internal async Task<ConnectedDetailedReport> ReadDetailedReportAsync(BranchSyncScope scope, string location, string kind,
+        DateOnly from, DateOnly to, string? after, CancellationToken ct)
+    {
+        DemandReviewScope(scope, location);
+        if (kind is not ("sales" or "returns" or "purchases" or "movements") ||
+            from > to || to.DayNumber - from.DayNumber > 366 || (after is not null && after.Length != 26)) throw Denied();
+        var data = await _client.ReadDetailedReportAsync(_session.AccessToken, scope, location, kind, from, to, after, ct);
+        DemandReviewScope(scope, location);
+        return ConnectedReturnContract.DetailedReport(data, scope, location, kind, from, to, after);
+    }
+
     internal async Task<ConnectedHistoricalFinance> ReadHistoricalFinanceAsync(BranchSyncScope scope, string location, DateOnly from, DateOnly to, CancellationToken ct)
     {
         DemandReviewScope(scope, location);
