@@ -372,7 +372,11 @@ public sealed class CloudSyncService : ICloudSyncService
                 var canAutoRepairStockConflict =
                     string.Equals(rejectionCode, "stock_conflict", StringComparison.OrdinalIgnoreCase) &&
                     item.AttemptCount < 3;
-                var retryable = acknowledgement.Retryable || canAutoRepairReference || canAutoRepairStockConflict;
+                var retryable = string.Equals(rejectionCode, "stock_conflict", StringComparison.OrdinalIgnoreCase)
+                    ? canAutoRepairStockConflict
+                    : string.Equals(rejectionCode, "reference_missing", StringComparison.OrdinalIgnoreCase)
+                        ? item.AttemptCount < 2
+                        : acknowledgement.Retryable;
 
                 if (!retryable)
                     runConflicts++;
