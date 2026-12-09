@@ -382,6 +382,14 @@ public sealed partial class CloudSyncClient : ICloudSyncTransport, IBranchCloudS
             lines = lines.Select(x => new { sale_line_id = x.LineId, quantity = x.Quantity.ToString("0.0000", System.Globalization.CultureInfo.InvariantCulture) }).ToArray()
         });
 
+    internal Task<JsonElement> ReadDetailedReportAsync(string token, BranchSyncScope scope, string location, string kind,
+        DateOnly from, DateOnly to, string? after, CancellationToken ct) =>
+        ReadConnectedDataAsync(token, "/api/v2/desktop/reports/details?branch_id=" + Uri.EscapeDataString(scope.BranchId) +
+            "&stock_location_id=" + Uri.EscapeDataString(location) + "&kind=" + Uri.EscapeDataString(kind) +
+            "&from=" + from.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) +
+            "&to=" + to.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) +
+            (after is null ? "" : "&after=" + Uri.EscapeDataString(after)), scope.Revision, ct);
+
     internal Task<JsonElement> ReadHistoricalFinanceAsync(string token, BranchSyncScope scope, string location, DateOnly from, DateOnly to, CancellationToken ct) =>
         ReadConnectedDataAsync(token, "/api/v2/desktop/finance/history?branch_id=" + Uri.EscapeDataString(scope.BranchId) +
             "&stock_location_id=" + Uri.EscapeDataString(location) + "&from=" + from.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) +
