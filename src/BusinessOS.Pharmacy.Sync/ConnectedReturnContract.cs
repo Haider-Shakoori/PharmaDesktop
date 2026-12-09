@@ -18,6 +18,8 @@ public sealed record ConnectedCorrectionChoice(string Id, string Number, decimal
 }
 public sealed record ConnectedCorrectionDraft(DateOnly BusinessDate, NativeCorrectionDraft Draft);
 
+public sealed record ConnectedCorrectionMedicineResults(IReadOnlyList<NativeCorrectionMedicine> Medicines, bool HasMore);
+
 internal static class ConnectedReturnContract
 {
     private static CloudSyncAuthorizationException Denied() => new("The current purchase return evidence is unavailable.");
@@ -122,6 +124,25 @@ internal static class ConnectedReturnContract
                 Money(row, "discount_amount"), Money(row, "landed_cost_allocated")));
         }
         return new(day, new NativeCorrectionDraft(id, number, location, Money(draft, "total"), lines));
+    }
+
+    internal static ConnectedCorrectionMedicineResults CorrectionMedicines(JsonElement e, BranchSyncScope scope, string location, string draft)
+    {
+        _ = Identity(e, scope, location);
+        if (Text(e, "draft_id") != draft) throw Denied();
+        var rows = e.GetProperty("medicines");
+        if (rows.GetArrayLength() > 50) throw Denied();
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        var medicines = new List<NativeCorrectionMedicine>();
+        foreach (var row in rows.EnumerateArray())
+        {
+            Unique(row);
+            var id = Text(row, "id");
+            if (!ids.Add(id)) throw Denied();
+            var code = Text(row, "code");
+            medicines.Add(new(id, Text(row, "name") + " (" + code + ")", Text(row, "strength", true)));
+        }
+        return new(medicines, e.GetProperty("has_more").GetBoolean());
     }
 
     internal static ConnectedReturnQuote Quote(JsonElement e, BranchSyncScope scope, string location, decimal quantity)

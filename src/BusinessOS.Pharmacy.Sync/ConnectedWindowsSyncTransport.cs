@@ -441,6 +441,19 @@ public sealed class ConnectedWindowsSyncTransport : IBranchCloudSyncTransport, I
     internal async Task<ConnectedCorrectionDraft> ReadCorrectionDraftAsync(BranchSyncScope scope, string location, string draft, CancellationToken ct) =>
         ConnectedReturnContract.CorrectionDraft(await ReadCorrectionsAsync(scope, location, null, draft, ct), scope, location, draft);
 
+    internal async Task<ConnectedCorrectionMedicineResults> SearchCorrectionMedicinesAsync(BranchSyncScope scope, string location,
+        string draft, string search, CancellationToken ct)
+    {
+        DemandSession(_session.AccessToken);
+        if (!scope.IncludesLocation(location) || scope.TenantId != _session.TenantId || scope.ActivationId != _session.ActivationId ||
+            scope.UserId != _session.UserId.ToString(CultureInfo.InvariantCulture) || scope.AccessStamp == Guid.Empty ||
+            string.IsNullOrWhiteSpace(search) || search.Length > 120)
+            throw Denied();
+        var data = await _client.SearchConnectedCorrectionMedicinesAsync(_session.AccessToken, scope, location, draft, search.Trim(), ct);
+        DemandSession(_session.AccessToken);
+        return ConnectedReturnContract.CorrectionMedicines(data, scope, location, draft);
+    }
+
     private void DemandSession(string token)
     {
         if (!string.Equals(token, _session.AccessToken, StringComparison.Ordinal) ||

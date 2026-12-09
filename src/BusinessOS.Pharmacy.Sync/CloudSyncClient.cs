@@ -380,6 +380,11 @@ public sealed partial class CloudSyncClient : ICloudSyncTransport, IBranchCloudS
             "&stock_location_id=" + Uri.EscapeDataString(location) + (invoice is null ? "" : "&invoice_id=" + Uri.EscapeDataString(invoice)) +
             (draft is null ? "" : "&draft_id=" + Uri.EscapeDataString(draft)), scope.Revision, ct);
 
+    internal Task<JsonElement> SearchConnectedCorrectionMedicinesAsync(string token, BranchSyncScope scope, string location, string draft, string search, CancellationToken ct) =>
+        ReadConnectedDataAsync(token, "/api/v2/desktop/purchases/corrections/medicines?branch_id=" + Uri.EscapeDataString(scope.BranchId) +
+            "&stock_location_id=" + Uri.EscapeDataString(location) + "&draft_id=" + Uri.EscapeDataString(draft) +
+            "&q=" + Uri.EscapeDataString(search), scope.Revision, ct);
+
     private async Task<JsonElement> ReadConnectedDataAsync(string token, string path, string? revision, CancellationToken cancellationToken, object? body = null)
     {
         using var request = CreateRequest(body is null ? HttpMethod.Get : HttpMethod.Post, path, token, revision);

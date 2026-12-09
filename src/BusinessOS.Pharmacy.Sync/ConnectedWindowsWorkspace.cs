@@ -157,6 +157,9 @@ public sealed class ConnectedWindowsWorkspace(ConnectedWindowsSession session, C
     public Task<ConnectedCorrectionDraft> ReadCorrectionDraftAsync(string location, string draft, CancellationToken ct = default) =>
         ReadPurchaseAsync((scope, token) => transport.ReadCorrectionDraftAsync(scope, location, draft, token), ct);
 
+    public Task<ConnectedCorrectionMedicineResults> SearchCorrectionMedicinesAsync(string location, string draft, string search, CancellationToken ct = default) =>
+        ReadPurchaseAsync((scope, token) => transport.SearchCorrectionMedicinesAsync(scope, location, draft, search, token), ct);
+
     private async Task<T> ReadPurchaseAsync<T>(Func<BranchSyncScope, CancellationToken, Task<T>> read, CancellationToken ct)
     {
         await _operations.WaitAsync(ct);

@@ -44,6 +44,10 @@ internal static class ConnectedStockPreview
         var loadDrafts = new Button { Content = t("Load correction drafts", "دریافت پیش‌نویس اصلاح", "د سمون مسودې راوړئ") };
         var drafts = new ComboBox { DisplayMemberPath = nameof(ConnectedCorrectionChoice.Label) };
         var editDraft = new Button { Content = t("Edit selected correction draft", "ویرایش پیش‌نویس اصلاح", "ټاکل شوې مسوده سمه کړئ") };
+        var medicineQuery = new TextBox { MaxLength = 120 };
+        var searchMedicines = new Button { Content = t("Find active medicine", "جستجوی دوای فعال", "فعال درمل ولټوئ") };
+        var medicineChoices = new ComboBox { DisplayMemberPath = nameof(NativeCorrectionMedicine.Label) };
+        var addMedicine = new Button { Content = t("Add medicine to correction", "افزودن دوا به اصلاح", "سمون ته درمل زیات کړئ") };
         var draftPanel = new StackPanel();
         var dueDate = new TextBox { MaxLength = 10 };
         var complete = new Button { Content = t("Confirm corrected purchase", "تأیید خرید اصلاح‌شده", "سم شوی پېرود تایید کړئ") };
@@ -67,7 +71,7 @@ internal static class ConnectedStockPreview
             new TextBlock { Text = t("Return quantity", "تعداد برگشت", "د بېرته ورکړې مقدار") }, quantity, landed,
             new TextBlock { Text = t("Reason", "دلیل", "دلیل") }, reason,
             new TextBlock { Text = t("Settlement (credit/bank/cash)", "تسویه (اعتبار/بانک/نقد)", "تصفیه (اعتبار/بانک/نغدي)") }, settle,
-            new TextBlock { Text = t("Refund reference (if applicable)", "مرجع بازپرداخت", "د بېرته ورکړې مرجع") }, reference, post, reverse, loadDrafts, drafts, editDraft, draftPanel,
+            new TextBlock { Text = t("Refund reference (if applicable)", "مرجع بازپرداخت", "د بېرته ورکړې مرجع") }, reference, post, reverse, loadDrafts, drafts, editDraft, medicineQuery, searchMedicines, medicineChoices, addMedicine, draftPanel,
             new TextBlock { Text = t("Due date (yyyy-MM-dd)", "تاریخ سررسید", "د ورکړې نېټه") }, dueDate, complete, retry, status })
             panel.Children.Add(control);
         var busy = false;
@@ -78,7 +82,7 @@ internal static class ConnectedStockPreview
         ConnectedStockSnapshot? snapshot = null;
         ConnectedPurchaseInvoice? selectedInvoice = null;
         ConnectedCorrectionDraft? activeDraft = null;
-        var draftRows = new List<(NativeCorrectionDraftLine Line, TextBox Quantity, TextBox Cost, TextBox Discount, TextBox Landed, TextBox Batch, TextBox Manufacture, TextBox Expiry, TextBox Price)>();
+        var draftRows = new List<(NativeCorrectionDraftLine Line, StackPanel Panel, TextBox Quantity, TextBox Cost, TextBox Discount, TextBox Landed, TextBox Batch, TextBox Manufacture, TextBox Expiry, TextBox Price)>();
         var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
         void Clear()
         {
@@ -87,6 +91,8 @@ internal static class ConnectedStockPreview
             activeDraft = null;
             draftRows.Clear();
             draftPanel.Children.Clear();
+            medicineChoices.ItemsSource = null;
+            medicineQuery.Clear();
             drafts.ItemsSource = null;
             dueDate.Clear();
             sources.ItemsSource = null;
@@ -105,6 +111,8 @@ internal static class ConnectedStockPreview
             editDraft.IsEnabled = canPurchase && drafts.SelectedItem is ConnectedCorrectionChoice;
             complete.IsEnabled = canPurchase && activeDraft is not null;
             draftPanel.IsEnabled = dueDate.IsEnabled = canPurchase;
+            medicineQuery.IsEnabled = searchMedicines.IsEnabled = medicineChoices.IsEnabled = canPurchase && activeDraft is not null;
+            addMedicine.IsEnabled = canPurchase && activeDraft is not null && medicineChoices.SelectedItem is NativeCorrectionMedicine && draftRows.Count < 250;
             adjust.IsEnabled = valid && inspected && !busy && !adjustmentPending && !pending && snapshot?.AdjustmentWriteEnabled == true &&
                 stock.SelectedItem is ConnectedStockBatch { Status: not "recalled" };
             retryAdjustment.IsEnabled = valid && inspected && !busy && adjustmentPending;
@@ -226,6 +234,8 @@ internal static class ConnectedStockPreview
             activeDraft = null;
             draftRows.Clear();
             draftPanel.Children.Clear();
+            medicineChoices.ItemsSource = null;
+            medicineQuery.Clear();
             Update();
         };
         loadDrafts.Click += async (_, _) => await RunAsync(async () =>
@@ -242,27 +252,64 @@ internal static class ConnectedStockPreview
             draftRows.Clear();
             draftPanel.Children.Clear();
             dueDate.Text = loaded.BusinessDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            medicineChoices.ItemsSource = null;
+            medicineQuery.Clear();
+            foreach (var line in loaded.Draft.ExpectedLines) AddDraftRow(line);
+        });
+        void AddDraftRow(NativeCorrectionDraftLine line)
+        {
+            var linePanel = new StackPanel { Margin = new Thickness(0, 10, 0, 0) };
+            draftPanel.Children.Add(linePanel);
+            linePanel.Children.Add(new TextBlock { Text = line.Description, FontWeight = FontWeights.Bold });
             TextBox Field(string label, string value, int max = 24)
             {
-                draftPanel.Children.Add(new TextBlock { Text = label });
+                linePanel.Children.Add(new TextBlock { Text = label });
                 var field = new TextBox { Text = value, MaxLength = max };
-                draftPanel.Children.Add(field);
+                linePanel.Children.Add(field);
                 return field;
             }
             string Num(decimal n) => n.ToString("0.####", CultureInfo.InvariantCulture);
-            foreach (var line in loaded.Draft.ExpectedLines)
+            draftRows.Add((line, linePanel, Field(t("Quantity", "تعداد", "مقدار"), Num(line.Quantity)),
+                Field(t("Unit cost", "قیمت خرید", "د پېرود بیه"), Num(line.Cost)),
+                Field(t("Discount", "تخفیف", "تخفیف"), Num(line.Discount)),
+                Field(t("Landed cost", "هزینه جانبی", "اضافي لګښت"), Num(line.Landed)),
+                Field(t("Batch number (optional)", "شماره بچ (اختیاری)", "د بستې شمېره (اختیاري)"), "", 120),
+                Field(t("Manufactured (yyyy-MM-dd, optional)", "تاریخ تولید (اختیاری)", "د تولید نېټه (اختیاري)"), "", 10),
+                Field(t("Expiry (yyyy-MM-dd, optional)", "تاریخ انقضا (اختیاری)", "د پای نېټه (اختیاري)"), "", 10),
+                Field(t("Sale price (optional)", "قیمت فروش (اختیاری)", "د پلور بیه (اختیاري)"), "")));
+            var remove = new Button { Content = t("Remove from replacement", "حذف از جایگزین", "له بدیل څخه لرې کړئ") };
+            linePanel.Children.Add(remove);
+            remove.Click += (_, _) =>
             {
-                draftPanel.Children.Add(new TextBlock { Text = line.Description, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 10, 0, 0) });
-                draftRows.Add((line, Field(t("Quantity", "تعداد", "مقدار"), Num(line.Quantity)),
-                    Field(t("Unit cost", "قیمت خرید", "د پېرود بیه"), Num(line.Cost)),
-                    Field(t("Discount", "تخفیف", "تخفیف"), Num(line.Discount)),
-                    Field(t("Landed cost", "هزینه جانبی", "اضافي لګښت"), Num(line.Landed)),
-                    Field(t("Batch number (optional)", "شماره بچ (اختیاری)", "د بستې شمېره (اختیاري)"), "", 120),
-                    Field(t("Manufactured (yyyy-MM-dd, optional)", "تاریخ تولید (اختیاری)", "د تولید نېټه (اختیاري)"), "", 10),
-                    Field(t("Expiry (yyyy-MM-dd, optional)", "تاریخ انقضا (اختیاری)", "د پای نېټه (اختیاري)"), "", 10),
-                    Field(t("Sale price (optional)", "قیمت فروش (اختیاری)", "د پلور بیه (اختیاري)"), "")));
-            }
+                if (busy || pending || adjustmentPending || activeDraft is null) return;
+                draftRows.RemoveAll(x => ReferenceEquals(x.Panel, linePanel));
+                draftPanel.Children.Remove(linePanel);
+                Update();
+            };
+        }
+        medicineChoices.SelectionChanged += (_, _) => Update();
+        medicineQuery.TextChanged += (_, _) => { medicineChoices.ItemsSource = null; Update(); };
+        searchMedicines.Click += async (_, _) => await RunAsync(async () =>
+        {
+            if (pending || adjustmentPending || activeDraft is not { } loaded || locations.SelectedItem is not string location ||
+                loaded.Draft.Location != location || string.IsNullOrWhiteSpace(medicineQuery.Text)) return;
+            var result = await workspace.SearchCorrectionMedicinesAsync(location, loaded.Draft.Id, medicineQuery.Text.Trim());
+            medicineChoices.ItemsSource = result.Medicines;
+            medicineChoices.SelectedIndex = -1;
+            if (result.HasMore) status.Text = t("Refine medicine search.", "جستجوی دوا را دقیق‌تر کنید.", "د درملو لټون دقیق کړئ.");
         });
+        addMedicine.Click += (_, _) =>
+        {
+            if (busy || pending || adjustmentPending || activeDraft is null || medicineChoices.SelectedItem is not NativeCorrectionMedicine medicine ||
+                draftRows.Count >= 250) return;
+            if (draftRows.Any(x => x.Line.MedicineId == medicine.Id))
+            {
+                status.Text = t("Medicine already exists in the replacement.", "دوا در جایگزین موجود است.", "درمل لا په بدیل کې شته.");
+                return;
+            }
+            AddDraftRow(new NativeCorrectionDraftLine("", medicine.Id, medicine.Label, 1m, 0m, 0m, 0m));
+            Update();
+        };
         complete.Click += async (_, _) => await RunAsync(async () =>
         {
             if (pending || activeDraft is not { } loaded || locations.SelectedItem is not string location || location != loaded.Draft.Location) return;
@@ -280,7 +327,7 @@ internal static class ConnectedStockPreview
                 var lines = draftRows.Select(r => r.Line with { Quantity = Amount(r.Quantity), Cost = Amount(r.Cost),
                     Discount = Amount(r.Discount), Landed = Amount(r.Landed), BatchNumber = string.IsNullOrWhiteSpace(r.Batch.Text) ? null : r.Batch.Text.Trim(),
                     ManufacturedAt = Date(r.Manufacture), ExpiresAt = Date(r.Expiry), SalePrice = string.IsNullOrWhiteSpace(r.Price.Text) ? null : Amount(r.Price) }).ToArray();
-                if (lines.Any(x => x.Quantity <= 0 || x.Discount > x.Quantity * x.Cost)) throw new ArgumentException("Invalid quantity or discount.");
+                if (lines.Length == 0 || lines.Any(x => x.Quantity <= 0 || x.Discount > x.Quantity * x.Cost)) throw new ArgumentException("Invalid quantity or discount.");
                 command = NativePurchaseCommand.CompleteCorrection(scope.TenantId, scope.UserId, scope.Revision, Guid.NewGuid(),
                     loaded.BusinessDate, loaded.Draft, lines, Date(dueDate) ?? throw new ArgumentException("Due date required."), DateTimeOffset.UtcNow);
                 var total = lines.Sum(x => x.Quantity * x.Cost - x.Discount + x.Landed);
