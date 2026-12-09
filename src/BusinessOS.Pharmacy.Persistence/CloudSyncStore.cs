@@ -78,8 +78,9 @@ public sealed class CloudSyncStore(
             .Where(x =>
                 x.TenantId == tenantId &&
                 x.ActorUserId == actorUserId &&
-                (x.Status == "conflict" || x.Status == "pending") &&
+                x.Status == "pending" &&
                 x.EventType == "sale.completed" &&
+                x.AttemptCount < 3 &&
                 x.LastErrorCode == "reference_missing")
             .ToListAsync(cancellationToken);
 
@@ -193,8 +194,8 @@ public sealed class CloudSyncStore(
             payload["reference_resolution_v"] = 1;
             row.PayloadJson = payload.ToJsonString();
             row.Status = "pending";
-            row.AttemptCount = 0;
-            row.NextAttemptAt = null;
+            // A repair is not a new operation. Preserve the existing retry budget
+            // and scheduled backoff; never revive dismissed or terminal conflicts.
             row.LastErrorCode = null;
             row.LastErrorMessage = null;
             row.UpdatedAt = now;

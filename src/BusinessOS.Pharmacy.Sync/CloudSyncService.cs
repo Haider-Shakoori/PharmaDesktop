@@ -506,55 +506,52 @@ public sealed class CloudSyncService : ICloudSyncService
                 : $"{conflicts.Count} cloud synchronization conflict(s) require review. Local pharmacy data was not changed.");
     }
 
-    public async Task<CloudSyncConflictReview> RetryConflictAsync(
-        string idempotencyKey,
-        CancellationToken cancellationToken = default)
+    public Task<CloudSyncConflictReview> RetryConflictAsync(
+        string idempotencyKey, CancellationToken cancellationToken = default) =>
+        ResolveOwnedConflictAsync(idempotencyKey, dismiss: false, cancellationToken);
+
+    public Task<CloudSyncConflictReview> DismissConflictAsync(
+        string idempotencyKey, CancellationToken cancellationToken = default) =>
+        ResolveOwnedConflictAsync(idempotencyKey, dismiss: true, cancellationToken);
+
+    private async Task<CloudSyncConflictReview> ResolveOwnedConflictAsync(
+        string idempotencyKey, bool dismiss, CancellationToken cancellationToken)
     {
-        var tenantId = ResolveConflictTenantId();
-        if (tenantId is null)
+        await _gate.WaitAsync(cancellationToken);
+        try
         {
-            return CloudSyncConflictReview.Unavailable(
-                "Sign in as a pharmacy user to resolve cloud synchronization conflicts.");
+            var user = _sessions.Current;
+            var tenantId = ResolveConflictTenantId();
+            if (user is null || tenantId is null || _network.Mode == DeploymentMode.Client)
+                return CloudSyncConflictReview.Unavailable("Sign in as a pharmacy user on the synchronizing device to resolve conflicts.");
+            var entitlement = await GetEntitlementAsync(cancellationToken);
+            var protectedSession = await _sessionStore.LoadAsync(cancellationToken);
+            bool CurrentIdentity() => _sessions.Current is { } current && current.IsValidAt(_clock.UtcNow) &&
+                current.UserId == user.UserId && current.TenantId == tenantId &&
+                current.ActivationId == user.ActivationId && current.DeviceId == user.DeviceId;
+            if (entitlement is null || entitlement.TenantId != tenantId || entitlement.ActivationId != user.ActivationId ||
+                !string.Equals(entitlement.DeviceId, user.DeviceId, StringComparison.OrdinalIgnoreCase) ||
+                protectedSession is null || string.IsNullOrWhiteSpace(protectedSession.AccessToken) ||
+                protectedSession.User.UserId != user.UserId || protectedSession.User.TenantId != tenantId ||
+                protectedSession.User.ActivationId != user.ActivationId || !CurrentIdentity())
+                return CloudSyncConflictReview.Unavailable("The current pharmacy identity could not be verified.");
+            var conflicts = await _store.GetConflictsAsync(tenantId, _options.ConflictReviewLimit, cancellationToken);
+            if (!CurrentIdentity())
+                return CloudSyncConflictReview.Unavailable("The current cashier changed. Review conflicts again.");
+            var target = conflicts.FirstOrDefault(x => string.Equals(x.IdempotencyKey, idempotencyKey, StringComparison.Ordinal));
+            if (target is null)
+                return new CloudSyncConflictReview(conflicts, "This conflict no longer requires review.");
+            if (!string.Equals(target.ActorUserId, user.UserId, StringComparison.Ordinal))
+                return new CloudSyncConflictReview(conflicts, "This conflict belongs to another cashier and can only be resolved when they are signed in.");
+            if (dismiss)
+                await _store.DismissConflictAsync(tenantId, idempotencyKey, cancellationToken);
+            else
+                await _store.RetryConflictAsync(tenantId, idempotencyKey, cancellationToken);
+            if (!CurrentIdentity())
+                return CloudSyncConflictReview.Unavailable("The current cashier changed. Review conflicts again.");
+            return await GetConflictReviewAsync(cancellationToken);
         }
-
-        var currentUserId = _sessions.Current?.UserId;
-        var conflicts = await _store.GetConflictsAsync(
-            tenantId,
-            _options.ConflictReviewLimit,
-            cancellationToken);
-
-        var target = conflicts.FirstOrDefault(
-            x => string.Equals(x.IdempotencyKey, idempotencyKey, StringComparison.Ordinal));
-
-        if (target is null)
-            return new CloudSyncConflictReview(conflicts, "This conflict no longer requires review.");
-
-        if (!string.Equals(target.ActorUserId, currentUserId, StringComparison.Ordinal))
-        {
-            return new CloudSyncConflictReview(
-                conflicts,
-                "This conflict belongs to another cashier and can only be retried when they are signed in.");
-        }
-
-        await _store.RetryConflictAsync(tenantId, idempotencyKey, cancellationToken);
-
-        return await GetConflictReviewAsync(cancellationToken);
-    }
-
-    public async Task<CloudSyncConflictReview> DismissConflictAsync(
-        string idempotencyKey,
-        CancellationToken cancellationToken = default)
-    {
-        var tenantId = ResolveConflictTenantId();
-        if (tenantId is null)
-        {
-            return CloudSyncConflictReview.Unavailable(
-                "Sign in as a pharmacy user to resolve cloud synchronization conflicts.");
-        }
-
-        await _store.DismissConflictAsync(tenantId, idempotencyKey, cancellationToken);
-
-        return await GetConflictReviewAsync(cancellationToken);
+        finally { _gate.Release(); }
     }
 
     private string? ResolveConflictTenantId()

@@ -240,6 +240,34 @@ public sealed class CloudSyncServiceTests
     }
 
     [Fact]
+    public async Task Conflict_dismissal_is_blocked_for_another_cashiers_event()
+    {
+        var user = User();
+        var store = new FakeStore();
+        store.Conflicts.Add(Conflict("sale:1", "user-2"));
+        var service = CreateService(DeploymentMode.Standalone, store, new FakeTransport(), user, Entitlement(), ProtectedSession(user));
+
+        var review = await service.DismissConflictAsync("sale:1");
+
+        Assert.Single(review.Conflicts);
+        Assert.Single(store.Conflicts);
+        Assert.Contains("another cashier", review.Message);
+    }
+
+    [Fact]
+    public async Task Conflict_resolution_requires_matching_protected_session()
+    {
+        var user = User();
+        var store = new FakeStore();
+        store.Conflicts.Add(Conflict("sale:1", "user-1"));
+        var service = CreateService(DeploymentMode.Standalone, store, new FakeTransport(), user, Entitlement(), protectedSession: null);
+
+        await service.RetryConflictAsync("sale:1");
+        await service.DismissConflictAsync("sale:1");
+        Assert.Single(store.Conflicts);
+    }
+
+    [Fact]
     public async Task Dismissing_a_conflict_clears_it_without_touching_pending_events()
     {
         var user = User();
