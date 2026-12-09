@@ -83,6 +83,19 @@ public sealed class ConnectedWindowsSyncTransportTests
     }
 
     [Fact]
+    public async Task Catalog_lists_multiple_assignments_without_automatic_selection()
+    {
+        var catalog = Scope()
+            .Replace("\"branch_ids\":[\"branch-a\"]", "\"branch_ids\":[\"branch-a\",\"branch-b\"]")
+            .Replace("\"branches\":[{\"id\":\"branch-a\"}]", "\"branches\":[{\"id\":\"branch-a\",\"name\":\"Main\"},{\"id\":\"branch-b\",\"name\":\"Second\"}]");
+        using var transport = new ConnectedWindowsSyncTransport(Session(), new Handler(_ => catalog));
+        var choices = await transport.ListBranchesAsync();
+        Assert.Equal(new[] { "Main", "Second" }, choices.Select(x => x.Name));
+        await Assert.ThrowsAsync<CloudSyncAuthorizationException>(() => transport.SelectScopeAsync());
+        Assert.Equal("branch-b", (await transport.SelectScopeAsync("branch-b")).BranchId);
+    }
+
+    [Fact]
     public void Expired_session_cannot_create_transport()
     {
         Assert.Throws<CloudSyncAuthorizationException>(() => new ConnectedWindowsSyncTransport(Session(DateTimeOffset.UtcNow.AddSeconds(-1))));

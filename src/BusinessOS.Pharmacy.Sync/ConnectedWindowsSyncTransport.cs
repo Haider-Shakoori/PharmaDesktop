@@ -14,18 +14,80 @@ public sealed class ConnectedWindowsSyncTransport : IBranchCloudSyncTransport, I
 {
     private readonly ConnectedWindowsSession _session;
     private readonly CloudSyncClient _client;
+    private readonly HttpClient? _ownedPreviewHttp;
 
     public ConnectedWindowsSyncTransport(ConnectedWindowsSession session, HttpMessageHandler? handler = null)
+    {
+        _session = RequireSession(session);
+        DemandSession(session.AccessToken);
+        _client = new CloudSyncClient(Options(), handler);
+    }
+
+    private ConnectedWindowsSyncTransport(ConnectedWindowsSession session, HttpClient pinnedPreviewHttp)
+    {
+        _session = RequireSession(session);
+        DemandSession(session.AccessToken);
+        _ownedPreviewHttp = pinnedPreviewHttp;
+        _client = new CloudSyncClient(pinnedPreviewHttp, Options());
+    }
+
+    // Only the existing certificate-pinned HTTPS loopback factory may supply
+    // this alternate origin. No production configuration can redirect tokens.
+    public static ConnectedWindowsSyncTransport CreateLoopbackPreview(ConnectedWindowsSession session,
+        int port, string certificateSha256, string signingPublicKey)
+    {
+        var (_, http) = StandaloneActivationClient.CreateLoopbackPreview(port, certificateSha256, signingPublicKey);
+        try
+        {
+            http.BaseAddress = new Uri(FormattableString.Invariant($"https://127.0.0.1:{port}"));
+            return new ConnectedWindowsSyncTransport(session, http);
+        }
+        catch
+        {
+            http.Dispose();
+            throw;
+        }
+    }
+
+    private static ConnectedWindowsSession RequireSession(ConnectedWindowsSession session)
     {
         ArgumentNullException.ThrowIfNull(session);
         if (string.IsNullOrWhiteSpace(session.ActivationId) || string.IsNullOrWhiteSpace(session.TenantId) ||
             string.IsNullOrWhiteSpace(session.AccessToken) || session.UserId <= 0)
-            throw new CloudSyncAuthorizationException("A verified connected Windows installation session is required.");
-        _session = session;
-        DemandSession(session.AccessToken);
-        _client = new CloudSyncClient(new CloudSyncOptions("https://darmaltoon.com",
-            PushPath: "/api/v2/desktop/sync/push", PullPath: "/api/v2/desktop/sync/pull",
-            StatusPath: "/api/v2/desktop/sync/status"), handler);
+            throw Denied();
+        return session;
+    }
+
+    private static CloudSyncOptions Options() => new("https://darmaltoon.com",
+        PushPath: "/api/v2/desktop/sync/push", PullPath: "/api/v2/desktop/sync/pull",
+        StatusPath: "/api/v2/desktop/sync/status");
+
+    public async Task<IReadOnlyList<ConnectedBranchChoice>> ListBranchesAsync(CancellationToken ct = default)
+    {
+        DemandSession(_session.AccessToken);
+        var data = await _client.ReadConnectedScopeAsync(_session.AccessToken, ct);
+        DemandSession(_session.AccessToken);
+        try
+        {
+            var ids = data.GetProperty("branch_ids");
+            if (ids.ValueKind != JsonValueKind.Array || ids.GetArrayLength() == 0)
+                throw Denied();
+            // ParseScope validates the entire identity, permissions, and
+            // branch/location catalog, not only the chosen first branch.
+            var first = ids[0].GetString() ?? throw Denied();
+            _ = ParseScope(data, _session, first);
+            return data.GetProperty("branches").EnumerateArray().Select(row =>
+            {
+                var id = row.GetProperty("id").GetString()!;
+                var name = row.TryGetProperty("name", out var label) && label.ValueKind == JsonValueKind.String
+                    ? label.GetString() : null;
+                return new ConnectedBranchChoice(id, name is { Length: > 0 and <= 128 } && !name.Any(char.IsControl) ? name : id);
+            }).ToArray();
+        }
+        catch (Exception ex) when (ex is KeyNotFoundException or InvalidOperationException or ArgumentException or JsonException or FormatException)
+        {
+            throw Denied();
+        }
     }
 
     public Task<CloudSyncPlatformPolicy> GetPolicyAsync(CancellationToken ct = default)
@@ -141,5 +203,11 @@ public sealed class ConnectedWindowsSyncTransport : IBranchCloudSyncTransport, I
     private static CloudSyncAuthorizationException Denied() =>
         new("Connected session or current branch selection is unavailable. Retain pending transactions and sign in again.");
 
-    public void Dispose() => _client.Dispose();
+    public void Dispose()
+    {
+        _client.Dispose();
+        _ownedPreviewHttp?.Dispose();
+    }
 }
+
+public sealed record ConnectedBranchChoice(string Id, string Name);

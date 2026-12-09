@@ -5,6 +5,7 @@ using System.Windows.Controls;
 using BusinessOS.Pharmacy.Desktop.Localization;
 using BusinessOS.Pharmacy.Infrastructure.Storage;
 using BusinessOS.Pharmacy.Licensing;
+using BusinessOS.Pharmacy.Sync;
 using Microsoft.Extensions.Configuration;
 
 namespace BusinessOS.Pharmacy.Desktop.Hosting;
@@ -40,8 +41,11 @@ internal static class ConnectedLicensingPreview
         var passwordLabel = new TextBlock();
         var password = new PasswordBox { MaxLength = 200, Margin = new Thickness(0, 4, 0, 8) };
         var signIn = new Button { Margin = new Thickness(0, 0, 0, 8), IsDefault = true };
+        var branchLabel = new TextBlock();
+        var branchPicker = new ComboBox { DisplayMemberPath = nameof(ConnectedBranchChoice.Name), Margin = new Thickness(0, 4, 0, 8), IsEnabled = false };
+        var verifyBranch = new Button { Margin = new Thickness(0, 0, 0, 8), IsEnabled = false };
         var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
-        foreach (var control in new UIElement[] { language, notice, licenseLabel, license, activate, emailLabel, email, passwordLabel, password, signIn, status })
+        foreach (var control in new UIElement[] { language, notice, licenseLabel, license, activate, emailLabel, email, passwordLabel, password, signIn, branchLabel, branchPicker, verifyBranch, status })
             panel.Children.Add(control);
 
         string T(string en, string fa, string ps) => (language.SelectedItem as UiLanguage)?.Code switch
@@ -60,21 +64,26 @@ internal static class ConnectedLicensingPreview
             passwordLabel.Text = T("Password", "رمز عبور", "پټنوم");
             activate.Content = T("Activate", "فعال‌سازی", "فعالول");
             signIn.Content = T("Verify sign-in", "تأیید ورود", "ننوتل تایید کړئ");
+            branchLabel.Text = T("Assigned branch", "شعبه تعیین‌شده", "ټاکل شوې څانګه");
+            verifyBranch.Content = T("Verify branch access", "تأیید دسترسی شعبه", "څانګې ته لاسرسی تایید کړئ");
         }
 
         language.SelectionChanged += (_, _) => { status.Text = string.Empty; Translate(); };
         Translate();
 
         (StandaloneActivationClient Client, System.Net.Http.HttpClient Transport) test;
+        int port;
+        string certificatePin, signingKey;
         try
         {
             var config = new ConfigurationBuilder().SetBasePath(AppContext.BaseDirectory)
                 .AddJsonFile("connected-preview.json", optional: false, reloadOnChange: false).Build();
             if (!int.TryParse(config["Port"], System.Globalization.NumberStyles.None,
-                System.Globalization.CultureInfo.InvariantCulture, out var port))
+                System.Globalization.CultureInfo.InvariantCulture, out port))
                 throw new FormatException();
-            test = StandaloneActivationClient.CreateLoopbackPreview(port,
-                config["CertificateSha256"] ?? "", config["SigningPublicKey"] ?? "");
+            certificatePin = config["CertificateSha256"] ?? "";
+            signingKey = config["SigningPublicKey"] ?? "";
+            test = StandaloneActivationClient.CreateLoopbackPreview(port, certificatePin, signingKey);
         }
         catch (Exception error) when (error is FormatException or IOException or InvalidOperationException or ArgumentException)
         {
@@ -103,11 +112,40 @@ internal static class ConnectedLicensingPreview
             FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         var store = new WindowsConnectedActivationStore(paths, client);
         var busy = false;
+        ConnectedWindowsSyncTransport? sync = null;
+        ConnectedWindowsSession? session = null;
+        void ClearSession()
+        {
+            sync?.Dispose();
+            sync = null;
+            session = null;
+            branchPicker.ItemsSource = null;
+            branchPicker.IsEnabled = verifyBranch.IsEnabled = false;
+        }
         void SetBusy(bool value)
         {
             busy = value;
             activate.IsEnabled = signIn.IsEnabled = language.IsEnabled = email.IsEnabled =
                 password.IsEnabled = license.IsEnabled = !value;
+            branchPicker.IsEnabled = !value && sync is not null && branchPicker.Items.Count > 0;
+            verifyBranch.IsEnabled = !value && sync is not null && branchPicker.SelectedItem is ConnectedBranchChoice;
+        }
+        branchPicker.SelectionChanged += (_, _) =>
+            verifyBranch.IsEnabled = !busy && sync is not null && branchPicker.SelectedItem is ConnectedBranchChoice;
+
+        async Task VerifyBranchAsync()
+        {
+            if (sync is null || session is null || branchPicker.SelectedItem is not ConnectedBranchChoice choice)
+                throw new InvalidOperationException("Select an assigned branch.");
+            var scope = await sync.SelectScopeAsync(choice.Id);
+            // Read-only rehearsal; no local database is opened and no sales or
+            // inventory events are posted. Check the selected branch is returned.
+            var page = await sync.PullBranchAsync(session.AccessToken, scope.Revision, "branches", null, 250);
+            if (!page.Records.Any(row => row.ServerId == scope.BranchId) && !page.HasMore)
+                throw new InvalidOperationException("The selected branch was not confirmed.");
+            status.Text = T("Branch access verified online. No operational dashboard or local data was opened.",
+                "دسترسی شعبه آنلاین تأیید شد. داشبورد عملیاتی یا اطلاعات محلی باز نشد.",
+                "څانګې ته آنلاین لاسرسی تایید شو. عملیاتي ډشبورډ یا ځايي معلومات نه دي پرانیستل شوي.");
         }
         async Task<string> InstallationIdAsync(bool mayCreate)
         {
@@ -129,6 +167,7 @@ internal static class ConnectedLicensingPreview
         activate.Click += async (_, _) =>
         {
             if (busy) return;
+            ClearSession();
             var enteredKey = license.Password;
             license.Clear();
             SetBusy(true);
@@ -156,6 +195,7 @@ internal static class ConnectedLicensingPreview
         signIn.Click += async (_, _) =>
         {
             if (busy) return;
+            ClearSession();
             var enteredPassword = password.Password;
             password.Clear();
             SetBusy(true);
@@ -165,23 +205,47 @@ internal static class ConnectedLicensingPreview
                 using var key = WindowsStandaloneDeviceKey.OpenOrCreate(paths, id);
                 var entitlement = store.ReadForOnlineSignIn(key) ??
                     throw new InvalidOperationException("An active connected entitlement is required.");
-                _ = await client.SignInConnectedAsync(entitlement, key, email.Text, enteredPassword);
-                status.Text = T("Sign-in verified. This preview does not open the pharmacy dashboard.",
-                    "ورود تأیید شد. داشبورد دواخانه در این پیش‌نمایش باز نمی‌شود.",
-                    "ننوتل تایید شول. په دې ازمایښتي بڼه کې د درملتون ډشبورډ نه پرانیستل کېږي.");
+                session = await client.SignInConnectedAsync(entitlement, key, email.Text, enteredPassword);
+                sync = ConnectedWindowsSyncTransport.CreateLoopbackPreview(session, port, certificatePin, signingKey);
+                if (!(await sync.GetPolicyAsync()).Enabled)
+                    throw new InvalidOperationException("Connected sync rehearsal is not enabled.");
+                var branches = await sync.ListBranchesAsync();
+                branchPicker.ItemsSource = branches;
+                if (branches.Count == 1)
+                {
+                    branchPicker.SelectedIndex = 0;
+                    await VerifyBranchAsync();
+                }
+                else
+                    status.Text = T("Sign-in verified. Select an assigned branch to check online access.",
+                        "ورود تأیید شد. برای بررسی دسترسی آنلاین یک شعبه را انتخاب کنید.",
+                        "ننوتل تایید شول. د آنلاین لاسرسي لپاره یوه ټاکل شوې څانګه غوره کړئ.");
             }
             catch (Exception)
             {
-                status.Text = T("Sign-in could not be verified. Check test credentials, activation, and connection.",
+                ClearSession();
+                status.Text = T("Sign-in or branch access could not be verified. Check test credentials, activation, and connection.",
                     "ورود تأیید نشد. معلومات حساب آزمایشی، جواز و اتصال را بررسی کنید.",
                     "ننوتل تایید نه شول. ازمایښتي حساب، جواز او اړیکه وګورئ.");
+            }
+            finally { SetBusy(false); }
+        };
+        verifyBranch.Click += async (_, _) =>
+        {
+            if (busy) return;
+            SetBusy(true);
+            try { await VerifyBranchAsync(); }
+            catch
+            {
+                ClearSession();
+                status.Text = T("Branch access changed or is unavailable. Sign in again.", "دسترسی شعبه تغییر کرده یا در دسترس نیست. دوباره وارد شوید.", "څانګې ته لاسرسی بدل شوی یا نشته. بیا ننوځئ.");
             }
             finally { SetBusy(false); }
         };
         window.Closing += (_, args) =>
         {
             if (busy) args.Cancel = true;
-            else { password.Clear(); license.Clear(); }
+            else { ClearSession(); password.Clear(); license.Clear(); }
         };
         window.ShowDialog();
     }
