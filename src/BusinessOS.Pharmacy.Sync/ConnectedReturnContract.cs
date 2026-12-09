@@ -20,6 +20,12 @@ public sealed record ConnectedCorrectionDraft(DateOnly BusinessDate, NativeCorre
 
 public sealed record ConnectedCorrectionMedicineResults(IReadOnlyList<NativeCorrectionMedicine> Medicines, bool HasMore);
 
+public sealed record ConnectedPurchaseChoice(string Id, string Name, string Code, string Unit, bool ExpiryRequired)
+{
+    public string Label => $"{Name} · {Code} {Unit}";
+}
+public sealed record ConnectedPurchaseChoices(DateOnly BusinessDate, IReadOnlyList<ConnectedPurchaseChoice> Items, bool HasMore);
+
 internal static class ConnectedReturnContract
 {
     private static CloudSyncAuthorizationException Denied() => new("The current purchase return evidence is unavailable.");
@@ -50,6 +56,24 @@ internal static class ConnectedReturnContract
             !DateOnly.TryParseExact(Text(e, "business_date"), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date)) throw Denied();
         return date;
     }
+    internal static ConnectedPurchaseChoices PurchaseChoices(JsonElement e, BranchSyncScope scope, string location, string kind)
+    {
+        var day = Identity(e, scope, location);
+        if (Text(e, "kind") != kind) throw Denied();
+        var rows = e.GetProperty("items");
+        if (rows.GetArrayLength() > 50) throw Denied();
+        var items = new List<ConnectedPurchaseChoice>();
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var row in rows.EnumerateArray())
+        {
+            Unique(row);
+            var id = Text(row, "id");
+            if (!ids.Add(id)) throw Denied();
+            items.Add(new(id, Text(row, "name"), Text(row, "code"), Text(row, "unit", true), row.GetProperty("expiry_required").GetBoolean()));
+        }
+        return new(day, items, e.GetProperty("has_more").GetBoolean());
+    }
+
     internal static IReadOnlyList<ConnectedReturnSource> Sources(JsonElement e, BranchSyncScope scope, string location, ConnectedPurchaseInvoice invoice)
     {
         _ = Identity(e, scope, location);

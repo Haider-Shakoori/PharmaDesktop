@@ -18,6 +18,7 @@ internal static class ConnectedStockPreview
         window.Content = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         var locations = new ComboBox { ItemsSource = scope.LocationIds, SelectedIndex = scope.LocationIds.Count == 1 ? 0 : -1 };
         var query = new TextBox { MaxLength = 120 };
+        var receive = new Button { Content = t("New received purchase", "خرید جدید دریافت‌شده", "نوی ترلاسه شوی پېرود") };
         var refresh = new Button { Content = t("Load current records", "دریافت معلومات فعلی", "اوسني معلومات راوړئ") };
         var stock = new DataGrid { Height = 210, IsReadOnly = true, AutoGenerateColumns = false, CanUserAddRows = false, CanUserDeleteRows = false };
         var invoices = new DataGrid { Height = 210, IsReadOnly = true, AutoGenerateColumns = false, CanUserAddRows = false, CanUserDeleteRows = false };
@@ -63,7 +64,7 @@ internal static class ConnectedStockPreview
         foreach (var control in new UIElement[] {
             new TextBlock { Text = online ? t("Online transactions require explicit current server authorization.", "معاملات آنلاین نیازمند اجازه فعلی سرور است.", "آنلاین معاملې د سرور اوسنۍ اجازه غواړي.") : t("Disposable server only. Return transactions require explicit server authorization.", "فقط سرور آزمایشی؛ برگشت خرید نیازمند اجازه سرور است.", "یوازې ازمایښتي سرور؛ بېرته ورکړه د سرور اجازه غواړي."), TextWrapping = TextWrapping.Wrap },
             new TextBlock { Text = t("Stock location", "محل ذخیره", "د زېرمې ځای") }, locations,
-            new TextBlock { Text = t("Search medicine, batch or invoice number", "جستجوی دوا، بچ یا شماره بل", "درمل، بسته یا بل ولټوئ") }, query, refresh,
+            new TextBlock { Text = t("Search medicine, batch or invoice number", "جستجوی دوا، بچ یا شماره بل", "درمل، بسته یا بل ولټوئ") }, query, refresh, receive,
             new TextBlock { Text = t("Inventory batches", "بچ‌های موجودی", "د زېرمې بستې") }, stock,
             new TextBlock { Text = t("Quantity change (+/-)", "تغییر تعداد (+/-)", "د مقدار بدلون (+/-)") }, delta, adjustCode,
             new TextBlock { Text = t("Adjustment reason", "دلیل تعدیل", "د سمون دلیل") }, adjustReason, adjust, retryAdjustment,
@@ -103,6 +104,7 @@ internal static class ConnectedStockPreview
         void Update()
         {
             refresh.IsEnabled = valid && !busy && locations.SelectedItem is string;
+            receive.IsEnabled = valid && inspected && !busy && !pending && !adjustmentPending && locations.SelectedItem is string && snapshot?.CanManagePurchases == true;
             returnButton.IsEnabled = valid && inspected && !busy && !pending && snapshot?.PurchaseWriteEnabled == true && invoices.SelectedItem is ConnectedPurchaseInvoice;
             post.IsEnabled = valid && inspected && !busy && !pending && selectedInvoice is not null && sources.SelectedItem is ConnectedReturnSource;
             var canPurchase = valid && inspected && !busy && !pending && snapshot?.PurchaseWriteEnabled == true;
@@ -157,6 +159,13 @@ internal static class ConnectedStockPreview
                 (!snapshot.CanAdjust ? t("Inventory access unavailable. ", "دسترسی موجودی موجود نیست. ", "زېرمه ته لاسرسی نشته. ") : "") +
                 (!snapshot.CanManagePurchases ? t("Purchasing access unavailable. ", "دسترسی خرید موجود نیست. ", "پېرود ته لاسرسی نشته. ") : "") +
                 (snapshot.BatchesHasMore || snapshot.InvoicesHasMore ? t("Refine search to view more records.", "جستجو را دقیق‌تر کنید.", "لټون دقیق کړئ.") : "");
+        });
+        receive.Click += async (_, _) => await RunAsync(async () =>
+        {
+            if (pending || adjustmentPending || locations.SelectedItem is not string location || snapshot is null) return;
+            await ReceivePurchaseAsync(window, workspace, journal, scope, location, snapshot.BusinessDate, t);
+            Clear();
+            await InspectAsync();
         });
         stock.SelectionChanged += (_, _) => Update();
         adjust.Click += async (_, _) => await RunAsync(async () =>
@@ -362,4 +371,97 @@ internal static class ConnectedStockPreview
         window.Closing += (_, args) => { if (busy) args.Cancel = true; else { timer.Stop(); Clear(); } };
         window.ShowDialog();
     }
+    private static Task ReceivePurchaseAsync(Window owner, ConnectedWindowsWorkspace workspace, ProtectedConnectedPurchaseJournal journal,
+        BranchSyncScope scope, string location, DateOnly day, Func<string, string, string, string> t)
+    {
+        var dialog = new Window { Owner = owner, Title = t("Receive new purchase", "دریافت خرید جدید", "نوی پېرود ترلاسه کړئ"),
+            Width = 660, Height = 700, WindowStartupLocation = WindowStartupLocation.CenterOwner, FlowDirection = owner.FlowDirection };
+        var panel = new StackPanel { Margin = new Thickness(16) };
+        dialog.Content = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        TextBox Field(string label, string value = "", int max = 24)
+        {
+            panel.Children.Add(new TextBlock { Text = label });
+            var field = new TextBox { Text = value, MaxLength = max };
+            panel.Children.Add(field);
+            return field;
+        }
+        Button ButtonFor(string label) { var b = new Button { Content = label }; panel.Children.Add(b); return b; }
+        var supplierQuery = Field(t("Find supplier", "جستجوی عرضه‌کننده", "عرضه کوونکی ولټوئ"), "", 120);
+        var searchSupplier = ButtonFor(t("Search", "جستجو", "لټون"));
+        var suppliers = new ComboBox { DisplayMemberPath = nameof(ConnectedPurchaseChoice.Label) }; panel.Children.Add(suppliers);
+        var medicineQuery = Field(t("Find medicine", "جستجوی دوا", "درمل ولټوئ"), "", 120);
+        var searchMedicine = ButtonFor(t("Search", "جستجو", "لټون"));
+        var medicines = new ComboBox { DisplayMemberPath = nameof(ConnectedPurchaseChoice.Label) }; panel.Children.Add(medicines);
+        var quantity = Field(t("Purchase quantity", "تعداد خرید", "د پېرود مقدار"), "1");
+        var cost = Field(t("Unit cost", "قیمت خرید", "د پېرود بیه"), "0");
+        var price = Field(t("Sale price", "قیمت فروش", "د پلور بیه"));
+        var batch = Field(t("Batch number (optional)", "شماره بچ (اختیاری)", "د بستې شمېره (اختیاري)"), "", 120);
+        var manufactured = Field(t("Manufacture date (optional)", "تاریخ تولید (اختیاری)", "د تولید نېټه (اختیاري)"), "", 10);
+        var expiry = Field(t("Expiry (yyyy-MM-dd)", "انقضا", "پای نېټه"), "", 10);
+        var add = ButtonFor(t("Add medicine", "افزودن دوا", "درمل زیات کړئ"));
+        var linesView = new ListBox { Height = 120, DisplayMemberPath = nameof(NativeCorrectionDraftLine.Description) }; panel.Children.Add(linesView);
+        var remove = ButtonFor(t("Remove line", "حذف قلم", "توکی لرې کړئ"));
+        var due = Field(t("Due date (yyyy-MM-dd)", "تاریخ سررسید", "د ورکړې نېټه"), day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), 10);
+        var invoice = Field(t("Supplier invoice number (optional)", "شماره بل عرضه‌کننده (اختیاری)", "د عرضه کوونکي بل شمېره"), "", 80);
+        var post = ButtonFor(t("Confirm purchase, GRN and payable", "تأیید خرید، رسید و بدهی", "پېرود، رسید او پور تایید کړئ"));
+        var status = new TextBlock { TextWrapping = TextWrapping.Wrap }; panel.Children.Add(status);
+        var lines = new List<NativeCorrectionDraftLine>();
+        var busy = false;
+        var retained = false;
+        void Refresh() { linesView.ItemsSource = lines.ToArray(); status.Text = $"{lines.Sum(x => x.Quantity * x.Cost):0.####} AFN"; }
+        async Task Run(Func<Task> action)
+        {
+            if (busy || retained) return;
+            busy = true; panel.IsEnabled = false;
+            try { await action(); }
+            catch { status.Text = t("Operation unavailable. Review authority and retained request.", "عملیات ممکن نیست. دسترسی و درخواست محفوظ را بررسی کنید.", "عملیات نشته. لاسرسی او ساتل شوې غوښتنه وګورئ."); }
+            finally { busy = false; panel.IsEnabled = !retained; }
+        }
+        async Task Search(string kind, TextBox query, ComboBox choices)
+        {
+            if (string.IsNullOrWhiteSpace(query.Text)) return;
+            choices.ItemsSource = null;
+            var result = await workspace.SearchPurchaseChoicesAsync(location, kind, query.Text.Trim());
+            if (result.BusinessDate != day) throw new InvalidOperationException();
+            choices.ItemsSource = result.Items;
+        }
+        searchSupplier.Click += async (_, _) => await Run(() => Search("supplier", supplierQuery, suppliers));
+        searchMedicine.Click += async (_, _) => await Run(() => Search("medicine", medicineQuery, medicines));
+        decimal Amount(TextBox field) => decimal.TryParse(field.Text, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var value) &&
+            value >= 0 && value <= 999999999999m && decimal.Round(value, 4) == value ? value : throw new ArgumentException();
+        DateOnly? Date(TextBox field) => string.IsNullOrWhiteSpace(field.Text) ? null :
+            DateOnly.TryParseExact(field.Text, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date) ? date : throw new ArgumentException();
+        add.Click += (_, _) =>
+        {
+            if (busy || retained || medicines.SelectedItem is not ConnectedPurchaseChoice medicine || lines.Count >= 50 || lines.Any(x => x.MedicineId == medicine.Id)) return;
+            try
+            {
+                var q = Amount(quantity); var c = Amount(cost); var exp = Date(expiry); var mfg = Date(manufactured);
+                if (q <= 0 || q > 999999999m || (medicine.ExpiryRequired && exp is null) || mfg > day || (mfg.HasValue && exp.HasValue && exp < mfg)) throw new ArgumentException();
+                lines.Add(new NativeCorrectionDraftLine("", medicine.Id, $"{medicine.Label} × {q:0.####} @ {c:0.####}", q, c, 0, 0)
+                { BatchNumber = string.IsNullOrWhiteSpace(batch.Text) ? null : batch.Text.Trim(), ManufacturedAt = mfg, ExpiresAt = exp,
+                    SalePrice = string.IsNullOrWhiteSpace(price.Text) ? null : Amount(price) });
+                Refresh();
+            }
+            catch (ArgumentException) { status.Text = t("Review quantities, prices and dates.", "تعداد، قیمت و تاریخ را بررسی کنید.", "مقدار، بیه او نېټې وګورئ."); }
+        };
+        remove.Click += (_, _) => { if (!busy && !retained && linesView.SelectedItem is NativeCorrectionDraftLine line) { lines.Remove(line); Refresh(); } };
+        post.Click += async (_, _) => await Run(async () =>
+        {
+            if (suppliers.SelectedItem is not ConnectedPurchaseChoice supplier || lines.Count == 0) return;
+            var request = NativePurchaseCommand.Receive(scope.TenantId, scope.UserId, scope.Revision, Guid.NewGuid(), day,
+                location, supplier.Id, lines, Date(due) ?? throw new ArgumentException(), invoice.Text, DateTimeOffset.UtcNow);
+            if (MessageBox.Show(dialog, t("Post full receipt and unpaid supplier invoice? AFN ", "رسید کامل و بل پرداخت‌نشده ثبت شود؟ ", "بشپړ رسید او ناتادیه بل ثبت شي؟ ") +
+                lines.Sum(x => x.Quantity * x.Cost).ToString("0.####", CultureInfo.InvariantCulture), dialog.Title,
+                MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+            retained = true;
+            var result = await journal.SubmitAsync(request.Event);
+            if (result.ServerId is not null) { status.Text = t("Accepted invoice: ", "بل ثبت شد: ", "بل ثبت شو: ") + result.ServerId; }
+            else status.Text = t("Original retained. Close and retry from purchase review.", "درخواست اصلی محفوظ است. از بخش خرید دوباره بفرستید.", "اصلي غوښتنه ساتل شوې؛ د پېرود له برخې بیا ولېږئ.");
+        });
+        dialog.Closing += (_, e) => { if (busy) e.Cancel = true; };
+        dialog.ShowDialog();
+        return Task.CompletedTask;
+    }
+
 }

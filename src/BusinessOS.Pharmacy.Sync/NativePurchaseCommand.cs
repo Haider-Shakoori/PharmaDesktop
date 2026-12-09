@@ -25,7 +25,7 @@ public sealed class NativePurchaseCommand
         var payload = json.RootElement;
         var revision = payload.GetProperty("scope_revision").GetString();
         if (revision is null || !Regex.IsMatch(revision, "^[a-f0-9]{64}$") ||
-            item.EventType is not ("purchase.return.v1" or "purchase.correction.v1" or "purchase.correction.complete.v1") ||
+            item.EventType is not ("purchase.return.v1" or "purchase.correction.v1" or "purchase.correction.complete.v1" or "connected.purchase.receive.v1") ||
             !Guid.TryParse(item.IdempotencyKey, out var key) || key == Guid.Empty ||
             payload.GetProperty("actor_id").GetString() != item.ActorUserId ||
             payload.GetProperty("idempotency_key").GetString() != item.IdempotencyKey)
@@ -123,6 +123,41 @@ public sealed class NativePurchaseCommand
             ["due_date"] = dueDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
         };
         return Build(tenant, actor, revision, key, "purchase.correction.complete.v1", payload, createdAt);
+    }
+
+    public static NativePurchaseCommand Receive(string tenant, string actor, string revision, Guid key, DateOnly day,
+        string location, string supplier, IReadOnlyList<NativeCorrectionDraftLine> lines, DateOnly dueDate, string? invoiceNumber,
+        DateTimeOffset createdAt)
+    {
+        if (key == Guid.Empty || !Regex.IsMatch(revision, "^[a-f0-9]{64}$") || dueDate < day ||
+            lines.Count is < 1 or > 50 || lines.Select(x => x.MedicineId).Distinct(StringComparer.Ordinal).Count() != lines.Count ||
+            invoiceNumber?.Length > 80) throw new ArgumentException("Review purchase and supplier due date.");
+        var total = lines.Sum(x => x.Quantity * x.Cost - x.Discount + x.Landed);
+        if (total <= 0 || total > 999999999999m || decimal.Round(total, 4) != total) throw new ArgumentException("Invalid purchase total.");
+        object Row(NativeCorrectionDraftLine x)
+        {
+            if (x.Quantity <= 0 || x.Quantity > 999999999m || x.Discount > x.Quantity * x.Cost ||
+                x.BatchNumber?.Length > 120 || x.ManufacturedAt > day ||
+                (x.ManufacturedAt.HasValue && x.ExpiresAt.HasValue && x.ExpiresAt < x.ManufacturedAt))
+                throw new ArgumentException("Review quantity, discount and receipt dates.");
+            return new {
+                medicine_id = Required(x.MedicineId), ordered_quantity = Money(x.Quantity), unit_cost = Money(x.Cost),
+                discount_amount = Money(x.Discount), landed_cost_allocated = Money(x.Landed),
+                batch_number = x.BatchNumber, manufactured_at = x.ManufacturedAt?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                expires_at = x.ExpiresAt?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                sale_price = x.SalePrice.HasValue ? Money(x.SalePrice.Value) : null
+            };
+        }
+        var payload = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["idempotency_key"] = key.ToString(), ["actor_id"] = Required(actor), ["scope_revision"] = revision,
+            ["business_date"] = day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            ["stock_location_id"] = Required(location), ["supplier_id"] = Required(supplier),
+            ["due_date"] = dueDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            ["supplier_invoice_number"] = string.IsNullOrWhiteSpace(invoiceNumber) ? null : invoiceNumber.Trim(),
+            ["expected_total"] = Money(total), ["lines"] = lines.Select(Row).ToArray()
+        };
+        return Build(tenant, actor, revision, key, "connected.purchase.receive.v1", payload, createdAt);
     }
 
     private static Dictionary<string, object?> Base(string actor, string revision, Guid key, DateOnly day,

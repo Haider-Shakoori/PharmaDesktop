@@ -269,9 +269,9 @@ public sealed class ConnectedWindowsSyncTransport : IBranchCloudSyncTransport, I
                 !Guid.TryParseExact(Get(online ? "journal_instance_id" : "database_instance_id"), "D", out var db) || db == Guid.Empty)
                 throw Denied();
         }
-        else if (item.EventType is not ("purchase.return.v1" or "purchase.correction.v1" or "purchase.correction.complete.v1") ||
+        else if (item.EventType is not ("purchase.return.v1" or "purchase.correction.v1" or "purchase.correction.complete.v1" or "connected.purchase.receive.v1") ||
             Get("actor_id") != scope.UserId || Get("scope_revision") != scope.Revision ||
-            !scope.IncludesLocation(Get(item.EventType == "purchase.correction.complete.v1" ? "stock_location_id" : "location_id")))
+            !scope.IncludesLocation(Get(item.EventType is "purchase.correction.complete.v1" or "connected.purchase.receive.v1" ? "stock_location_id" : "location_id")))
             throw Denied();
 
         var fresh = await SelectScopeAsync(scope.BranchId, ct);
@@ -446,6 +446,17 @@ public sealed class ConnectedWindowsSyncTransport : IBranchCloudSyncTransport, I
         {
             throw Denied();
         }
+    }
+
+    internal async Task<ConnectedPurchaseChoices> ReadPurchaseChoicesAsync(BranchSyncScope scope, string location, string kind, string search, CancellationToken ct)
+    {
+        DemandSession(_session.AccessToken);
+        if (!scope.IncludesLocation(location) || scope.TenantId != _session.TenantId ||
+            scope.UserId != _session.UserId.ToString(CultureInfo.InvariantCulture) || scope.ActivationId != _session.ActivationId ||
+            scope.AccessStamp == Guid.Empty || kind is not ("supplier" or "medicine") || string.IsNullOrWhiteSpace(search) || search.Length > 120) throw Denied();
+        var data = await _client.ReadConnectedPurchaseChoicesAsync(_session.AccessToken, scope, location, kind, search.Trim(), ct);
+        DemandSession(_session.AccessToken);
+        return ConnectedReturnContract.PurchaseChoices(data, scope, location, kind);
     }
 
     internal async Task<ConnectedStockSnapshot> ReadStockWorkspaceAsync(BranchSyncScope scope, string location, string search, CancellationToken ct)

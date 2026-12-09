@@ -127,6 +127,9 @@ public sealed partial class CloudSyncClient : ICloudSyncTransport, IBranchCloudS
         string accessToken, IReadOnlyList<CloudSyncOutboxItem> events, string? revision, CancellationToken cancellationToken,
         Func<string, JsonElement, (string Token, string Signature)>? signChallenge = null)
     {
+        if (events.Any(x => x.EventType == "connected.purchase.receive.v1") &&
+            (signChallenge is null || _options.PushPath != "/api/v2/desktop/sync/push" || revision is null || events.Count != 1))
+            throw new CloudSyncAuthorizationException("Connected receiving requires device-proven online authority.");
         if (events.Any(x => x.EventType is "purchase.return.v1" or "purchase.correction.v1" or "purchase.correction.complete.v1") &&
             (revision is null || events.Count != 1))
             throw new CloudSyncTransportException("Purchase command requires an explicit current branch scope.", true);
@@ -171,7 +174,7 @@ public sealed partial class CloudSyncClient : ICloudSyncTransport, IBranchCloudS
         if (signChallenge is not null)
         {
             if (revision is null || payloadEvents.Count != 1 ||
-                payloadEvents[0].EventType is not ("sale.completed" or "purchase.return.v1" or "purchase.correction.v1" or "purchase.correction.complete.v1" or "inventory.adjusted") ||
+                payloadEvents[0].EventType is not ("sale.completed" or "purchase.return.v1" or "purchase.correction.v1" or "purchase.correction.complete.v1" or "connected.purchase.receive.v1" or "inventory.adjusted") ||
                 _options.PushPath != "/api/v2/desktop/sync/push")
                 throw new CloudSyncAuthorizationException("Only one supported scoped Windows operation may use this proof protocol.");
             // Serialize exactly once, hash those bytes, and send the identical bytes.
@@ -366,6 +369,10 @@ public sealed partial class CloudSyncClient : ICloudSyncTransport, IBranchCloudS
     internal Task<JsonElement> ReadConnectedPosCustomersAsync(string token, BranchSyncScope scope, string location, string search, CancellationToken ct) =>
         ReadConnectedDataAsync(token, "/api/v2/desktop/pos/customers?branch_id=" + Uri.EscapeDataString(scope.BranchId) +
             "&stock_location_id=" + Uri.EscapeDataString(location) + "&q=" + Uri.EscapeDataString(search), scope.Revision, ct);
+
+    internal Task<JsonElement> ReadConnectedPurchaseChoicesAsync(string token, BranchSyncScope scope, string location, string kind, string search, CancellationToken ct) =>
+        ReadConnectedDataAsync(token, "/api/v2/desktop/purchases/choices?branch_id=" + Uri.EscapeDataString(scope.BranchId) +
+            "&stock_location_id=" + Uri.EscapeDataString(location) + "&kind=" + Uri.EscapeDataString(kind) + "&q=" + Uri.EscapeDataString(search), scope.Revision, ct);
 
     internal Task<JsonElement> ReadConnectedStockWorkspaceAsync(string token, BranchSyncScope scope, string location, string search, CancellationToken ct) =>
         ReadConnectedDataAsync(token, "/api/v2/desktop/stock/workspace?branch_id=" + Uri.EscapeDataString(scope.BranchId) +
