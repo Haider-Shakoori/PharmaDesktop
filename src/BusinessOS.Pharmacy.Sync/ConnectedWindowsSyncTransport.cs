@@ -269,9 +269,9 @@ public sealed class ConnectedWindowsSyncTransport : IBranchCloudSyncTransport, I
                 !Guid.TryParseExact(Get(online ? "journal_instance_id" : "database_instance_id"), "D", out var db) || db == Guid.Empty)
                 throw Denied();
         }
-        else if (item.EventType is not ("purchase.return.v1" or "purchase.correction.v1" or "purchase.correction.complete.v1" or "connected.purchase.receive.v1" or "mobile.customer.payment" or "mobile.supplier.payment" or "mobile.inventory.write_off" or "mobile.branch.sale.return" or "connected.branch.transfer.request.v1" or "connected.branch.transfer.transition.v1") ||
+        else if (item.EventType is not ("purchase.return.v1" or "purchase.correction.v1" or "purchase.correction.complete.v1" or "connected.purchase.receive.v1" or "mobile.customer.payment" or "mobile.supplier.payment" or "mobile.inventory.write_off" or "mobile.branch.sale.return" or "connected.branch.transfer.request.v1" or "connected.branch.transfer.transition.v1" or "mobile.cashier.shift" or "mobile.branch.closing.transition" or "connected.expense.post.v1" or "connected.expense.reverse.v1") ||
             Get("actor_id") != scope.UserId || Get("scope_revision") != scope.Revision ||
-            !scope.IncludesLocation(Get(item.EventType is "purchase.correction.complete.v1" or "connected.purchase.receive.v1" or "mobile.customer.payment" or "mobile.supplier.payment" or "mobile.inventory.write_off" or "mobile.branch.sale.return" or "connected.branch.transfer.request.v1" or "connected.branch.transfer.transition.v1" ? "stock_location_id" : "location_id")))
+            !scope.IncludesLocation(Get(item.EventType is "purchase.correction.complete.v1" or "connected.purchase.receive.v1" or "mobile.customer.payment" or "mobile.supplier.payment" or "mobile.inventory.write_off" or "mobile.branch.sale.return" or "connected.branch.transfer.request.v1" or "connected.branch.transfer.transition.v1" or "mobile.cashier.shift" or "mobile.branch.closing.transition" or "connected.expense.post.v1" or "connected.expense.reverse.v1" ? "stock_location_id" : "location_id")))
             throw Denied();
 
         var fresh = await SelectScopeAsync(scope.BranchId, ct);
