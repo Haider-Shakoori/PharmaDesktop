@@ -448,6 +448,43 @@ public sealed class ConnectedWindowsSyncTransport : IBranchCloudSyncTransport, I
         }
     }
 
+    private void DemandReviewScope(BranchSyncScope scope, string location)
+    {
+        DemandSession(_session.AccessToken);
+        if (!scope.IncludesLocation(location) || scope.TenantId != _session.TenantId ||
+            scope.UserId != _session.UserId.ToString(CultureInfo.InvariantCulture) || scope.ActivationId != _session.ActivationId ||
+            scope.AccessStamp == Guid.Empty) throw Denied();
+    }
+
+    internal async Task<ConnectedSaleReturnSource> ReadSaleReturnSourceAsync(BranchSyncScope scope, string location, string number, CancellationToken ct)
+    {
+        DemandReviewScope(scope, location);
+        if (string.IsNullOrWhiteSpace(number) || number.Length > 120) throw Denied();
+        var data = await _client.ReadSaleReturnSourceAsync(_session.AccessToken, scope, location, number.Trim(), ct);
+        DemandReviewScope(scope, location);
+        return ConnectedReturnContract.SaleReturnSource(data, scope, location, number.Trim());
+    }
+
+    internal async Task<ConnectedSaleReturnQuote> ReadSaleReturnQuoteAsync(BranchSyncScope scope, string location, ConnectedSaleReturnSource source,
+        IReadOnlyList<(string LineId, decimal Quantity)> lines, CancellationToken ct)
+    {
+        DemandReviewScope(scope, location);
+        if (lines.Count is < 1 or > 100 || lines.Select(x => x.LineId).Distinct(StringComparer.Ordinal).Count() != lines.Count ||
+            lines.Any(x => x.Quantity <= 0 || decimal.Round(x.Quantity, 4) != x.Quantity ||
+                !source.Lines.Any(y => y.Id == x.LineId && x.Quantity <= y.Remaining))) throw Denied();
+        var data = await _client.ReadSaleReturnQuoteAsync(_session.AccessToken, scope, location, source, lines, ct);
+        DemandReviewScope(scope, location);
+        return ConnectedReturnContract.SaleReturnQuote(data, scope, location, source);
+    }
+
+    internal async Task<ConnectedTransferSnapshot> ReadTransfersAsync(BranchSyncScope scope, string location, CancellationToken ct)
+    {
+        DemandReviewScope(scope, location);
+        var data = await _client.ReadTransfersAsync(_session.AccessToken, scope, location, ct);
+        DemandReviewScope(scope, location);
+        return ConnectedReturnContract.Transfers(data, scope, location);
+    }
+
     internal async Task<ConnectedSettlementChoices> ReadSettlementChoicesAsync(BranchSyncScope scope, string location, string kind, string search, CancellationToken ct)
     {
         DemandSession(_session.AccessToken);
