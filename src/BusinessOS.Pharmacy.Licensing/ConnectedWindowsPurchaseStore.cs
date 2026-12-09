@@ -85,7 +85,7 @@ public sealed class ConnectedWindowsPurchaseStore
             // A formerly assigned location may be absent now. Keep the original
             // discoverable, but do not allow retention or acceptance under new authority.
             if (value.Original.TenantId != scope.TenantId || value.Original.ActorUserId != scope.UserId ||
-                value.Original.EventType is not ("purchase.return.v1" or "purchase.correction.v1" or "purchase.correction.complete.v1" or "connected.purchase.receive.v1" or "mobile.customer.payment" or "mobile.supplier.payment" or "mobile.inventory.write_off" or "mobile.branch.sale.return" or "connected.branch.transfer.request.v1" or "connected.branch.transfer.transition.v1"))
+                value.Original.EventType is not ("purchase.return.v1" or "purchase.correction.v1" or "purchase.correction.complete.v1" or "connected.purchase.receive.v1" or "mobile.customer.payment" or "mobile.supplier.payment" or "mobile.inventory.write_off" or "mobile.branch.sale.return" or "connected.branch.transfer.request.v1" or "connected.branch.transfer.transition.v1" or "mobile.cashier.shift" or "mobile.branch.closing.transition" or "connected.expense.post.v1" or "connected.expense.reverse.v1"))
                 throw new CryptographicException("Invalid protected connected purchase original.");
             return new Stored(value, snapshot.EnvelopeSha256);
         }
@@ -117,7 +117,7 @@ public sealed class ConnectedWindowsPurchaseStore
     private static void DemandOriginal(BranchSyncScope scope, CloudSyncOutboxItem item)
     {
         if (scope.AccessStamp == Guid.Empty || item.TenantId != scope.TenantId ||
-            item.ActorUserId != scope.UserId || item.EventType is not ("purchase.return.v1" or "purchase.correction.v1" or "purchase.correction.complete.v1" or "connected.purchase.receive.v1" or "mobile.customer.payment" or "mobile.supplier.payment" or "mobile.inventory.write_off" or "mobile.branch.sale.return" or "connected.branch.transfer.request.v1" or "connected.branch.transfer.transition.v1") ||
+            item.ActorUserId != scope.UserId || item.EventType is not ("purchase.return.v1" or "purchase.correction.v1" or "purchase.correction.complete.v1" or "connected.purchase.receive.v1" or "mobile.customer.payment" or "mobile.supplier.payment" or "mobile.inventory.write_off" or "mobile.branch.sale.return" or "connected.branch.transfer.request.v1" or "connected.branch.transfer.transition.v1" or "mobile.cashier.shift" or "mobile.branch.closing.transition" or "connected.expense.post.v1" or "connected.expense.reverse.v1") ||
             string.IsNullOrWhiteSpace(item.IdempotencyKey) || item.IdempotencyKey.Length > 191 ||
             item.PayloadJson.Length > 48 * 1024)
             throw new InvalidOperationException("The original purchase is outside current connected authority.");
@@ -128,7 +128,7 @@ public sealed class ConnectedWindowsPurchaseStore
             root.GetProperty("idempotency_key").GetString() != item.IdempotencyKey ||
             root.GetProperty("scope_revision").GetString() != scope.Revision ||
             root.GetProperty("actor_id").GetString() != scope.UserId ||
-            !scope.IncludesLocation(root.GetProperty(item.EventType is "purchase.correction.complete.v1" or "connected.purchase.receive.v1" or "mobile.customer.payment" or "mobile.supplier.payment" or "mobile.inventory.write_off" or "mobile.branch.sale.return" or "connected.branch.transfer.request.v1" or "connected.branch.transfer.transition.v1" ? "stock_location_id" : "location_id").GetString() ?? "") ||
+            !scope.IncludesLocation(root.GetProperty(item.EventType is "purchase.correction.complete.v1" or "connected.purchase.receive.v1" or "mobile.customer.payment" or "mobile.supplier.payment" or "mobile.inventory.write_off" or "mobile.branch.sale.return" or "connected.branch.transfer.request.v1" or "connected.branch.transfer.transition.v1" or "mobile.cashier.shift" or "mobile.branch.closing.transition" or "connected.expense.post.v1" or "connected.expense.reverse.v1" ? "stock_location_id" : "location_id").GetString() ?? "") ||
             !Guid.TryParse(item.IdempotencyKey, out var key) || key == Guid.Empty)
             throw new InvalidOperationException("The original purchase is outside current connected authority.");
     }
