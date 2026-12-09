@@ -465,23 +465,9 @@ public sealed class CloudSyncService : ICloudSyncService
             }
         }
 
-        // Inventory is pulled after local events are pushed. If the cloud rejected
-        // a sale only because this desktop had stale eligible stock, requeue that
-        // event now that the inventory stream has been refreshed. The next sync
-        // attempt can then apply the same idempotent sale against current stock.
-        var refreshedConflicts = await _store.GetConflictsAsync(
-            entitlement.TenantId,
-            200,
-            cancellationToken);
-        foreach (var conflict in refreshedConflicts.Where(x =>
-                     string.Equals(x.ErrorCode, "stock_conflict", StringComparison.OrdinalIgnoreCase)))
-        {
-            await _store.RetryConflictAsync(
-                entitlement.TenantId,
-                conflict.IdempotencyKey,
-                cancellationToken);
-        }
-
+        // Retryable stock conflicts already retain their bounded retry budget and
+        // scheduled backoff. Terminal conflicts require the original cashier's
+        // explicit review; never reset their attempt count after a pull.
         var queue = await _store.GetQueueSnapshotAsync(
             entitlement.TenantId,
             user.UserId,
