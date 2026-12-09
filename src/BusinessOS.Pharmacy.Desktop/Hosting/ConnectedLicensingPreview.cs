@@ -140,8 +140,22 @@ internal static class ConnectedLicensingPreview
             var scope = await sync.SelectScopeAsync(choice.Id);
             // Read-only rehearsal; no local database is opened and no sales or
             // inventory events are posted. Check the selected branch is returned.
-            var page = await sync.PullBranchAsync(session.AccessToken, scope.Revision, "branches", null, 250);
-            if (!page.Records.Any(row => row.ServerId == scope.BranchId) && !page.HasMore)
+            string? cursor = null;
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            var confirmed = false;
+            for (var pageNumber = 0; pageNumber < 40; pageNumber++)
+            {
+                var page = await sync.PullBranchAsync(session.AccessToken, scope.Revision, "branches", cursor, 250);
+                if (page.Records.Any(row => row.ServerId == scope.BranchId))
+                {
+                    confirmed = true;
+                    break;
+                }
+                if (!page.HasMore || string.IsNullOrWhiteSpace(page.NextCursor) || !seen.Add(page.NextCursor))
+                    break;
+                cursor = page.NextCursor;
+            }
+            if (!confirmed)
                 throw new InvalidOperationException("The selected branch was not confirmed.");
             status.Text = T("Branch access verified online. No operational dashboard or local data was opened.",
                 "دسترسی شعبه آنلاین تأیید شد. داشبورد عملیاتی یا اطلاعات محلی باز نشد.",

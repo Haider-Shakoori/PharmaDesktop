@@ -22,6 +22,9 @@ jobs:
         run: dotnet restore BusinessOS.Pharmacy.sln
       - name: Build
         run: dotnet build BusinessOS.Pharmacy.sln --configuration Release --no-restore
+      - name: Compile connected licensing WPF rehearsal
+        if: github.ref == 'refs/heads/feat/desktop-release-reconciliation-20261209'
+        run: dotnet build src/BusinessOS.Pharmacy.Desktop/BusinessOS.Pharmacy.Desktop.csproj --configuration ConnectedLicensingPreview
       - name: Unit tests
         run: dotnet test tests/BusinessOS.Pharmacy.UnitTests/BusinessOS.Pharmacy.UnitTests.csproj --configuration Release --no-build --verbosity normal
       - name: Integration tests
