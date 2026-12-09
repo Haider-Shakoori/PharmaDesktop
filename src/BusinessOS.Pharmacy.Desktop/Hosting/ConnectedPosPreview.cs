@@ -1,6 +1,8 @@
 using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Documents;
+using BusinessOS.Pharmacy.Licensing;
 using System.Windows.Threading;
 using System.Text.Json;
 using BusinessOS.Pharmacy.Application.Abstractions.Sync;
@@ -26,6 +28,11 @@ internal static class ConnectedPosPreview
         var add = new Button { Content = t("Add to cart", "افزودن به سبد", "ټوکرۍ ته زیات کړئ") };
         var cartList = new ListBox { Height = 125, DisplayMemberPath = nameof(CartLine.Label) };
         var remove = new Button { Content = t("Remove selected", "حذف انتخاب", "ټاکل شوی لرې کړئ") };
+        var hold = new Button { Content = t("Hold cart", "نگهداری سبد", "ټوکرۍ وساتئ") };
+        var heldList = new ComboBox { DisplayMemberPath = nameof(HeldCart.Label) };
+        var resume = new Button { Content = t("Resume held cart", "ادامه سبد نگهداری‌شده", "ساتل شوې ټوکرۍ بیا پیل کړئ") };
+        var discard = new Button { Content = t("Discard held cart", "حذف سبد نگهداری‌شده", "ساتل شوې ټوکرۍ لرې کړئ") };
+        var print = new Button { Content = t("Print last confirmed receipt", "چاپ آخرین رسید تأییدشده", "وروستی تایید شوی رسید چاپ کړئ") };
         var totalLabel = new TextBlock { FontWeight = FontWeights.Bold };
         var customerQuery = new TextBox { MaxLength = 120 };
         var customerSearch = new Button { Content = t("Find customer", "جستجوی مشتری", "پېرودونکی ولټوئ") };
@@ -39,10 +46,13 @@ internal static class ConnectedPosPreview
         foreach (var control in new UIElement[] {
             new TextBlock { Text = online ? t("Online non-prescription fixed-price sales; authorized customer credit available.", "فروش آنلاین ادویه بدون نسخه با قیمت ثابت؛ قرض با اجازه.", "بې نسخې ثابت قیمت آنلاین پلور؛ مجاز پور.") : t("Disposable server only. Non-prescription fixed-price sales and authorized customer credit.", "فقط سرور آزمایشی؛ فروش ادویه بدون نسخه با قیمت ثابت و قرض مجاز.", "یوازې ازمایښتي سرور؛ بې نسخې ثابت قیمت پلور او مجاز پور."), TextWrapping = TextWrapping.Wrap },
             new TextBlock { Text = t("Stock location", "محل ذخیره", "د زېرمې ځای") }, locations, query, search, results,
-            new TextBlock { Text = t("Quantity", "تعداد", "مقدار") }, quantity, add, cartList, remove, totalLabel, customerQuery, customerSearch, customers, walkIn, credit,
-            new TextBlock { Text = t("Cash portion of credit sale", "بخش نقدی فروش قرض", "د پور پلور نغدي برخه") }, cashReceived, checkout, retry, status })
+            new TextBlock { Text = t("Quantity", "تعداد", "مقدار") }, quantity, add, cartList, remove, totalLabel, hold, heldList, resume, discard, customerQuery, customerSearch, customers, walkIn, credit,
+            new TextBlock { Text = t("Cash portion of credit sale", "بخش نقدی فروش قرض", "د پور پلور نغدي برخه") }, cashReceived, checkout, retry, print, status })
             panel.Children.Add(control);
         var cart = new Dictionary<string, CartLine>(StringComparer.Ordinal);
+        var held = new List<HeldCart>();
+        ConnectedSaleIntent? accepted = null;
+        var holdSequence = 0;
         var busy = false;
         var ready = false;
         var pending = false;
@@ -52,7 +62,9 @@ internal static class ConnectedPosPreview
         decimal Total() => cart.Values.Sum(x => x.Quantity * x.Medicine.PriceMin);
         void Refresh()
         {
+            var selectedLine = (cartList.SelectedItem as CartLine)?.Medicine.Id;
             cartList.ItemsSource = cart.Values.ToArray();
+            if (selectedLine is not null && cart.TryGetValue(selectedLine, out var selected)) cartList.SelectedItem = selected;
             totalLabel.Text = Total().ToString("0.####", CultureInfo.InvariantCulture) + " AFN";
             locations.IsEnabled = ready && !busy && !pending;
             query.IsEnabled = search.IsEnabled = ready && !busy && !pending && locations.SelectedItem is string;
@@ -62,12 +74,18 @@ internal static class ConnectedPosPreview
             customerQuery.IsEnabled = customerSearch.IsEnabled = customers.IsEnabled = walkIn.IsEnabled = ready && !busy && !pending && locations.SelectedItem is string;
             credit.IsEnabled = customers.IsEnabled && creditAllowed && customers.SelectedItem is ConnectedPosCustomer;
             cashReceived.IsEnabled = credit.IsEnabled && credit.IsChecked == true;
+            hold.IsEnabled = ready && !busy && !pending && cart.Count > 0 && held.Count < 10 && locations.SelectedItem is string;
+            heldList.IsEnabled = ready && !busy && !pending;
+            resume.IsEnabled = heldList.IsEnabled && cart.Count == 0 && heldList.SelectedItem is HeldCart h && Equals(locations.SelectedItem, h.Location);
+            discard.IsEnabled = heldList.IsEnabled && heldList.SelectedItem is HeldCart;
+            print.IsEnabled = ready && !busy && !pending && accepted is not null;
             retry.IsEnabled = ready && !busy && pending;
         }
         async Task InspectAsync()
         {
             var retained = await journal.InspectAsync();
             pending = retained is { ServerId: null };
+            accepted = retained is { ServerId: not null } && retained.ScopeRevision == scope.Revision ? retained : null;
             if (pending)
                 status.Text = t("Unresolved original sale. Retry only the retained request: ", "فروش حل‌نشده. فقط درخواست اصلی را دوباره بفرستید: ", "ناحل شوی پلور. یوازې اصلي غوښتنه بیا ولېږئ: ") + retained!.Original.IdempotencyKey;
             ready = true;
@@ -81,6 +99,9 @@ internal static class ConnectedPosPreview
             catch
             {
                 ready = false;
+                accepted = null;
+                held.Clear();
+                heldList.ItemsSource = null;
                 cart.Clear();
                 results.ItemsSource = null;
                 ClearCustomer();
@@ -96,6 +117,81 @@ internal static class ConnectedPosPreview
             cashReceived.Text = "0";
         }
         locations.SelectionChanged += (_, _) => { cart.Clear(); results.ItemsSource = null; ClearCustomer(); Refresh(); };
+        void RefreshHeld()
+        {
+            heldList.ItemsSource = held.ToArray();
+            heldList.SelectedIndex = -1;
+            Refresh();
+        }
+        heldList.SelectionChanged += (_, _) => Refresh();
+        hold.Click += (_, _) =>
+        {
+            if (!ready || busy || pending || cart.Count == 0 || held.Count >= 10 || locations.SelectedItem is not string location) return;
+            if (MessageBox.Show(window, t("Hold items only for this session? Customer and payment selection will be cleared; stock is not reserved.", "فقط اقلام برای این نشست نگهداری شوند؟ مشتری و پرداخت پاک شده و موجودی رزرو نمی‌شود.", "یوازې توکي د دې ناستې لپاره وساتو؟ پېرودونکی او تادیه پاکېږي؛ زېرمه نه ساتل کېږي."),
+                window.Title, MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+            held.Add(new HeldCart(++holdSequence, location, cart.Values.ToArray()));
+            cart.Clear();
+            results.ItemsSource = null;
+            ClearCustomer();
+            customerQuery.Clear();
+            RefreshHeld();
+        };
+        discard.Click += (_, _) =>
+        {
+            if (!ready || busy || pending || heldList.SelectedItem is not HeldCart h) return;
+            if (MessageBox.Show(window, t("Discard selected held cart?", "سبد انتخاب‌شده حذف شود؟", "ټاکل شوې ساتل شوې ټوکرۍ لرې شي؟"),
+                window.Title, MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+            held.Remove(h);
+            RefreshHeld();
+        };
+        resume.Click += async (_, _) => await RunAsync(async () =>
+        {
+            if (pending || cart.Count != 0 || heldList.SelectedItem is not HeldCart h ||
+                locations.SelectedItem is not string location || h.Location != location) return;
+            var restored = new Dictionary<string, CartLine>(StringComparer.Ordinal);
+            foreach (var line in h.Lines)
+            {
+                var catalog = await workspace.SearchPosAsync(location, line.Medicine.Code);
+                var medicine = catalog.Items.SingleOrDefault(x => x.Id == line.Medicine.Id);
+                if (medicine is null || medicine.Available < line.Quantity || medicine.PriceMin != medicine.PriceMax ||
+                    medicine.PriceMin != line.Medicine.PriceMin)
+                {
+                    status.Text = t("Held cart price or stock changed. Discard it and rebuild from current catalog.", "قیمت یا موجودی تغییر کرده؛ سبد را حذف و دوباره بسازید.", "بیه یا زېرمه بدله شوې؛ ټوکرۍ لرې او بیا جوړه کړئ.");
+                    return;
+                }
+                restored.Add(medicine.Id, new(medicine, line.Quantity));
+            }
+            ClearCustomer();
+            customerQuery.Clear();
+            foreach (var line in restored) cart.Add(line.Key, line.Value);
+            held.Remove(h);
+            RefreshHeld();
+        });
+        print.Click += async (_, _) => await RunAsync(async () =>
+        {
+            // Re-read the protected acceptance and verify live authority before using server receipt data.
+            var retained = await journal.InspectAsync();
+            if (retained is not { ServerId: not null } || retained.ScopeRevision != scope.Revision) return;
+            using var original = JsonDocument.Parse(retained.Original.PayloadJson);
+            var location = original.RootElement.GetProperty("stock_location_id").GetString() ?? "";
+            var receipt = await workspace.ReadPosReceiptAsync(location, retained.ServerId, retained.Original.IdempotencyKey);
+            var dialog = new PrintDialog();
+            if (dialog.ShowDialog() != true) return;
+            if (!(await workspace.VerifyCurrentAsync()).Matches(scope)) throw new InvalidOperationException();
+            var document = new FlowDocument { FontSize = 12, PagePadding = new Thickness(12), FlowDirection = window.FlowDirection,
+                PageWidth = dialog.PrintableAreaWidth, PageHeight = dialog.PrintableAreaHeight, ColumnWidth = double.PositiveInfinity };
+            void Add(string text, bool bold = false) => document.Blocks.Add(new Paragraph(new Run(text)) { Margin = new Thickness(0, 2, 0, 2),
+                FontWeight = bold ? FontWeights.Bold : FontWeights.Normal });
+            Add("Darmaltoon", true);
+            Add(t("Confirmed sale / current settlement", "فروش تأییدشده / تسویه فعلی", "تایید شوی پلور / اوسنۍ تصفیه"), true);
+            Add(receipt.Number + " · " + receipt.BusinessDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+            if (receipt.Customer.Length > 0) Add(receipt.Customer);
+            foreach (var line in receipt.Lines) Add($"{line.Description} × {line.Quantity:0.####} @ {line.UnitPrice:0.####} = {line.Total:0.####}");
+            Add(t("Total", "مجموع", "ټول") + $": {receipt.Total:0.####} AFN", true);
+            Add(t("Paid", "پرداخت‌شده", "ورکړل شوي") + $": {receipt.Paid:0.####} AFN");
+            Add(t("Due", "باقی", "پاتې") + $": {receipt.Due:0.####} AFN");
+            dialog.PrintDocument(((IDocumentPaginatorSource)document).DocumentPaginator, "Darmaltoon " + receipt.Number);
+        });
         customers.SelectionChanged += (_, _) => { credit.IsChecked = false; cashReceived.Text = "0"; Refresh(); };
         credit.Checked += (_, _) => Refresh();
         credit.Unchecked += (_, _) => Refresh();
@@ -195,10 +291,28 @@ internal static class ConnectedPosPreview
             await RunAsync(async () => { if (!(await workspace.VerifyCurrentAsync()).Matches(scope)) throw new InvalidOperationException(); });
         };
         window.Loaded += async (_, _) => { await RunAsync(InspectAsync); if (!closed) timer.Start(); };
-        window.Closing += (_, args) => { if (busy) args.Cancel = true; else { closed = true; timer.Stop(); cart.Clear(); results.ItemsSource = null; } };
+        window.Closing += (_, args) =>
+        {
+            if (busy) { args.Cancel = true; return; }
+            if (held.Count > 0 && MessageBox.Show(window, t("Close and discard all session-only held carts?", "بستن و حذف همه سبدهای این نشست؟", "کړکۍ وتړو او ټولې ساتل شوې ټوکرۍ لرې کړو؟"),
+                window.Title, MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) { args.Cancel = true; return; }
+            closed = true;
+            timer.Stop();
+            accepted = null;
+            held.Clear();
+            heldList.ItemsSource = null;
+            cart.Clear();
+            results.ItemsSource = null;
+            ClearCustomer();
+        };
         Refresh();
         window.ShowDialog();
     }
+    private sealed record HeldCart(int Number, string Location, IReadOnlyList<CartLine> Lines)
+    {
+        public string Label => $"#{Number} · {Location} · {Lines.Count} · {Lines.Sum(x => x.Quantity * x.Medicine.PriceMin):0.####} AFN";
+    }
+
     private sealed record MedicineRow(ConnectedPosMedicine Medicine)
     {
         public string Label => $"{Medicine.Name} | {Medicine.Code} | {Medicine.Available:0.####} {Medicine.Unit} | {Medicine.PriceMin:0.####}–{Medicine.PriceMax:0.####} AFN";

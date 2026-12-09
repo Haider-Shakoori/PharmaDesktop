@@ -122,6 +122,9 @@ public sealed class ConnectedWindowsWorkspace(ConnectedWindowsSession session, C
         finally { _operations.Release(); }
     }
 
+    public Task<ConnectedPosReceipt> ReadPosReceiptAsync(string location, string sale, string key, CancellationToken ct = default) =>
+        ReadPurchaseAsync((scope, token) => transport.ReadPosReceiptAsync(scope, location, sale, key, token), ct);
+
     public Task<ConnectedPosCustomers> SearchPosCustomersAsync(string location, string search, CancellationToken ct = default) =>
         ReadPurchaseAsync((scope, token) => transport.ReadPosCustomersAsync(scope, location, search, token), ct);
 

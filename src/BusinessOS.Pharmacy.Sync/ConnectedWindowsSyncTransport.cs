@@ -387,6 +387,19 @@ public sealed class ConnectedWindowsSyncTransport : IBranchCloudSyncTransport, I
         }
     }
 
+    internal async Task<ConnectedPosReceipt> ReadPosReceiptAsync(BranchSyncScope scope, string location, string sale, string key, CancellationToken ct)
+    {
+        DemandSession(_session.AccessToken);
+        if (!scope.CanPostSales || !scope.IncludesLocation(location) || scope.TenantId != _session.TenantId ||
+            scope.UserId != _session.UserId.ToString(CultureInfo.InvariantCulture) || scope.ActivationId != _session.ActivationId ||
+            scope.AccessStamp == Guid.Empty || string.IsNullOrWhiteSpace(sale) || sale.Length > 64 || string.IsNullOrWhiteSpace(key) || key.Length > 191) throw Denied();
+        var data = await _client.ReadConnectedPosReceiptAsync(_session.AccessToken, scope, location, sale, key, ct);
+        DemandSession(_session.AccessToken);
+        try { return ConnectedPosReceipt.Parse(data, scope, location, sale, key); }
+        catch (Exception ex) when (ex is KeyNotFoundException or InvalidOperationException or ArgumentException or JsonException or FormatException or OverflowException)
+        { throw Denied(); }
+    }
+
     internal async Task<ConnectedPosCustomers> ReadPosCustomersAsync(BranchSyncScope scope, string location, string search, CancellationToken ct)
     {
         DemandSession(_session.AccessToken);

@@ -358,6 +358,11 @@ public sealed partial class CloudSyncClient : ICloudSyncTransport, IBranchCloudS
         ReadConnectedDataAsync(token, "/api/v2/desktop/pos/catalog?branch_id=" + Uri.EscapeDataString(scope.BranchId) +
             "&stock_location_id=" + Uri.EscapeDataString(location) + "&q=" + Uri.EscapeDataString(search), scope.Revision, ct);
 
+    internal Task<JsonElement> ReadConnectedPosReceiptAsync(string token, BranchSyncScope scope, string location, string sale, string key, CancellationToken ct) =>
+        ReadConnectedDataAsync(token, "/api/v2/desktop/pos/receipt?branch_id=" + Uri.EscapeDataString(scope.BranchId) +
+            "&stock_location_id=" + Uri.EscapeDataString(location) + "&sale_id=" + Uri.EscapeDataString(sale) +
+            "&idempotency_key=" + Uri.EscapeDataString(key), scope.Revision, ct);
+
     internal Task<JsonElement> ReadConnectedPosCustomersAsync(string token, BranchSyncScope scope, string location, string search, CancellationToken ct) =>
         ReadConnectedDataAsync(token, "/api/v2/desktop/pos/customers?branch_id=" + Uri.EscapeDataString(scope.BranchId) +
             "&stock_location_id=" + Uri.EscapeDataString(location) + "&q=" + Uri.EscapeDataString(search), scope.Revision, ct);
