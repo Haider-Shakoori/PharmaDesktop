@@ -107,12 +107,17 @@ public sealed class ConnectedWindowsWorkspace(ConnectedWindowsSession session, C
     // returns an accepted matching acknowledgement. Never construct a local
     // sale or grant offline posting rights here.
     public async Task<CloudSyncPushAcknowledgement> SubmitOriginalSaleAsync(
-        CloudSyncOutboxItem original, CancellationToken ct = default)
+        CloudSyncOutboxItem original, CancellationToken ct = default) =>
+        await SubmitOriginalSaleAsync(original, null, ct);
+
+    internal async Task<CloudSyncPushAcknowledgement> SubmitOriginalSaleAsync(
+        CloudSyncOutboxItem original, BranchSyncScope? expected, CancellationToken ct)
     {
         await _operations.WaitAsync(ct);
         try
         {
             var (scope, generation) = await VerifyAsync(ct);
+            if (expected is not null && !scope.Matches(expected)) throw Denied();
             using var payload = JsonDocument.Parse(original.PayloadJson);
             var root = payload.RootElement;
             if (!scope.CanPostSales || original.EventType != "sale.completed" ||
