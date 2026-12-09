@@ -8,7 +8,7 @@ namespace BusinessOS.Pharmacy.Licensing;
 
 /// <summary>Verifies the separate release-manifest contract, not a licensing
 /// lease or the legacy RSA ZIP update contract. No artifact is executed.</summary>
-public sealed class SignedReleaseArtifactVerifier(string trustedReleasePublicKey)
+public sealed class SignedReleaseArtifactVerifier(string trustedReleasePublicKey, string? expectedEdition = null)
 {
     private static readonly string[] Fields =
     [
@@ -31,7 +31,7 @@ public sealed class SignedReleaseArtifactVerifier(string trustedReleasePublicKey
         if (artifact.Position != size || artifact.Length != size || actual != hash)
             throw new CryptographicException("Release artifact integrity check failed.");
         artifact.Position = 0;
-        return new(expectedChannel, expectedVersion, hash);
+        return new(expectedChannel, expectedVersion, hash, expectedEdition);
     }
 
     /// <summary>Authenticate metadata before an explicit network request.</summary>
@@ -48,15 +48,20 @@ public sealed class SignedReleaseArtifactVerifier(string trustedReleasePublicKey
 
         var algorithm = SignatureAlgorithm.Ed25519;
         var key = PublicKey.Import(algorithm, pinned, KeyBlobFormat.RawPublicKey);
-        var payload = Encoding.UTF8.GetBytes("darmaltoon:release-manifest:v1\0").Concat(manifest).ToArray();
+        if (expectedEdition is not (null or "legacy_offline" or "connected_online"))
+            throw new CryptographicException("Unknown trusted release edition.");
+        var domain = expectedEdition is null ? "darmaltoon:release-manifest:v1\0" : "darmaltoon:release-manifest:v2\0";
+        var payload = Encoding.UTF8.GetBytes(domain).Concat(manifest).ToArray();
         if (!algorithm.Verify(key, payload, signature))
             throw new CryptographicException("Release signature verification failed.");
 
         using var doc = JsonDocument.Parse(manifest, new JsonDocumentOptions { MaxDepth = 8 });
         var root = doc.RootElement;
+        var expectedFields = expectedEdition is null ? Fields : Fields.Take(3).Append("edition").Concat(Fields.Skip(3)).ToArray();
         if (root.ValueKind != JsonValueKind.Object ||
-            !root.EnumerateObject().Select(p => p.Name).SequenceEqual(Fields) ||
-            root.GetProperty("schema_version").GetRawText() != "1" ||
+            !root.EnumerateObject().Select(p => p.Name).SequenceEqual(expectedFields) ||
+            root.GetProperty("schema_version").GetRawText() != (expectedEdition is null ? "1" : "2") ||
+            (expectedEdition is not null && Text(root, "edition") != expectedEdition) ||
             Text(root, "product") != "darmaltoon" ||
             Text(root, "platform") != "windows" ||
             Text(root, "channel") != expectedChannel ||
@@ -72,12 +77,14 @@ public sealed class SignedReleaseArtifactVerifier(string trustedReleasePublicKey
         if (name.Length > 120 || !Regex.IsMatch(name, @"\Adarmaltoon-[a-z0-9]+(?:[._-][a-z0-9]+)*\z") ||
             Path.GetExtension(name) is not (".exe" or ".msi") ||
             !IsDigest(hash) || size is < 1 or > 536870912 ||
-            url != $"https://downloads.darmaltoon.com/releases/windows/{expectedChannel}/{name}" ||
+            url != $"https://downloads.darmaltoon.com/releases/windows/{(expectedEdition is null ? "" : expectedEdition + "/")}{expectedChannel}/{name}" ||
             version < ParseVersion(minimumVersion))
             throw new CryptographicException("Release artifact policy rejected.");
 
         // All permitted string values are ASCII and need no JSON escaping.
-        var canonical = "{\"schema_version\":1,\"product\":\"darmaltoon\",\"platform\":\"windows\"," +
+        var canonical = expectedEdition is null ? "{\"schema_version\":1,\"product\":\"darmaltoon\",\"platform\":\"windows\"," :
+            $"{{\"schema_version\":2,\"product\":\"darmaltoon\",\"platform\":\"windows\",\"edition\":\"{expectedEdition}\",";
+        canonical +=
             $"\"channel\":\"{expectedChannel}\",\"version\":\"{expectedVersion}\",\"file_name\":\"{name}\"," +
             $"\"byte_size\":{size.ToString(System.Globalization.CultureInfo.InvariantCulture)},\"sha256\":\"{hash}\",\"download_url\":\"{url}\"}}";
         if (!manifest.AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(canonical)))
@@ -86,7 +93,7 @@ public sealed class SignedReleaseArtifactVerifier(string trustedReleasePublicKey
         if (previouslyAccepted is not null)
         {
             var known = ParseVersion(previouslyAccepted.Version);
-            if (previouslyAccepted.Channel != expectedChannel || !IsDigest(previouslyAccepted.Sha256) ||
+            if (previouslyAccepted.Channel != expectedChannel || previouslyAccepted.Edition != expectedEdition || !IsDigest(previouslyAccepted.Sha256) ||
                 version < known || (version == known && hash != previouslyAccepted.Sha256))
                 throw new CryptographicException("Release rollback or same-version replacement rejected.");
         }
@@ -108,4 +115,4 @@ public sealed class SignedReleaseArtifactVerifier(string trustedReleasePublicKey
 }
 
 /// <summary>Persist only in an independently protected trusted release state.</summary>
-public sealed record VerifiedReleaseIdentity(string Channel, string Version, string Sha256);
+public sealed record VerifiedReleaseIdentity(string Channel, string Version, string Sha256, string? Edition = null);
