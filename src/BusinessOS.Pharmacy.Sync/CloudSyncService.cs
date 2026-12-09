@@ -4,6 +4,7 @@ using BusinessOS.Pharmacy.Application.Abstractions.Networking;
 using BusinessOS.Pharmacy.Application.Abstractions.Sync;
 using BusinessOS.Pharmacy.Application.Abstractions.Time;
 using BusinessOS.Pharmacy.Licensing;
+using BusinessOS.Pharmacy.Domain.Authentication;
 
 namespace BusinessOS.Pharmacy.Sync;
 
@@ -21,6 +22,9 @@ public sealed class CloudSyncService : ICloudSyncService
     private readonly NetworkConfiguration _network;
     private readonly CloudSyncOptions _options;
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly object _historyGate = new();
+    private UserSessionSnapshot? _historySession;
+    private readonly List<CloudSyncHistoryEntry> _history = [];
 
     public CloudSyncService(
         ICloudSyncStore store,
@@ -47,15 +51,52 @@ public sealed class CloudSyncService : ICloudSyncService
 
     public event Action<CloudSyncRunResult>? ResultUpdated;
 
+    private UserSessionSnapshot? CurrentHistorySession()
+    {
+        var current = _sessions.Current;
+        return _network.Mode != DeploymentMode.Client && current is not null && current.IsValidAt(_clock.UtcNow) ? current : null;
+    }
+
+    public IReadOnlyList<CloudSyncHistoryEntry> GetCurrentSessionHistory()
+    {
+        lock (_historyGate)
+        {
+            var current = CurrentHistorySession();
+            if (current is null || !ReferenceEquals(current, _historySession))
+            {
+                _history.Clear();
+                _historySession = current;
+            }
+            return _history.ToArray();
+        }
+    }
+
+    private void RecordHistory(UserSessionSnapshot? started, CloudSyncRunResult result)
+    {
+        lock (_historyGate)
+        {
+            var current = CurrentHistorySession();
+            if (!ReferenceEquals(current, _historySession))
+            {
+                _history.Clear();
+                _historySession = current;
+            }
+            if (current is null || !ReferenceEquals(started, current) || result.AttemptedAt is not { } at) return;
+            _history.Insert(0, new(at, result.State, result.Pushed, result.Pulled, result.Conflicts));
+            if (_history.Count > 20) _history.RemoveRange(20, _history.Count - 20);
+        }
+    }
+
     public async Task<CloudSyncRunResult> SyncOnceAsync(
         CancellationToken cancellationToken = default)
     {
         await _gate.WaitAsync(cancellationToken);
         try
         {
+            var started = CurrentHistorySession();
             try
             {
-                LastResult = await RunCoreAsync(cancellationToken);
+                LastResult = await RunCoreAsync(started, cancellationToken);
             }
             catch (Exception exception)
             {
@@ -65,6 +106,7 @@ public sealed class CloudSyncService : ICloudSyncService
                     AttemptedAt: _clock.UtcNow,
                     Details: exception.ToString());
             }
+            RecordHistory(started, LastResult);
             ResultUpdated?.Invoke(LastResult);
             return LastResult;
         }
@@ -75,7 +117,7 @@ public sealed class CloudSyncService : ICloudSyncService
     }
 
     private async Task<CloudSyncRunResult> RunCoreAsync(
-        CancellationToken cancellationToken)
+        UserSessionSnapshot? started, CancellationToken cancellationToken)
     {
         var now = _clock.UtcNow;
 
@@ -88,6 +130,8 @@ public sealed class CloudSyncService : ICloudSyncService
         }
 
         var user = _sessions.Current;
+        if (user is not null && user.IsValidAt(now) && !ReferenceEquals(user, started))
+            return new(CloudSyncRunState.WaitingForSignIn, "The cashier session changed. Retry synchronization.", AttemptedAt: now);
         if (user is null)
         {
             return new(

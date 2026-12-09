@@ -55,6 +55,26 @@
                     BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
                     CornerRadius="8" Padding="16">
                 <StackPanel>
+                    <TextBlock Text="{Binding SyncHistoryTitle}" FontSize="15" FontWeight="SemiBold"/>
+                    <TextBlock Text="{Binding SyncHistoryEmpty}" Margin="0,8,0,0" TextWrapping="Wrap">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="Visibility" Value="Collapsed"/>
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding SyncHistory.Count}" Value="0">
+                                        <Setter Property="Visibility" Value="Visible"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                    <ItemsControl ItemsSource="{Binding SyncHistory}" Margin="0,8,0,16">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <TextBlock Text="{Binding}" TextWrapping="Wrap" Margin="0,3,0,3"/>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
                     <Grid>
                         <TextBlock Text="{Binding ConflictsTitle}" FontSize="15" FontWeight="SemiBold"
                                    VerticalAlignment="Center"/>

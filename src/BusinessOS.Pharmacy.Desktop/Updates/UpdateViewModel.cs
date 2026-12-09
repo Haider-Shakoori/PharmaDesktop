@@ -87,6 +87,29 @@ public sealed partial class UpdateViewModel : ObservableObject
     public string VerifyLicenseLabel => T("Verify / renew license", "بررسی / تمدید جواز", "جواز وګورئ / تمدید کړئ");
 
     public ObservableCollection<SyncConflictItemViewModel> Conflicts { get; } = new();
+    public ObservableCollection<string> SyncHistory { get; } = new();
+    public string SyncHistoryTitle => T("Recent sync attempts (current session)", "تلاش‌های اخیر همگام‌سازی (نشست فعلی)", "د اوسنۍ ناستې وروستۍ همغږۍ");
+    public string SyncHistoryEmpty => T("No synchronization attempts in this session.", "در این نشست همگام‌سازی انجام نشده است.", "په دې ناسته کې د همغږۍ هڅه نشته.");
+    public void RefreshSyncHistory()
+    {
+        var history = IsStandaloneIsolated || _network.Mode == DeploymentMode.Client ? [] :
+            _services.GetService<ICloudSyncService>()?.GetCurrentSessionHistory() ?? [];
+        string State(CloudSyncRunState state) => state switch
+        {
+            CloudSyncRunState.Synced => T("Synced", "همگام شد", "همغږی شو"),
+            CloudSyncRunState.Conflicts => T("Conflicts", "تعارض‌ها", "شخړې"),
+            CloudSyncRunState.Offline => T("Offline", "آفلاین", "آفلاین"),
+            CloudSyncRunState.LicenseRejected => T("License rejected", "جواز رد شد", "جواز رد شو"),
+            CloudSyncRunState.DisabledByPlatform => T("Disabled by platform", "غیرفعال توسط پلتفرم", "د پلېټفارم له خوا بند"),
+            CloudSyncRunState.WaitingForSignIn => T("Sign-in required", "ورود لازم است", "ننوتل اړین دي"),
+            _ => T("Unavailable", "در دسترس نیست", "شتون نه لري")
+        };
+        var rows = history.Select(x => $"{x.AttemptedAt.ToLocalTime():yyyy-MM-dd HH:mm:ss} · {State(x.State)} · ↑{x.Pushed} ↓{x.Pulled} · {T("Conflicts", "تعارض", "شخړې")}: {x.Conflicts}").ToArray();
+        if (SyncHistory.SequenceEqual(rows)) return;
+        SyncHistory.Clear();
+        foreach (var row in rows) SyncHistory.Add(row);
+    }
+
 
     public IAsyncRelayCommand CheckCommand { get; }
     public IAsyncRelayCommand VerifyReleaseFileCommand { get; }
@@ -139,6 +162,9 @@ public sealed partial class UpdateViewModel : ObservableObject
         OnPropertyChanged(nameof(DownloadLabel));
         OnPropertyChanged(nameof(InstallLabel));
         OnPropertyChanged(nameof(SyncNowLabel));
+        OnPropertyChanged(nameof(SyncHistoryTitle));
+        OnPropertyChanged(nameof(SyncHistoryEmpty));
+        RefreshSyncHistory();
         CompatibilityText = ModeText();
     }
 
@@ -211,7 +237,9 @@ public sealed partial class UpdateViewModel : ObservableObject
         try
         {
             StatusMessage = T("Synchronizing…", "در حال همگام‌سازی…", "همغږي روانه ده…");
-            StatusMessage = (await sync.SyncOnceAsync()).Message;
+            await sync.SyncOnceAsync();
+            RefreshSyncHistory();
+            StatusMessage = T("Synchronization attempt finished. Review the current session history.", "تلاش همگام‌سازی پایان یافت. تاریخچه نشست را بررسی کنید.", "د همغږۍ هڅه پای ته ورسېده. د ناستې تاریخچه وګورئ.");
         }
         finally
         {
@@ -221,6 +249,7 @@ public sealed partial class UpdateViewModel : ObservableObject
 
     public Task LoadAsync()
     {
+        RefreshSyncHistory();
         CurrentVersion = GetCurrentVersion().ToString();
         CompatibilityText = ModeText();
         if (string.IsNullOrWhiteSpace(StatusMessage))

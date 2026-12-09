@@ -39,6 +39,28 @@ public sealed class CloudSyncServiceTests
     }
 
     [Fact]
+    public async Task History_is_bounded_and_cleared_on_cashier_session_change()
+    {
+        var user = User();
+        var sessions = new FakeUserSessionService(user);
+        var service = new CloudSyncService(new FakeStore(), new FakeTransport { PolicyEnabled = false },
+            new FakeLicenseService(Entitlement()), sessions, new FakeSessionStore(ProtectedSession(user)),
+            new FakeClock(Now), new NetworkConfiguration { Mode = DeploymentMode.Standalone, IsConfigured = true },
+            new CloudSyncOptions("https://darmaltoon.com", IntervalSeconds: 30));
+        for (var i = 0; i < 25; i++) await service.SyncOnceAsync();
+        Assert.Equal(20, service.GetCurrentSessionHistory().Count);
+        Assert.All(service.GetCurrentSessionHistory(), row => Assert.Equal(CloudSyncRunState.DisabledByPlatform, row.State));
+        sessions.Current = user with { UserId = "another-cashier" };
+        Assert.Empty(service.GetCurrentSessionHistory());
+        sessions.Current = user;
+        Assert.Empty(service.GetCurrentSessionHistory());
+        await service.SyncOnceAsync();
+        Assert.Single(service.GetCurrentSessionHistory());
+        sessions.Current = null;
+        Assert.Empty(service.GetCurrentSessionHistory());
+    }
+
+    [Fact]
     public async Task Platform_disabled_policy_stops_push_and_pull_without_touching_pending_queue()
     {
         var user = User();
@@ -506,7 +528,7 @@ public sealed class CloudSyncServiceTests
     private sealed class FakeUserSessionService(
         UserSessionSnapshot? current) : IUserSessionService
     {
-        public UserSessionSnapshot? Current { get; } = current;
+        public UserSessionSnapshot? Current { get; set; } = current;
 
         public Task<UserSessionSnapshot> LoginAsync(
             string email,

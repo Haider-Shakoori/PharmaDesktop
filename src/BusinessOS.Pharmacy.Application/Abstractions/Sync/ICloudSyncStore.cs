@@ -86,6 +86,8 @@ public interface ICloudSyncService
 
     CloudSyncRunResult LastResult { get; }
 
+    IReadOnlyList<CloudSyncHistoryEntry> GetCurrentSessionHistory() => [];
+
     event Action<CloudSyncRunResult>? ResultUpdated;
 
     Task<CloudSyncConflictReview> GetConflictReviewAsync(
@@ -173,3 +175,6 @@ public sealed record CloudSyncRunResult(
     public static CloudSyncRunResult Initial { get; } =
         new(CloudSyncRunState.NeverRun, "Cloud synchronization has not run yet.");
 }
+
+/// <summary>Sanitized, transient sync telemetry; never contains a payload, error detail or credential.</summary>
+public sealed record CloudSyncHistoryEntry(DateTimeOffset AttemptedAt, CloudSyncRunState State, int Pushed, int Pulled, int Conflicts);
