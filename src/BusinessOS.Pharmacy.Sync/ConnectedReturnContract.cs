@@ -64,6 +64,9 @@ public sealed record ConnectedFinanceSnapshot(DateOnly BusinessDate, bool Shifts
     ConnectedFinanceClosing? Closing, IReadOnlyDictionary<string, decimal> Summary, IReadOnlyList<ConnectedFinanceAccount> ExpenseAccounts,
     IReadOnlyList<ConnectedFinanceAccount> PaymentAccounts, IReadOnlyList<ConnectedFinanceExpense> Expenses, bool ExpensesHasMore);
 
+public sealed record ConnectedHistoricalFinance(DateOnly From, DateOnly To, IReadOnlyDictionary<string, decimal> Metrics,
+    int UnpostedSales, int NonAfnLines, int UnvaluedTransferLines);
+
 internal static class ConnectedReturnContract
 {
     private static CloudSyncAuthorizationException Denied() => new("The current purchase return evidence is unavailable.");
@@ -188,6 +191,36 @@ internal static class ConnectedReturnContract
             items.Add(new(id, status, source, destination, actions, lines));
         }
         return new(day, canRequest, e.GetProperty("has_more").GetBoolean(), destinations, items);
+    }
+
+    internal static ConnectedHistoricalFinance HistoricalFinance(JsonElement e, BranchSyncScope scope, string location, DateOnly from, DateOnly to)
+    {
+        var day = Identity(e, scope, location);
+        if (from > to || to > day || to.DayNumber - from.DayNumber > 366 ||
+            Text(e, "from") != from.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ||
+            Text(e, "to") != to.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) || Text(e, "currency") != "AFN" ||
+            Text(e, "stock_and_receivables_basis") != "current_snapshot" || Text(e, "cash_balance_basis") != "through_period_end")
+            throw Denied();
+        var row = e.GetProperty("metrics");
+        Unique(row);
+        var metrics = new Dictionary<string, decimal>(StringComparer.Ordinal);
+        foreach (var field in new[] { "revenue", "cogs", "gross_profit", "expenses", "net_income", "cash_balance",
+            "physical_stock_value", "in_transit_value", "total_stock_value", "sale_receivables" })
+        {
+            if (!decimal.TryParse(Text(row, field), NumberStyles.AllowDecimalPoint | NumberStyles.AllowLeadingSign,
+                CultureInfo.InvariantCulture, out var value) || Math.Abs(value) > 999999999999m || decimal.Round(value, 4) != value) throw Denied();
+            metrics.Add(field, value);
+        }
+        int Count(string field)
+        {
+            var count = e.GetProperty(field).GetInt32();
+            if (count < 0) throw Denied();
+            return count;
+        }
+        if (metrics["gross_profit"] != metrics["revenue"] - metrics["cogs"] ||
+            metrics["net_income"] != metrics["gross_profit"] - metrics["expenses"] ||
+            metrics["total_stock_value"] != metrics["physical_stock_value"] + metrics["in_transit_value"]) throw Denied();
+        return new(from, to, metrics, Count("unposted_sales"), Count("non_afn_lines"), Count("unvalued_transfer_lines"));
     }
 
     internal static ConnectedFinanceSnapshot Finance(JsonElement e, BranchSyncScope scope, string location)
