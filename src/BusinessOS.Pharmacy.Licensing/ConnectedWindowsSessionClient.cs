@@ -171,6 +171,49 @@ public sealed partial class StandaloneActivationClient
         };
     }
 
+    /// <summary>Validate the server's signed operation challenge before signing with the enrolled key.</summary>
+    public (string Token, string Signature) SignConnectedPushChallenge(ConnectedWindowsSession session,
+        IStandaloneDeviceKey key, string revision, string bodyDigest, JsonElement data)
+    {
+        static bool IsDigest(string value) => value is { Length: 64 } &&
+            value.All(c => c is (>= '0' and <= '9') or (>= 'a' and <= 'f'));
+        if (!IsDigest(revision) || !IsDigest(bodyDigest))
+            throw new CryptographicException("Invalid connected operation binding.");
+        using var access = VerifyEnvelope(session.AccessToken);
+        var claims = access.RootElement;
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var sessionIssued = claims.GetProperty("issued_at").GetInt64();
+        var sessionExpires = claims.GetProperty("expires_at").GetInt64();
+        var fingerprint = Fingerprint(key);
+        if (Text(claims, "purpose") != "connected_windows_session" || claims.GetProperty("v").GetInt32() != 1 ||
+            Text(claims, "tenant_id") != session.TenantId || Text(claims, "activation_id") != session.ActivationId ||
+            Text(claims, "device_id") != key.DeviceId || Text(claims, "device_key_fingerprint") != fingerprint ||
+            claims.GetProperty("user_id").GetInt64() != session.UserId || session.UserId <= 0 ||
+            claims.GetProperty("session_version").GetInt32() < 1 ||
+            sessionIssued <= 0 || sessionIssued > now || sessionExpires <= now ||
+            sessionExpires - sessionIssued is < 1 or > 900 || sessionExpires != session.ExpiresAt.ToUnixTimeSeconds())
+            throw new CryptographicException("Invalid connected operation session.");
+        var token = Text(data, "challenge_token");
+        var payload = Text(data, "signing_payload");
+        using var signed = VerifyEnvelope(token);
+        var root = signed.RootElement;
+        var proof = root.GetProperty("challenge");
+        var issued = root.GetProperty("issued_at").GetInt64();
+        var expires = root.GetProperty("expires_at").GetInt64();
+        var expectedDigest = Digest("darmaltoon.connected-push.v1\0" + Digest(session.AccessToken) + "\0" + revision + "\0" + bodyDigest);
+        if (Text(root, "purpose") != "connected_windows_operation_challenge" || root.GetProperty("v").GetInt32() != 1 ||
+            Text(proof, "domain") != "darmaltoon.device-proof" || proof.GetProperty("v").GetInt32() != 1 ||
+            Text(proof, "intent") != "desktop_operation_push" || Text(proof, "platform") != "windows" ||
+            Text(proof, "tenant_id") != session.TenantId || Text(proof, "activation_id") != session.ActivationId ||
+            Text(proof, "device_id") != key.DeviceId || Text(proof, "key_fingerprint") != fingerprint ||
+            Text(proof, "key_algorithm") != "ecdsa-p256-sha256" || Text(proof, "request_digest") != expectedDigest ||
+            issued < sessionIssued || issued > now || expires <= now || expires - issued is < 1 or > 180 ||
+            proof.GetProperty("issued_at").GetInt64() != issued || proof.GetProperty("expires_at").GetInt64() != expires ||
+            data.GetProperty("expires_at").GetInt64() != expires || !string.Equals(proof.GetRawText(), payload, StringComparison.Ordinal))
+            throw new CryptographicException("Invalid connected operation challenge.");
+        return (token, Convert.ToBase64String(key.Sign(payload)));
+    }
+
     internal ConnectedLease ReadConnectedLease(string token, IStandaloneDeviceKey key, bool allowExpiredForIdentity = false)
     {
         using var signed = VerifyEnvelope(token);

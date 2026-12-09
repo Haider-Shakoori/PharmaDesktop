@@ -15,12 +15,22 @@ public sealed class ConnectedWindowsSyncTransport : IBranchCloudSyncTransport, I
     private readonly ConnectedWindowsSession _session;
     private readonly CloudSyncClient _client;
     private readonly HttpClient? _ownedPreviewHttp;
+    private readonly StandaloneActivationClient? _proofVerifier;
+    private readonly IStandaloneDeviceKey? _deviceKey;
 
     public ConnectedWindowsSyncTransport(ConnectedWindowsSession session, HttpMessageHandler? handler = null)
     {
         _session = RequireSession(session);
         DemandSession(session.AccessToken);
         _client = new CloudSyncClient(Options(), handler);
+    }
+
+    // The caller owns the already-enrolled key for the session lifetime.
+    public ConnectedWindowsSyncTransport(ConnectedWindowsSession session, StandaloneActivationClient proofVerifier,
+        IStandaloneDeviceKey deviceKey, HttpMessageHandler? handler = null) : this(session, handler)
+    {
+        _proofVerifier = proofVerifier ?? throw new ArgumentNullException(nameof(proofVerifier));
+        _deviceKey = deviceKey ?? throw new ArgumentNullException(nameof(deviceKey));
     }
 
     private ConnectedWindowsSyncTransport(ConnectedWindowsSession session, HttpClient pinnedPreviewHttp)
@@ -183,14 +193,42 @@ public sealed class ConnectedWindowsSyncTransport : IBranchCloudSyncTransport, I
         return _client.PullBranchAsync(accessToken, BranchSyncScope.RequireRevision(revision), stream, cursor, limit, cancellationToken);
     }
 
-    public Task<IReadOnlyList<CloudSyncPushAcknowledgement>> PushBranchAsync(string accessToken, string revision,
+    public async Task<IReadOnlyList<CloudSyncPushAcknowledgement>> PushBranchAsync(string accessToken, string revision,
         IReadOnlyList<CloudSyncOutboxItem> events, CancellationToken cancellationToken = default)
     {
         DemandSession(accessToken);
-        if (events.Any(e => e.TenantId != _session.TenantId ||
-            e.ActorUserId != _session.UserId.ToString(CultureInfo.InvariantCulture)))
+        BranchSyncScope.RequireRevision(revision);
+        if (events.Count == 0) return [];
+        if (_proofVerifier is null || _deviceKey is null ||
+            events.Any(e => e.TenantId != _session.TenantId ||
+                e.ActorUserId != _session.UserId.ToString(CultureInfo.InvariantCulture) || e.EventType != "sale.completed"))
             throw Denied();
-        return _client.PushBranchAsync(accessToken, BranchSyncScope.RequireRevision(revision), events, cancellationToken);
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var item in events)
+        {
+            using var payload = JsonDocument.Parse(item.PayloadJson);
+            if (payload.RootElement.ValueKind != JsonValueKind.Object ||
+                payload.RootElement.TryGetProperty("walk_in_adjustment_v1", out _) ||
+                string.IsNullOrWhiteSpace(item.IdempotencyKey) || !keys.Add(item.IdempotencyKey))
+                throw Denied();
+        }
+        var results = new List<CloudSyncPushAcknowledgement>();
+        foreach (var item in events)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            DemandSession(accessToken);
+            var reply = await _client.PushProvenBranchAsync(accessToken, revision, item, (digest, data) =>
+            {
+                DemandSession(accessToken);
+                return _proofVerifier.SignConnectedPushChallenge(_session, _deviceKey, revision, digest, data);
+            }, cancellationToken);
+            DemandSession(accessToken);
+            if (reply.Count != 1 || reply[0].IdempotencyKey != item.IdempotencyKey ||
+                (reply[0].Status == "accepted" && string.IsNullOrWhiteSpace(reply[0].ServerId)))
+                throw new CloudSyncTransportException("Unknown connected sale outcome. Retain the original transaction.", true);
+            results.Add(reply[0]);
+        }
+        return results;
     }
 
     private void DemandSession(string token)

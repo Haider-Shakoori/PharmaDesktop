@@ -1,5 +1,8 @@
 using System.Net;
 using System.Text;
+using System.Text.Json;
+using System.Security.Cryptography;
+using NSec.Cryptography;
 using BusinessOS.Pharmacy.Application.Abstractions.Sync;
 using BusinessOS.Pharmacy.Licensing;
 using BusinessOS.Pharmacy.Sync;
@@ -52,25 +55,102 @@ public sealed class ConnectedWindowsSyncTransportTests
     }
 
     [Fact]
-    public async Task Push_uses_v2_and_rejects_other_actor_before_network()
+    public async Task Read_only_transport_never_sends_unsigned_sales()
     {
+        using var transport = new ConnectedWindowsSyncTransport(Session(), new Handler(_ =>
+            throw new InvalidOperationException("Read-only transport must not submit sales.")));
+        await Assert.ThrowsAsync<CloudSyncAuthorizationException>(() => transport.PushBranchAsync(Token, Revision, [Sale()]));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Push_signs_exact_body_and_rejects_tampered_challenge(bool tampered)
+    {
+        using var server = Key.Create(SignatureAlgorithm.Ed25519);
+        using var device = new FixtureDevice();
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var fingerprint = Hash("ecdsa-p256-sha256\0" + device.PublicKeyPem.Trim() + "\n");
+        var token = Sign(server, new
+        {
+            v = 1, purpose = "connected_windows_session", tenant_id = "tenant-a", activation_id = "activation-a",
+            device_id = device.DeviceId, device_key_fingerprint = fingerprint, session_version = 1, user_id = 7,
+            issued_at = now - 1, expires_at = now + 300,
+        });
+        var session = new ConnectedWindowsSession(token, "tenant-a", 7, DateTimeOffset.FromUnixTimeSeconds(now + 300));
+        typeof(ConnectedWindowsSession).GetProperty(nameof(ConnectedWindowsSession.ActivationId))!.SetValue(session, "activation-a");
+        using var verifierHttp = new HttpClient();
+        var verifier = new StandaloneActivationClient(verifierHttp, Convert.ToBase64String(server.PublicKey.Export(KeyBlobFormat.RawPublicKey)));
+        string? digest = null, challengeToken = null, payload = null;
         var calls = 0;
-        using var transport = new ConnectedWindowsSyncTransport(Session(), new Handler(request =>
+        using var transport = new ConnectedWindowsSyncTransport(session, verifier, device, new Handler(request =>
         {
             calls++;
-            Assert.Equal(HttpMethod.Post, request.Method);
-            Assert.Equal("/api/v2/desktop/sync/push", request.RequestUri!.AbsolutePath);
+            Assert.Equal(token, request.Headers.Authorization!.Parameter);
             Assert.Equal(Revision, Assert.Single(request.Headers.GetValues("X-Darmaltoon-Branch-Scope")));
-            return """{"data":{"results":[{"idempotency_key":"key-a","status":"rejected","code":"branch_location_denied","retryable":true,"requires_reconciliation":true}]},"server_time":"2026-12-09T00:00:00Z"}""";
+            var body = request.Content!.ReadAsByteArrayAsync().GetAwaiter().GetResult();
+            if (request.RequestUri!.AbsolutePath.EndsWith("/challenge"))
+            {
+                using var json = JsonDocument.Parse(body);
+                digest = json.RootElement.GetProperty("body_sha256").GetString();
+                var proof = new
+                {
+                    domain = "darmaltoon.device-proof", v = 1, challenge_id = "fixture", nonce = "fixture",
+                    intent = "desktop_operation_push", tenant_id = "tenant-a", activation_id = "activation-a",
+                    platform = "windows", device_id = device.DeviceId, key_algorithm = "ecdsa-p256-sha256",
+                    key_fingerprint = fingerprint,
+                    request_digest = Hash("darmaltoon.connected-push.v1\0" + Hash(token) + "\0" + Revision + "\0" +
+                        (tampered ? new string('b', 64) : digest)),
+                    issued_at = now, expires_at = now + 90,
+                };
+                payload = JsonSerializer.Serialize(proof);
+                challengeToken = Sign(server, new
+                {
+                    v = 1, purpose = "connected_windows_operation_challenge", challenge = proof,
+                    issued_at = now, expires_at = now + 90,
+                });
+                return JsonSerializer.Serialize(new { data = new { challenge_token = challengeToken, signing_payload = payload, expires_at = now + 90 } });
+            }
+            Assert.Equal("/api/v2/desktop/sync/push", request.RequestUri.AbsolutePath);
+            Assert.Equal(digest, Convert.ToHexStringLower(SHA256.HashData(body)));
+            Assert.Equal(challengeToken, Assert.Single(request.Headers.GetValues("X-Darmaltoon-Operation-Challenge")));
+            Assert.True(device.Verify(payload!, Convert.FromBase64String(Assert.Single(request.Headers.GetValues("X-Darmaltoon-Operation-Signature")))));
+            return """{"data":{"results":[{"idempotency_key":"key-a","status":"accepted","server_id":"sale-a"}]},"server_time":"2026-12-09T00:00:00Z"}""";
         }));
-        var item = new CloudSyncOutboxItem("outbox-a", "tenant-a", "7", "sale.completed", "key-a",
-            """{"idempotency_key":"key-a","stock_location_id":"stock-a","cashier_user_id":7}""", 0, DateTimeOffset.UtcNow);
-        var result = Assert.Single(await transport.PushBranchAsync(Token, Revision, [item]));
-        Assert.Equal("rejected", result.Status);
-        Assert.True(result.RequiresReconciliation);
-        var other = item with { ActorUserId = "8" };
-        await Assert.ThrowsAsync<CloudSyncAuthorizationException>(async () => await transport.PushBranchAsync(Token, Revision, [other]));
-        Assert.Equal(1, calls);
+        await Assert.ThrowsAsync<CloudSyncAuthorizationException>(() => transport.PushBranchAsync(token, Revision, [Sale() with { ActorUserId = "8" }]));
+        Assert.Equal(0, calls);
+        if (tampered)
+        {
+            await Assert.ThrowsAsync<CryptographicException>(() => transport.PushBranchAsync(token, Revision, [Sale()]));
+            Assert.Equal(1, calls);
+        }
+        else
+        {
+            Assert.Equal("sale-a", Assert.Single(await transport.PushBranchAsync(token, Revision, [Sale()])).ServerId);
+            Assert.Equal(2, calls);
+        }
+    }
+
+    private static CloudSyncOutboxItem Sale() => new("outbox-a", "tenant-a", "7", "sale.completed", "key-a",
+        """{"idempotency_key":"key-a","stock_location_id":"stock-a","cashier_user_id":7}""", 0, DateTimeOffset.UtcNow);
+
+    private static string Hash(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+    private static string Sign(Key server, object claims)
+    {
+        var body = JsonSerializer.SerializeToUtf8Bytes(claims);
+        static string Encode(byte[] bytes) => Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        return "v1." + Encode(body) + "." + Encode(SignatureAlgorithm.Ed25519.Sign(server, body));
+    }
+
+    private sealed class FixtureDevice : IStandaloneDeviceKey
+    {
+        private readonly ECDsa _key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        public string DeviceId => "fixture-device";
+        public string ProviderName => "fixture";
+        public string PublicKeyPem => _key.ExportSubjectPublicKeyInfoPem();
+        public byte[] Sign(string payload) => _key.SignData(Encoding.UTF8.GetBytes(payload), HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence);
+        public bool Verify(string payload, byte[] signature) => _key.VerifyData(Encoding.UTF8.GetBytes(payload), signature, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence);
+        public void Dispose() => _key.Dispose();
     }
 
     [Fact]

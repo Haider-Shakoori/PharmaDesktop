@@ -118,8 +118,14 @@ public sealed partial class CloudSyncClient : ICloudSyncTransport, IBranchCloudS
         return results[0];
     }
 
+    internal Task<IReadOnlyList<CloudSyncPushAcknowledgement>> PushProvenBranchAsync(
+        string accessToken, string revision, CloudSyncOutboxItem item,
+        Func<string, JsonElement, (string Token, string Signature)> signChallenge, CancellationToken ct) =>
+        PushCoreAsync(accessToken, [item], BranchSyncScope.RequireRevision(revision), ct, signChallenge);
+
     private async Task<IReadOnlyList<CloudSyncPushAcknowledgement>> PushCoreAsync(
-        string accessToken, IReadOnlyList<CloudSyncOutboxItem> events, string? revision, CancellationToken cancellationToken)
+        string accessToken, IReadOnlyList<CloudSyncOutboxItem> events, string? revision, CancellationToken cancellationToken,
+        Func<string, JsonElement, (string Token, string Signature)>? signChallenge = null)
     {
         if (events.Any(x => x.EventType is "purchase.return.v1" or "purchase.correction.v1" or "purchase.correction.complete.v1") &&
             (revision is null || events.Count != 1))
@@ -160,9 +166,43 @@ public sealed partial class CloudSyncClient : ICloudSyncTransport, IBranchCloudS
             HttpMethod.Post,
             _options.PushPath,
             accessToken, revision);
-        request.Content = JsonContent.Create(
-            new PushRequest(payloadEvents),
-            options: JsonOptions);
+        if (signChallenge is not null)
+        {
+            if (revision is null || payloadEvents.Count != 1 || payloadEvents[0].EventType != "sale.completed" ||
+                _options.PushPath != "/api/v2/desktop/sync/push")
+                throw new CloudSyncAuthorizationException("Only one basic scoped Windows sale may use this proof protocol.");
+            // Serialize exactly once, hash those bytes, and send the identical bytes.
+            var body = JsonSerializer.SerializeToUtf8Bytes(new PushRequest(payloadEvents), JsonOptions);
+            if (body.Length > 1024 * 1024)
+                throw new CloudSyncTransportException("Connected sale request exceeds the supported size.", false);
+            var digest = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(body));
+            using var challengeRequest = CreateRequest(HttpMethod.Post, "/api/v2/desktop/sync/push/challenge", accessToken, revision);
+            challengeRequest.Content = JsonContent.Create(new { body_sha256 = digest }, options: JsonOptions);
+            using var challengeResponse = await SendAsync(challengeRequest, cancellationToken);
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(TimeSpan.FromSeconds(_options.TimeoutSeconds));
+            using var stream = await challengeResponse.Content.ReadAsStreamAsync(deadline.Token);
+            using var buffer = new MemoryStream();
+            var chunk = new byte[4096];
+            int read;
+            while ((read = await stream.ReadAsync(chunk.AsMemory(), deadline.Token)) != 0)
+            {
+                if (buffer.Length + read > 32768)
+                    throw new CloudSyncTransportException("Connected operation challenge exceeds the supported size.", false);
+                buffer.Write(chunk, 0, read);
+            }
+            using var challenge = JsonDocument.Parse(buffer.ToArray());
+            cancellationToken.ThrowIfCancellationRequested();
+            var proof = signChallenge(digest, challenge.RootElement.GetProperty("data"));
+            request.Headers.Add("X-Darmaltoon-Operation-Challenge", proof.Token);
+            request.Headers.Add("X-Darmaltoon-Operation-Signature", proof.Signature);
+            request.Content = new ByteArrayContent(body);
+            request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+        }
+        else
+        {
+            request.Content = JsonContent.Create(new PushRequest(payloadEvents), options: JsonOptions);
+        }
 
         using var response = await SendAsync(request, cancellationToken);
         if (revision is not null)
