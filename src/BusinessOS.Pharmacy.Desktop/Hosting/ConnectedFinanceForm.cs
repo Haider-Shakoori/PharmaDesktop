@@ -17,6 +17,7 @@ internal static class ConnectedFinanceForm
         dialog.Content = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         var load = new Button { Content = t("Load current business day", "دریافت روز کاری فعلی", "اوسنۍ کاري ورځ راوړئ") };
         var summary = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        var report = new Button { Content = t("Historical financial report", "گزارش مالی تاریخی", "تاریخي مالي راپور") };
         var expenseAccount = new ComboBox { DisplayMemberPath = nameof(ConnectedFinanceAccount.Label) };
         var paymentAccount = new ComboBox { DisplayMemberPath = nameof(ConnectedFinanceAccount.Label) };
         var amount = new TextBox { MaxLength = 20 };
@@ -36,7 +37,7 @@ internal static class ConnectedFinanceForm
         var reopen = new Button { Content = t("Reopen closing", "بازگشایی روز", "ورځ بیا پرانیزئ") };
         var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
         TextBlock Label(string en, string fa, string ps) => new() { Text = t(en, fa, ps) };
-        foreach (var control in new UIElement[] { load, summary, Label("Expense account", "حساب مصرف", "د لګښت حساب"), expenseAccount,
+        foreach (var control in new UIElement[] { load, summary, report, Label("Expense account", "حساب مصرف", "د لګښت حساب"), expenseAccount,
             Label("Payment account", "حساب پرداخت", "د تادیې حساب"), paymentAccount, Label("Amount AFN", "مبلغ افغانی", "مبلغ افغانۍ"), amount,
             Label("Payee", "دریافت‌کننده", "ترلاسه کوونکی"), payee, Label("Reference", "مرجع", "مرجع"), reference,
             Label("Expense notes", "یادداشت مصرف", "د لګښت یادښت"), expenseNotes, post,
@@ -98,6 +99,11 @@ internal static class ConnectedFinanceForm
                 t("Cashier shifts: ", "نوبت صندوق: ", "د صندوق نوبت: ") + (snapshot.ShiftsEnabled ? t("Enabled", "فعال", "فعال") : t("Disabled", "غیرفعال", "غیر فعال")) + Environment.NewLine +
                 t("Closing state: ", "وضعیت بستن: ", "د تړلو حالت: ") + (snapshot.Closing?.Status ?? "-");
             status.Text = snapshot.ExpensesHasMore ? t("Latest 50 expenses shown.", "۵۰ مصرف اخیر نمایش داده شد.", "وروستي ۵۰ لګښتونه ښودل شوي.") : "";
+        });
+        report.Click += async (_, _) => await Run(async () =>
+        {
+            if (snapshot is null) return;
+            await ConnectedHistoricalFinanceForm.ShowAsync(dialog, workspace, location, snapshot.BusinessDate, t);
         });
         expenseAccount.SelectionChanged += (_, _) => Update();
         paymentAccount.SelectionChanged += (_, _) => Update();
