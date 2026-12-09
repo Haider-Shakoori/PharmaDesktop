@@ -477,6 +477,14 @@ public sealed class ConnectedWindowsSyncTransport : IBranchCloudSyncTransport, I
         return ConnectedReturnContract.SaleReturnQuote(data, scope, location, source);
     }
 
+    internal async Task<ConnectedAdministration> ReadAdministrationAsync(BranchSyncScope scope, string location, CancellationToken ct)
+    {
+        DemandReviewScope(scope, location);
+        var data = await _client.ReadAdministrationAsync(_session.AccessToken, scope, location, ct);
+        DemandReviewScope(scope, location);
+        return ConnectedReturnContract.Administration(data, scope, location);
+    }
+
     internal async Task<ConnectedDetailedReport> ReadDetailedReportAsync(BranchSyncScope scope, string location, string kind,
         DateOnly from, DateOnly to, string? after, CancellationToken ct)
     {
