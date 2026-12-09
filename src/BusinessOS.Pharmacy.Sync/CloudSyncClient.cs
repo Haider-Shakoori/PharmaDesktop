@@ -309,12 +309,14 @@ public sealed partial class CloudSyncClient : ICloudSyncTransport, IBranchCloudS
     {
         using var request = CreateRequest(HttpMethod.Get, "/api/v2/desktop/access/branch-scope", token);
         using var response = await SendAsync(request, cancellationToken);
-        // Bound the preview before parsing; it cannot establish offline authority.
-        using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+        // Bound both time and size of the preview; it cannot establish offline authority.
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(_options.TimeoutSeconds));
+        using var stream = await response.Content.ReadAsStreamAsync(deadline.Token);
         using var bytes = new MemoryStream();
         var buffer = new byte[8192];
         int read;
-        while ((read = await stream.ReadAsync(buffer.AsMemory(), cancellationToken)) != 0)
+        while ((read = await stream.ReadAsync(buffer.AsMemory(), deadline.Token)) != 0)
         {
             if (bytes.Length + read > 1024 * 1024)
                 throw new CloudSyncTransportException("Connected branch scope exceeds the supported size.", false);

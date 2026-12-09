@@ -1,5 +1,4 @@
 using System.Net;
-using System.Reflection;
 using System.Text;
 using BusinessOS.Pharmacy.Application.Abstractions.Sync;
 using BusinessOS.Pharmacy.Licensing;
@@ -47,9 +46,31 @@ public sealed class ConnectedWindowsSyncTransportTests
         Assert.True(scope.CanPostSales);
         await transport.PullBranchAsync(Token, scope.Revision, "inventory", null, 20);
         Assert.Equal(new[] { "/api/v2/desktop/sync/status", "/api/v2/desktop/access/branch-scope", "/api/v2/desktop/sync/pull/inventory" }, paths);
-        Assert.Throws<CloudSyncAuthorizationException>(() => transport.PullBranchAsync("other-token", Revision, "inventory", null, 20));
-        Assert.Throws<ArgumentException>(() => transport.PullBranchAsync(Token, "", "inventory", null, 20));
+        await Assert.ThrowsAsync<CloudSyncAuthorizationException>(async () => await transport.PullBranchAsync("other-token", Revision, "inventory", null, 20));
+        await Assert.ThrowsAsync<ArgumentException>(async () => await transport.PullBranchAsync(Token, "", "inventory", null, 20));
         Assert.Equal(3, paths.Count);
+    }
+
+    [Fact]
+    public async Task Push_uses_v2_and_rejects_other_actor_before_network()
+    {
+        var calls = 0;
+        using var transport = new ConnectedWindowsSyncTransport(Session(), new Handler(request =>
+        {
+            calls++;
+            Assert.Equal(HttpMethod.Post, request.Method);
+            Assert.Equal("/api/v2/desktop/sync/push", request.RequestUri!.AbsolutePath);
+            Assert.Equal(Revision, Assert.Single(request.Headers.GetValues("X-Darmaltoon-Branch-Scope")));
+            return """{"data":{"results":[{"idempotency_key":"key-a","status":"rejected","code":"branch_location_denied","retryable":true,"requires_reconciliation":true}]},"server_time":"2026-12-09T00:00:00Z"}""";
+        }));
+        var item = new CloudSyncOutboxItem("outbox-a", "tenant-a", "7", "sale.completed", "key-a",
+            """{"idempotency_key":"key-a","stock_location_id":"stock-a","cashier_user_id":7}""", 0, DateTimeOffset.UtcNow);
+        var result = Assert.Single(await transport.PushBranchAsync(Token, Revision, [item]));
+        Assert.Equal("rejected", result.Status);
+        Assert.True(result.RequiresReconciliation);
+        var other = item with { ActorUserId = "8" };
+        await Assert.ThrowsAsync<CloudSyncAuthorizationException>(async () => await transport.PushBranchAsync(Token, Revision, [other]));
+        Assert.Equal(1, calls);
     }
 
     [Fact]
@@ -71,7 +92,7 @@ public sealed class ConnectedWindowsSyncTransportTests
         {"data":{"schema_version":1,"tenant_id":"tenant-a","user_id":"7","mode":"assigned",
         "branch_ids":["branch-a"],"location_ids":["stock-a"],"permissions":["pos.sell"],
         "revision":"{{Revision}}","branches":[{"id":"branch-a"}],"locations":[{"id":"stock-a","branch_id":"branch-a"}],
-        "enforcement":"preview_only","offline_authorized":false}}
+        "enforcement":"preview_only","offline_authorized":false} }
         """;
 
     private sealed class Handler(Func<HttpRequestMessage, string> response) : HttpMessageHandler
