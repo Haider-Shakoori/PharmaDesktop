@@ -176,6 +176,40 @@ public sealed class ConnectedWindowsSyncTransportTests
     }
 
     [Fact]
+    public async Task Workspace_requires_positive_branch_confirmation_and_invalidates_changed_scope()
+    {
+        var currentRevision = Revision;
+        var session = Session();
+        using var transport = new ConnectedWindowsSyncTransport(session, new Handler(request =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/status"))
+                return """{"data":{"enabled":true,"managed_by":"platform","message":"enabled"},"server_time":"2026-12-09T00:00:00Z"}""";
+            if (path.EndsWith("/branch-scope"))
+                return Scope().Replace(Revision, currentRevision);
+            Assert.EndsWith("/branches", path);
+            return JsonSerializer.Serialize(new
+            {
+                data = new
+                {
+                    stream = "branches", scope_revision = currentRevision, protocol = "branch_sync_v1",
+                    data = new[] { new { id = "branch-a", name = "Main" } }, next_cursor = (string?)null, has_more = false,
+                },
+                server_time = "2026-12-09T00:00:00Z",
+            });
+        }));
+        var workspace = new ConnectedWindowsWorkspace(session, transport);
+        var selected = await workspace.SelectAsync("branch-a");
+        Assert.Equal(selected.ActiveScopeKey, (await workspace.VerifyCurrentAsync()).ActiveScopeKey);
+        currentRevision = new string('b', 64);
+        await Assert.ThrowsAsync<CloudSyncAuthorizationException>(() => workspace.VerifyCurrentAsync());
+        await Assert.ThrowsAsync<CloudSyncAuthorizationException>(() => workspace.VerifyCurrentAsync());
+        workspace.Close();
+        Assert.False(workspace.HasLiveSession);
+        await Assert.ThrowsAsync<CloudSyncAuthorizationException>(() => workspace.SelectAsync("branch-a"));
+    }
+
+    [Fact]
     public void Expired_session_cannot_create_transport()
     {
         Assert.Throws<CloudSyncAuthorizationException>(() => new ConnectedWindowsSyncTransport(Session(DateTimeOffset.UtcNow.AddSeconds(-1))));

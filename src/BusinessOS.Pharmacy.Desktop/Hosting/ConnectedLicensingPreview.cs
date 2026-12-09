@@ -2,6 +2,7 @@ using System.IO;
 using System.Security.Cryptography;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Threading;
 using BusinessOS.Pharmacy.Desktop.Localization;
 using BusinessOS.Pharmacy.Infrastructure.Storage;
 using BusinessOS.Pharmacy.Licensing;
@@ -44,8 +45,9 @@ internal static class ConnectedLicensingPreview
         var branchLabel = new TextBlock();
         var branchPicker = new ComboBox { DisplayMemberPath = nameof(ConnectedBranchChoice.Name), Margin = new Thickness(0, 4, 0, 8), IsEnabled = false };
         var verifyBranch = new Button { Margin = new Thickness(0, 0, 0, 8), IsEnabled = false };
+        var signOut = new Button { Margin = new Thickness(0, 0, 0, 8), IsEnabled = false };
         var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
-        foreach (var control in new UIElement[] { language, notice, licenseLabel, license, activate, emailLabel, email, passwordLabel, password, signIn, branchLabel, branchPicker, verifyBranch, status })
+        foreach (var control in new UIElement[] { language, notice, licenseLabel, license, activate, emailLabel, email, passwordLabel, password, signIn, branchLabel, branchPicker, verifyBranch, signOut, status })
             panel.Children.Add(control);
 
         string T(string en, string fa, string ps) => (language.SelectedItem as UiLanguage)?.Code switch
@@ -66,6 +68,7 @@ internal static class ConnectedLicensingPreview
             signIn.Content = T("Verify sign-in", "تأیید ورود", "ننوتل تایید کړئ");
             branchLabel.Text = T("Assigned branch", "شعبه تعیین‌شده", "ټاکل شوې څانګه");
             verifyBranch.Content = T("Verify branch access", "تأیید دسترسی شعبه", "څانګې ته لاسرسی تایید کړئ");
+            signOut.Content = T("Sign out", "خروج", "وتل");
         }
 
         language.SelectionChanged += (_, _) => { status.Text = string.Empty; Translate(); };
@@ -114,8 +117,16 @@ internal static class ConnectedLicensingPreview
         var busy = false;
         ConnectedWindowsSyncTransport? sync = null;
         ConnectedWindowsSession? session = null;
+        ConnectedWindowsWorkspace? workspace = null;
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
+        var selectedVerified = false;
         void ClearSession()
         {
+            timer.Stop();
+            workspace?.Close();
+            workspace = null;
+            selectedVerified = false;
+            signOut.IsEnabled = false;
             sync?.Dispose();
             sync = null;
             session = null;
@@ -127,36 +138,23 @@ internal static class ConnectedLicensingPreview
             busy = value;
             activate.IsEnabled = signIn.IsEnabled = language.IsEnabled = email.IsEnabled =
                 password.IsEnabled = license.IsEnabled = !value;
+            signOut.IsEnabled = !value && workspace is not null;
             branchPicker.IsEnabled = !value && sync is not null && branchPicker.Items.Count > 0;
             verifyBranch.IsEnabled = !value && sync is not null && branchPicker.SelectedItem is ConnectedBranchChoice;
         }
         branchPicker.SelectionChanged += (_, _) =>
+        {
+            workspace?.ClearSelection();
+            selectedVerified = false;
             verifyBranch.IsEnabled = !busy && sync is not null && branchPicker.SelectedItem is ConnectedBranchChoice;
+        };
 
         async Task VerifyBranchAsync()
         {
-            if (sync is null || session is null || branchPicker.SelectedItem is not ConnectedBranchChoice choice)
+            if (workspace is null || branchPicker.SelectedItem is not ConnectedBranchChoice choice)
                 throw new InvalidOperationException("Select an assigned branch.");
-            var scope = await sync.SelectScopeAsync(choice.Id);
-            // Read-only rehearsal; no local database is opened and no sales or
-            // inventory events are posted. Check the selected branch is returned.
-            string? cursor = null;
-            var seen = new HashSet<string>(StringComparer.Ordinal);
-            var confirmed = false;
-            for (var pageNumber = 0; pageNumber < 40; pageNumber++)
-            {
-                var page = await sync.PullBranchAsync(session.AccessToken, scope.Revision, "branches", cursor, 250);
-                if (page.Records.Any(row => row.ServerId == scope.BranchId))
-                {
-                    confirmed = true;
-                    break;
-                }
-                if (!page.HasMore || string.IsNullOrWhiteSpace(page.NextCursor) || !seen.Add(page.NextCursor))
-                    break;
-                cursor = page.NextCursor;
-            }
-            if (!confirmed)
-                throw new InvalidOperationException("The selected branch was not confirmed.");
+            await workspace.SelectAsync(choice.Id);
+            selectedVerified = true;
             status.Text = T("Branch access verified online. No operational dashboard or local data was opened.",
                 "دسترسی شعبه آنلاین تأیید شد. داشبورد عملیاتی یا اطلاعات محلی باز نشد.",
                 "څانګې ته آنلاین لاسرسی تایید شو. عملیاتي ډشبورډ یا ځايي معلومات نه دي پرانیستل شوي.");
@@ -221,10 +219,12 @@ internal static class ConnectedLicensingPreview
                     throw new InvalidOperationException("An active connected entitlement is required.");
                 session = await client.SignInConnectedAsync(entitlement, key, email.Text, enteredPassword);
                 sync = ConnectedWindowsSyncTransport.CreateLoopbackPreview(session, port, certificatePin, signingKey);
+                workspace = new ConnectedWindowsWorkspace(session, sync);
                 if (!(await sync.GetPolicyAsync()).Enabled)
                     throw new InvalidOperationException("Connected sync rehearsal is not enabled.");
                 var branches = await sync.ListBranchesAsync();
                 branchPicker.ItemsSource = branches;
+                timer.Start();
                 if (branches.Count == 1)
                 {
                     branchPicker.SelectedIndex = 0;
@@ -253,6 +253,31 @@ internal static class ConnectedLicensingPreview
             {
                 ClearSession();
                 status.Text = T("Branch access changed or is unavailable. Sign in again.", "دسترسی شعبه تغییر کرده یا در دسترس نیست. دوباره وارد شوید.", "څانګې ته لاسرسی بدل شوی یا نشته. بیا ننوځئ.");
+            }
+            finally { SetBusy(false); }
+        };
+        signOut.Click += (_, _) =>
+        {
+            if (busy) return;
+            ClearSession();
+            status.Text = T("Signed out locally.", "از این دستگاه خارج شدید.", "له دې وسیلې ووتل.");
+        };
+        timer.Tick += async (_, _) =>
+        {
+            if (busy || workspace is null) return;
+            if (!workspace.HasLiveSession)
+            {
+                ClearSession();
+                status.Text = T("Session expired. Sign in again.", "نشست منقضی شد. دوباره وارد شوید.", "ناسته پای ته ورسېده. بیا ننوځئ.");
+                return;
+            }
+            if (!selectedVerified) return;
+            SetBusy(true);
+            try { await workspace.VerifyCurrentAsync(); }
+            catch
+            {
+                ClearSession();
+                status.Text = T("Branch access is no longer verified. Sign in again.", "دسترسی شعبه دیگر تأیید نیست. دوباره وارد شوید.", "څانګې ته لاسرسی نور تایید نه دی. بیا ننوځئ.");
             }
             finally { SetBusy(false); }
         };

@@ -1,0 +1,152 @@
+using System.Text.Json;
+using BusinessOS.Pharmacy.Application.Abstractions.Sync;
+using BusinessOS.Pharmacy.Licensing;
+
+namespace BusinessOS.Pharmacy.Sync;
+
+/// <summary>
+/// Online-only workspace lifecycle. A branch preview is not a signed offline
+/// grant or authority over the installed pharmacy database. All operations
+/// require fresh server scope; this class never writes a local database.
+/// The caller owns the transport and must dispose it after closing the workspace.
+/// </summary>
+public sealed class ConnectedWindowsWorkspace(ConnectedWindowsSession session, ConnectedWindowsSyncTransport transport)
+{
+    private readonly object _state = new();
+    private readonly SemaphoreSlim _operations = new(1, 1);
+    private BranchSyncScope? _scope;
+    private long _generation;
+    private bool _closed;
+
+    public bool HasLiveSession
+    {
+        get { lock (_state) return !_closed && session.ExpiresAt > DateTimeOffset.UtcNow; }
+    }
+
+    public void ClearSelection()
+    {
+        lock (_state) { _scope = null; _generation++; }
+    }
+
+    public void Close()
+    {
+        lock (_state) { _closed = true; _scope = null; _generation++; }
+    }
+
+    public async Task<BranchSyncScope> SelectAsync(string branchId, CancellationToken ct = default)
+    {
+        await _operations.WaitAsync(ct);
+        try
+        {
+            long generation;
+            lock (_state)
+            {
+                DemandLive();
+                _scope = null;
+                generation = ++_generation;
+            }
+            if (!(await transport.GetPolicyAsync(ct)).Enabled)
+                throw Denied();
+            var selected = await transport.SelectScopeAsync(branchId, ct);
+            string? cursor = null;
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            var confirmed = false;
+            for (var pageNumber = 0; pageNumber < 40; pageNumber++)
+            {
+                var page = await transport.PullBranchAsync(session.AccessToken, selected.Revision, "branches", cursor, 250, ct);
+                if (page.Records.Any(row => row.ServerId == selected.BranchId))
+                {
+                    confirmed = true;
+                    break;
+                }
+                if (!page.HasMore || string.IsNullOrWhiteSpace(page.NextCursor) || !seen.Add(page.NextCursor))
+                    break;
+                cursor = page.NextCursor;
+            }
+            if (!confirmed) throw Denied();
+            lock (_state)
+            {
+                DemandGeneration(generation);
+                _scope = selected;
+                return selected;
+            }
+        }
+        catch { ClearSelection(); throw; }
+        finally { _operations.Release(); }
+    }
+
+    public async Task<BranchSyncScope> VerifyCurrentAsync(CancellationToken ct = default)
+    {
+        await _operations.WaitAsync(ct);
+        try { return (await VerifyAsync(ct)).Scope; }
+        catch { ClearSelection(); throw; }
+        finally { _operations.Release(); }
+    }
+
+    // An operational caller must retain its original durable sale until this
+    // returns an accepted matching acknowledgement. Never construct a local
+    // sale or grant offline posting rights here.
+    public async Task<CloudSyncPushAcknowledgement> SubmitOriginalSaleAsync(
+        CloudSyncOutboxItem original, CancellationToken ct = default)
+    {
+        await _operations.WaitAsync(ct);
+        try
+        {
+            var (scope, generation) = await VerifyAsync(ct);
+            using var payload = JsonDocument.Parse(original.PayloadJson);
+            var root = payload.RootElement;
+            if (!scope.CanPostSales || original.EventType != "sale.completed" ||
+                original.TenantId != scope.TenantId || original.ActorUserId != scope.UserId ||
+                root.ValueKind != JsonValueKind.Object ||
+                !root.TryGetProperty("stock_location_id", out var location) ||
+                location.ValueKind != JsonValueKind.String || !scope.IncludesLocation(location.GetString()!) ||
+                !root.TryGetProperty("idempotency_key", out var key) || key.ValueKind != JsonValueKind.String ||
+                key.GetString() != original.IdempotencyKey)
+                throw Denied();
+            lock (_state) DemandGeneration(generation);
+            var reply = await transport.PushBranchAsync(session.AccessToken, scope.Revision, [original], ct);
+            // A delayed acknowledgement after logout/selection change is not
+            // authority to clear a local outbox. Retrying remains idempotent.
+            lock (_state) DemandGeneration(generation);
+            return reply.Single();
+        }
+        catch { ClearSelection(); throw; }
+        finally { _operations.Release(); }
+    }
+
+    private async Task<(BranchSyncScope Scope, long Generation)> VerifyAsync(CancellationToken ct)
+    {
+        BranchSyncScope expected;
+        long generation;
+        lock (_state)
+        {
+            DemandLive();
+            expected = _scope ?? throw Denied();
+            generation = _generation;
+        }
+        if (!(await transport.GetPolicyAsync(ct)).Enabled)
+            throw Denied();
+        var fresh = await transport.SelectScopeAsync(expected.BranchId, ct);
+        lock (_state)
+        {
+            DemandGeneration(generation);
+            if (fresh.ScopeKey != expected.ScopeKey || fresh.CanPostSales != expected.CanPostSales)
+                throw Denied();
+            return (expected, generation);
+        }
+    }
+
+    private void DemandLive()
+    {
+        if (_closed || session.ExpiresAt <= DateTimeOffset.UtcNow) throw Denied();
+    }
+
+    private void DemandGeneration(long expected)
+    {
+        DemandLive();
+        if (_generation != expected) throw Denied();
+    }
+
+    private static CloudSyncAuthorizationException Denied() =>
+        new("Current connected branch access is unavailable. Retain pending transactions and sign in again.");
+}
