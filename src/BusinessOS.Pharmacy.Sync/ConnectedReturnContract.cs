@@ -70,6 +70,11 @@ public sealed record ConnectedHistoricalFinance(DateOnly From, DateOnly To, IRea
 public sealed record ConnectedDetailedReport(string Kind, DateOnly From, DateOnly To, IReadOnlyList<string> Columns,
     IReadOnlyList<IReadOnlyList<string>> Rows, string? NextCursor);
 
+public sealed record ConnectedAdminUser(string Id, string Name, string Email, bool Active, string BranchAccess, IReadOnlyList<string> Roles, IReadOnlyList<string> Branches);
+public sealed record ConnectedAdminRole(string Id, string Code, string Name, bool System, IReadOnlyList<string> Permissions);
+public sealed record ConnectedAdministration(IReadOnlyList<ConnectedAdminUser> Users, IReadOnlyList<ConnectedAdminRole> Roles,
+    IReadOnlyDictionary<string, string> Settings, bool UsersHasMore, bool RolesHasMore, bool CanReviewUsers, bool CanReviewRoles, bool CanReviewSettings);
+
 internal static class ConnectedReturnContract
 {
     private static CloudSyncAuthorizationException Denied() => new("The current purchase return evidence is unavailable.");
@@ -194,6 +199,77 @@ internal static class ConnectedReturnContract
             items.Add(new(id, status, source, destination, actions, lines));
         }
         return new(day, canRequest, e.GetProperty("has_more").GetBoolean(), destinations, items);
+    }
+
+    internal static ConnectedAdministration Administration(JsonElement e, BranchSyncScope scope, string location)
+    {
+        _ = Identity(e, scope, location);
+        if (Text(e, "management_channel") != "web") throw Denied();
+        bool Flag(string key) => e.GetProperty(key).GetBoolean();
+        var canUsers = Flag("can_review_users");
+        var canRoles = Flag("can_review_roles");
+        var canSettings = Flag("can_review_settings");
+        var users = new List<ConnectedAdminUser>();
+        var roles = new List<ConnectedAdminRole>();
+        var settings = new Dictionary<string, string>(StringComparer.Ordinal);
+        IReadOnlyList<string> Codes(JsonElement row, string field)
+        {
+            var result = row.GetProperty(field).EnumerateArray().Select(x => x.GetString() ?? throw Denied()).ToArray();
+            if (result.Length > 1000 || result.Any(x => x.Length is < 1 or > 200 || x.Any(char.IsControl)) ||
+                result.Distinct(StringComparer.Ordinal).Count() != result.Length) throw Denied();
+            return result;
+        }
+        var directory = e.GetProperty("users");
+        var roleRows = e.GetProperty("roles");
+        if (directory.GetArrayLength() > 100 || roleRows.GetArrayLength() > 100 ||
+            (!canUsers && directory.GetArrayLength() != 0) || (!canRoles && roleRows.GetArrayLength() != 0)) throw Denied();
+        foreach (var row in directory.EnumerateArray())
+        {
+            Unique(row);
+            var id = Text(row, "id");
+            var mode = Text(row, "branch_access_mode");
+            if (users.Any(x => x.Id == id) || mode is not ("all" or "assigned" or "none")) throw Denied();
+            var branchRows = row.GetProperty("branches");
+            if (branchRows.GetArrayLength() > 1000) throw Denied();
+            var branches = branchRows.EnumerateArray().Select(b => { Unique(b); return Text(b, "name") + " · " + Text(b, "code"); }).ToArray();
+            users.Add(new(id, Text(row, "name"), Text(row, "email"), row.GetProperty("active").GetBoolean(), mode, Codes(row, "roles"), branches));
+        }
+        foreach (var row in roleRows.EnumerateArray())
+        {
+            Unique(row);
+            var id = Text(row, "id");
+            if (roles.Any(x => x.Id == id)) throw Denied();
+            roles.Add(new(id, Text(row, "code"), Text(row, "name"), row.GetProperty("system").GetBoolean(), Codes(row, "permissions")));
+        }
+        var policies = e.GetProperty("settings");
+        if (canSettings)
+        {
+            Unique(policies);
+            var groups = new Dictionary<string, string[]>(StringComparer.Ordinal)
+            {
+                ["profile"] = ["name", "phone", "address", "receipt_footer", "timezone", "locale", "currency"],
+                ["daily_closing"] = ["cashier_shifts_enabled", "business_day_rollover_time", "opening_cash_mode", "require_counted_cash",
+                    "variance_note_threshold", "allow_reopen", "require_close_before_next_day", "block_online_sales_after_close", "warn_unsynced_devices_before_close"],
+                ["inventory"] = ["low_stock_threshold", "near_expiry_days", "block_expired_sales", "fefo_enabled"],
+                ["sales"] = ["allow_credit_sales", "show_available_medicines", "allow_walk_in_total_override"]
+            };
+            foreach (var group in groups)
+            {
+                var row = policies.GetProperty(group.Key);
+                Unique(row);
+                foreach (var field in group.Value)
+                {
+                    var value = row.GetProperty(field);
+                    if (value.ValueKind is not (JsonValueKind.String or JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False or JsonValueKind.Null)) throw Denied();
+                    var display = value.ToString();
+                    if (display.Length > 4000 || display.Contains('\0')) throw Denied();
+                    settings.Add(group.Key + "." + field, display);
+                }
+            }
+        }
+        else if (policies.ValueKind != JsonValueKind.Null) throw Denied();
+        if (!canUsers && Flag("users_has_more") || !canRoles && Flag("roles_has_more")) throw Denied();
+        return new(users, roles, settings, Flag("users_has_more"), Flag("roles_has_more"), canUsers, canRoles, canSettings);
     }
 
     internal static ConnectedDetailedReport DetailedReport(JsonElement e, BranchSyncScope scope, string location,
