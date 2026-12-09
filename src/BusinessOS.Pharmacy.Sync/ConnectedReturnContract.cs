@@ -32,6 +32,23 @@ public sealed record ConnectedSettlementInvoice(string Id, string Number, string
 }
 public sealed record ConnectedSettlementChoices(DateOnly BusinessDate, IReadOnlyList<ConnectedSettlementInvoice> Items, bool HasMore);
 
+public sealed record ConnectedSaleReturnLine(string Id, string Description, decimal Sold, decimal Remaining, decimal Total)
+{
+    public string Label => $"{Description} · {Remaining:0.####}";
+}
+public sealed record ConnectedSaleReturnSource(DateOnly BusinessDate, string SaleId, string Number, decimal Due, IReadOnlyList<ConnectedSaleReturnLine> Lines);
+public sealed record ConnectedSaleReturnQuote(DateOnly BusinessDate, string SaleId, decimal Due, decimal Total, decimal Credit, IReadOnlyList<(string Method, decimal Amount)> Refunds);
+public sealed record ConnectedTransferDestination(string Id, string BranchId, string Name);
+public sealed record ConnectedTransferLine(string Id, string Medicine, string Batch, decimal Quantity, decimal Received)
+{
+    public string Label => $"{Medicine} · {Batch} · {Quantity - Received:0.####}";
+}
+public sealed record ConnectedTransferItem(string Id, string Status, string Source, string Destination, IReadOnlyList<string> Actions, IReadOnlyList<ConnectedTransferLine> Lines)
+{
+    public string Label => $"{Id} · {Status}";
+}
+public sealed record ConnectedTransferSnapshot(DateOnly BusinessDate, bool CanRequest, bool HasMore, IReadOnlyList<ConnectedTransferDestination> Destinations, IReadOnlyList<ConnectedTransferItem> Items);
+
 internal static class ConnectedReturnContract
 {
     private static CloudSyncAuthorizationException Denied() => new("The current purchase return evidence is unavailable.");
@@ -62,6 +79,102 @@ internal static class ConnectedReturnContract
             !DateOnly.TryParseExact(Text(e, "business_date"), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date)) throw Denied();
         return date;
     }
+    internal static ConnectedSaleReturnSource SaleReturnSource(JsonElement e, BranchSyncScope scope, string location, string number)
+    {
+        var day = Identity(e, scope, location);
+        if (Text(e, "sale_number") != number) throw Denied();
+        var rows = e.GetProperty("lines");
+        if (rows.GetArrayLength() is < 1 or > 100) throw Denied();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var lines = new List<ConnectedSaleReturnLine>();
+        foreach (var row in rows.EnumerateArray())
+        {
+            Unique(row);
+            var id = Text(row, "id");
+            var sold = Money(row, "sold");
+            var remaining = Money(row, "remaining");
+            if (!seen.Add(id) || sold <= 0 || remaining > sold) throw Denied();
+            lines.Add(new(id, Text(row, "description", true), sold, remaining, Money(row, "line_total")));
+        }
+        return new(day, Text(e, "sale_id"), number, Money(e, "due"), lines);
+    }
+
+    internal static ConnectedSaleReturnQuote SaleReturnQuote(JsonElement e, BranchSyncScope scope, string location, ConnectedSaleReturnSource source)
+    {
+        var day = Identity(e, scope, location);
+        var due = Money(e, "due");
+        var total = Money(e, "total");
+        var credit = Money(e, "credit");
+        if (day != source.BusinessDate || Text(e, "sale_id") != source.SaleId || due != source.Due ||
+            total <= 0 || credit != Math.Min(total, due)) throw Denied();
+        var rows = e.GetProperty("refunds");
+        if (rows.GetArrayLength() is < 1 or > 4) throw Denied();
+        var refunds = new List<(string Method, decimal Amount)>();
+        foreach (var row in rows.EnumerateArray())
+        {
+            Unique(row);
+            var method = Text(row, "method");
+            var amount = Money(row, "amount");
+            if (method is not ("cash" or "bank" or "mobile" or "credit") || amount <= 0 || refunds.Any(x => x.Method == method)) throw Denied();
+            refunds.Add((method, amount));
+        }
+        if (refunds.Sum(x => x.Amount) != total || refunds.Where(x => x.Method == "credit").Sum(x => x.Amount) != credit) throw Denied();
+        return new(day, source.SaleId, due, total, credit, refunds);
+    }
+
+    internal static ConnectedTransferSnapshot Transfers(JsonElement e, BranchSyncScope scope, string location)
+    {
+        var day = Identity(e, scope, location);
+        var canRequest = e.GetProperty("can_request").GetBoolean();
+        var destinations = new List<ConnectedTransferDestination>();
+        var destinationRows = e.GetProperty("destinations");
+        if (destinationRows.GetArrayLength() > 1000 || (!canRequest && destinationRows.GetArrayLength() != 0)) throw Denied();
+        foreach (var row in destinationRows.EnumerateArray())
+        {
+            Unique(row);
+            var id = Text(row, "id");
+            var branch = Text(row, "branch_id");
+            if (id == location || branch == scope.BranchId || destinations.Any(x => x.Id == id)) throw Denied();
+            destinations.Add(new(id, branch, Text(row, "name")));
+        }
+        var rows = e.GetProperty("items");
+        if (rows.GetArrayLength() > 50) throw Denied();
+        var items = new List<ConnectedTransferItem>();
+        foreach (var row in rows.EnumerateArray())
+        {
+            Unique(row);
+            var id = Text(row, "id");
+            var source = Text(row, "source_location_id");
+            var destination = Text(row, "destination_location_id");
+            var status = Text(row, "status");
+            if (source == destination || (source != location && destination != location) || items.Any(x => x.Id == id) ||
+                status is not ("requested" or "approved" or "cancelled" or "in_transit" or "partially_received" or "received")) throw Denied();
+            var actions = row.GetProperty("actions").EnumerateArray().Select(x => x.GetString() ?? throw Denied()).ToArray();
+            if (actions.Length > 4 || actions.Distinct(StringComparer.Ordinal).Count() != actions.Length || actions.Any(x => x switch
+            {
+                "approve" => source != location || status != "requested",
+                "cancel" => source != location || status is not ("requested" or "approved"),
+                "dispatch" => source != location || status != "approved",
+                "receive" => destination != location || status is not ("in_transit" or "partially_received"),
+                _ => true
+            })) throw Denied();
+            var lines = new List<ConnectedTransferLine>();
+            var lineRows = row.GetProperty("lines");
+            if (lineRows.GetArrayLength() is < 1 or > 100) throw Denied();
+            foreach (var line in lineRows.EnumerateArray())
+            {
+                Unique(line);
+                var lineId = Text(line, "id");
+                var quantity = Money(line, "quantity");
+                var received = Money(line, "received");
+                if (quantity <= 0 || received > quantity || lines.Any(x => x.Id == lineId)) throw Denied();
+                lines.Add(new(lineId, Text(line, "medicine", true), Text(line, "batch_number", true), quantity, received));
+            }
+            items.Add(new(id, status, source, destination, actions, lines));
+        }
+        return new(day, canRequest, e.GetProperty("has_more").GetBoolean(), destinations, items);
+    }
+
     internal static ConnectedSettlementChoices SettlementChoices(JsonElement e, BranchSyncScope scope, string location, string kind)
     {
         var day = Identity(e, scope, location);
