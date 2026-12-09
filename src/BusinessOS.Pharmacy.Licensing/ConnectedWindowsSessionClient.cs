@@ -92,7 +92,7 @@ public sealed partial class StandaloneActivationClient
         var refreshed = response.RootElement.GetProperty("data");
         var token = Text(refreshed, "entitlement_token");
         var next = ReadConnectedLease(token, key);
-        if (next.Revision != revision || next.TenantId != prior.TenantId || next.SubscriptionId != prior.SubscriptionId ||
+        if (next.ExplicitOnline != prior.ExplicitOnline || next.Revision != revision || next.TenantId != prior.TenantId || next.SubscriptionId != prior.SubscriptionId ||
             next.LicenseId != prior.LicenseId || next.LicenseVersion != prior.LicenseVersion ||
             next.ActivationId != prior.ActivationId || next.Edition != prior.Edition || next.Fingerprint != prior.Fingerprint ||
             next.IssuedAt < issued || next.IssuedAt < prior.IssuedAt ||
@@ -164,6 +164,16 @@ public sealed partial class StandaloneActivationClient
             login.GetProperty("access_expires_at").GetDateTimeOffset().ToUnixTimeSeconds() != sessionExpires)
             throw new CryptographicException("The connected sign-in response does not match this installation.");
 
+        if (lease.ExplicitOnline)
+        {
+            var policy = claims.GetProperty("native_policy");
+            if (policy.GetRawText() != lease.PolicyJson || NativeOperatingPolicy.FromVerifiedClaims(policy).Desktop != NativeOperatingMode.OnlineOnly)
+                throw new CryptographicException("Connected session operating mode changed.");
+            NativeModeSessionGuard.Require(policy, claims, "windows", NativeOperation.CloudOperation);
+        }
+        else if (claims.TryGetProperty("native_mode", out _) || claims.TryGetProperty("native_policy", out _) || claims.TryGetProperty("policy_schema_version", out _))
+            throw new CryptographicException("Unexpected explicit operating mode claims.");
+
         // The unsigned user profile is never used as authorization.
         return new ConnectedWindowsSession(accessToken, lease.TenantId, userId, DateTimeOffset.FromUnixTimeSeconds(sessionExpires))
         {
@@ -193,6 +203,7 @@ public sealed partial class StandaloneActivationClient
             sessionIssued <= 0 || sessionIssued > now || sessionExpires <= now ||
             sessionExpires - sessionIssued is < 1 or > 900 || sessionExpires != session.ExpiresAt.ToUnixTimeSeconds())
             throw new CryptographicException("Invalid connected operation session.");
+        RequireOnlineSessionMode(claims);
         var token = Text(data, "challenge_token");
         var payload = Text(data, "signing_payload");
         using var signed = VerifyEnvelope(token);
@@ -245,6 +256,7 @@ public sealed partial class StandaloneActivationClient
             !Guid.TryParseExact(Text(original, binding), "D", out var expectedDb) || db == Guid.Empty || db != expectedDb ||
             issued < sessionIssued || issued > now || expires <= now || expires - issued is < 1 or > 300 || expires > sessionExpires)
             throw new CryptographicException("The connected adjustment receipt does not match the current operation.");
+        RequireOnlineSessionMode(s);
         foreach (var field in new[] { "branch_id", "stock_location_id", "server_product_batch_id", "idempotency_key", "local_id" })
             if (Text(r, field) != Text(original, field))
                 throw new CryptographicException("The connected adjustment receipt does not match the original operation.");
@@ -262,11 +274,21 @@ public sealed partial class StandaloneActivationClient
         var licenseVersion = root.GetProperty("license_version").GetInt32();
         var fingerprint = Fingerprint(key);
         var status = Text(root, "subscription_status");
+        var schema = policy.GetProperty("schema_version").GetInt32();
+        var explicitOnline = schema == 2;
+        if (explicitOnline)
+        {
+            NativeModeSessionGuard.Require(policy, root, "windows", NativeOperation.CloudOperation);
+            if (NativeOperatingPolicy.FromVerifiedClaims(policy).Desktop != NativeOperatingMode.OnlineOnly)
+                throw new CryptographicException("The connected workspace requires online-only mode.");
+        }
+        else if (root.TryGetProperty("native_mode", out _) || root.TryGetProperty("policy_schema_version", out _))
+            throw new CryptographicException("Unexpected explicit operating mode claims.");
         if (root.GetProperty("v").GetInt32() != 1 || Text(root, "purpose") != "license_entitlements" ||
             Text(root, "platform") != "windows" || Text(root, "device_id") != key.DeviceId ||
             Text(root, "device_key_fingerprint") != fingerprint || root.TryGetProperty("offline_allocation", out _) ||
-            Text(policy, "edition") is not ("all_in_one" or "custom") || policy.GetProperty("schema_version").GetInt32() != 1 ||
-            !policy.GetProperty("desktop").GetBoolean() || !policy.GetProperty("desktop_cloud_sync").GetBoolean() ||
+            Text(policy, "edition") is not ("all_in_one" or "custom") || schema is not (1 or 2) ||
+            !policy.GetProperty("desktop").GetBoolean() || policy.GetProperty("desktop_cloud_sync").GetBoolean() == explicitOnline ||
             (!policy.GetProperty("web").GetBoolean() && !policy.GetProperty("mobile").GetBoolean()) ||
             policy.GetProperty("max_windows_devices").GetInt32() < 1 ||
             revision < 1 || licenseVersion < 1 || policy.GetProperty("entitlement_version").GetInt32() != revision ||
@@ -276,11 +298,32 @@ public sealed partial class StandaloneActivationClient
             expires - issued > Math.Min(status == "trial" ? 86400 : 604800, policy.GetProperty("offline_verification_seconds").GetInt32()))
             throw new CryptographicException("The connected entitlement is not current or authorized for this installation.");
         return new ConnectedLease(Text(root, "tenant_id"), Text(root, "subscription_id"), Text(root, "license_id"),
-            Text(root, "activation_id"), fingerprint, Text(policy, "edition"), licenseVersion, revision, issued, expires);
+            Text(root, "activation_id"), fingerprint, Text(policy, "edition"), licenseVersion, revision, issued, expires)
+        {
+            ExplicitOnline = explicitOnline,
+            PolicyJson = explicitOnline ? policy.GetRawText() : null,
+        };
+    }
+
+    private static void RequireOnlineSessionMode(JsonElement session)
+    {
+        if (!session.TryGetProperty("native_policy", out var policy))
+        {
+            if (session.TryGetProperty("native_mode", out _) || session.TryGetProperty("policy_schema_version", out _))
+                throw new CryptographicException("Incomplete explicit mode authority.");
+            return;
+        }
+        if (NativeOperatingPolicy.FromVerifiedClaims(policy).Desktop != NativeOperatingMode.OnlineOnly)
+            throw new CryptographicException("The connected workspace requires online-only mode.");
+        NativeModeSessionGuard.Require(policy, session, "windows", NativeOperation.CloudOperation);
     }
 
     internal sealed record ConnectedLease(string TenantId, string SubscriptionId, string LicenseId,
-        string ActivationId, string Fingerprint, string Edition, int LicenseVersion, int Revision, long IssuedAt, long ExpiresAt);
+        string ActivationId, string Fingerprint, string Edition, int LicenseVersion, int Revision, long IssuedAt, long ExpiresAt)
+    {
+        internal bool ExplicitOnline { get; init; }
+        internal string? PolicyJson { get; init; }
+    }
 }
 
 public sealed record ConnectedWindowsSession(string AccessToken, string TenantId, long UserId, DateTimeOffset ExpiresAt)
