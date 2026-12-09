@@ -171,6 +171,12 @@ begin
     Result := 'The connected edition must use its separate installation directory.';
     Exit;
   end;
+#else
+  { The legacy editions may not replace the separate connected installation. }
+  if CompareText(ExpandConstant('{app}'), ExpandConstant('{autopf64}\BusinessOS\Darmaltoon Connected')) = 0 then begin
+    Result := 'Use the separate connected edition installer for this directory.';
+    Exit;
+  end;
 #endif
   ServiceWasRunning := ServiceIsRunning();
 #if DeploymentMode == "Server"

@@ -23,7 +23,23 @@ public partial class App : System.Windows.Application
 
     protected override async void OnStartup(StartupEventArgs e)
     {
-        base.OnStartup(e);
+        try
+        {
+            base.OnStartup(e);
+            await StartApplicationAsync(e);
+        }
+        catch (Exception exception)
+        {
+            // Startup failures must be visible even before the DI/logging host
+            // exists. Never disclose credentials or connection details.
+            MessageBox.Show("Darmaltoon could not start. Contact support. (" + exception.GetType().Name + ")",
+                "Darmaltoon startup error", MessageBoxButton.OK, MessageBoxImage.Error);
+            Shutdown(-1);
+        }
+    }
+
+    private async Task StartApplicationAsync(StartupEventArgs e)
+    {
 
 #if DARMALTOON_RECOVERY_REHEARSAL
         ShutdownMode = ShutdownMode.OnExplicitShutdown;

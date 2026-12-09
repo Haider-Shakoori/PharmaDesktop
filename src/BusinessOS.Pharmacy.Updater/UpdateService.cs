@@ -31,7 +31,10 @@ public sealed class UpdateService
         string deploymentMode,
         Version? mainServerVersion = null,
         CancellationToken cancellationToken = default)
-    {        if (string.IsNullOrWhiteSpace(_options.ManifestUrl))
+    {
+        if (!LegacyUpdateEdition.IsSupported(deploymentMode))
+            return new(UpdateAvailability.Blocked, currentVersion, null, null, "This edition requires a separately verified installer. Legacy update manifests are not authorized.");
+        if (string.IsNullOrWhiteSpace(_options.ManifestUrl))
             return new(UpdateAvailability.Blocked, currentVersion, null, null, "Update manifest URL is not configured.");
         if (string.IsNullOrWhiteSpace(_options.SigningPublicKeyPem))
             return new(UpdateAvailability.Blocked, currentVersion, null, null, "Trusted update signing key is not configured.");
@@ -151,6 +154,7 @@ public sealed class UpdateService
     {
         installationDirectory = Path.GetFullPath(installationDirectory);
         dataRootDirectory = Path.GetFullPath(dataRootDirectory);
+        LegacyUpdateEdition.DemandCompatible(deploymentMode, installationDirectory, prepared.StagingDirectory);
 
         if (IsSameOrChild(dataRootDirectory, installationDirectory) ||
             IsSameOrChild(installationDirectory, dataRootDirectory))

@@ -128,6 +128,7 @@ public static class UpdateApplier
 
         if (!Directory.Exists(staging))
             throw new InvalidOperationException("Update staging directory does not exist.");
+        LegacyUpdateEdition.DemandCompatible(plan.DeploymentMode, install, staging);
         if (UpdateService.IsSameOrChild(data, install) ||
             UpdateService.IsSameOrChild(install, data))
             throw new InvalidOperationException(

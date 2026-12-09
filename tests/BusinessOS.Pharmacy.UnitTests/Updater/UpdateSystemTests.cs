@@ -135,6 +135,24 @@ public sealed class UpdateSystemTests
                 root));
     }
 
+    [Theory]
+    [InlineData("ConnectedOnline")]
+    [InlineData("Unknown")]
+    public async Task Legacy_manifest_is_not_requested_for_unsupported_edition(string mode)
+    {
+        using var rsa = RSA.Create(2048);
+        using var http = new HttpClient(new StaticHandler(() => throw new InvalidOperationException("Unexpected HTTP request.")));
+        var root = Temp();
+        try
+        {
+            var service = new UpdateService(http, Options(rsa, "https://updates.example.test/manifest"), root);
+            var result = await service.CheckAsync(new Version(1, 0, 0), mode);
+            Assert.Equal(UpdateAvailability.Blocked, result.Availability);
+            Assert.Null(result.Manifest);
+        }
+        finally { Delete(root); }
+    }
+
     [Fact]
     public async Task Client_update_is_blocked_until_main_server_is_compatible()
     {
