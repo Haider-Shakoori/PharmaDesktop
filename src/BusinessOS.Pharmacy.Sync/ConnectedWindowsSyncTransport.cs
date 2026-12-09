@@ -259,12 +259,14 @@ public sealed class ConnectedWindowsSyncTransport : IBranchCloudSyncTransport, I
             throw Denied();
         if (adjustment)
         {
-            if (item.EventType != "inventory.adjusted" || Get("protocol") != "branch_inventory_adjustment_v1" ||
+            var online = Get("protocol") == "connected_online_adjustment_v1";
+            if (item.EventType != "inventory.adjusted" || (!online && Get("protocol") != "branch_inventory_adjustment_v1") ||
+                (online && (Get("scope_revision") != scope.Revision || p.TryGetProperty("database_instance_id", out _))) ||
                 Get("tenant_id") != scope.TenantId || Get("actor_user_id") != scope.UserId ||
                 Get("branch_id") != scope.BranchId || !scope.IncludesLocation(Get("stock_location_id")) ||
                 Get("local_id") != item.Id || !Guid.TryParseExact(Get("local_id"), "D", out var local) || local == Guid.Empty ||
-                item.IdempotencyKey != $"inventory-adjustment:{Get("local_id")}:posted" ||
-                !Guid.TryParseExact(Get("database_instance_id"), "D", out var db) || db == Guid.Empty)
+                item.IdempotencyKey != $"{(online ? "connected-adjustment" : "inventory-adjustment")}:{Get("local_id")}:posted" ||
+                !Guid.TryParseExact(Get(online ? "journal_instance_id" : "database_instance_id"), "D", out var db) || db == Guid.Empty)
                 throw Denied();
         }
         else if (item.EventType is not ("purchase.return.v1" or "purchase.correction.v1" or "purchase.correction.complete.v1") ||

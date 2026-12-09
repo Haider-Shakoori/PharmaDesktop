@@ -143,7 +143,9 @@ public sealed partial class CloudSyncClient : ICloudSyncTransport, IBranchCloudS
                 if (revision is null)
                     throw new CloudSyncAuthorizationException("A scoped inventory adjustment cannot use legacy sync.");
                 RequireUniqueFields(document.RootElement);
-                if (ReadIdentity(document.RootElement, "protocol", 64) != "branch_inventory_adjustment_v1" ||
+                var protocol = ReadIdentity(document.RootElement, "protocol", 64);
+                if ((protocol != "branch_inventory_adjustment_v1" &&
+                    (protocol != "connected_online_adjustment_v1" || signChallenge is null || _options.PushPath != "/api/v2/desktop/sync/push")) ||
                     ReadIdentity(document.RootElement, "idempotency_key", 191) != item.IdempotencyKey ||
                     !scopedAdjustments.TryAdd(item.IdempotencyKey, ReadIdentity(document.RootElement, "local_id", 128)))
                     throw InvalidPushResponse();

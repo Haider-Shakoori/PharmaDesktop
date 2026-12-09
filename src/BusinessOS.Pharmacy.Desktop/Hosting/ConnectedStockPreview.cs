@@ -10,7 +10,7 @@ namespace BusinessOS.Pharmacy.Desktop.Hosting;
 /// <summary>Permission-filtered server review; no local database and no stock mutation.</summary>
 internal static class ConnectedStockPreview
 {
-    internal static void Show(Window owner, ConnectedWindowsWorkspace workspace, ProtectedConnectedPurchaseJournal journal, BranchSyncScope scope, Func<string, string, string, string> t)
+    internal static void Show(Window owner, ConnectedWindowsWorkspace workspace, ProtectedConnectedPurchaseJournal journal, ProtectedConnectedAdjustmentJournal adjustments, BranchSyncScope scope, Func<string, string, string, string> t)
     {
         var window = new Window { Owner = owner, Title = t("Inventory and purchasing review", "بررسی موجودی و خرید", "د زېرمې او پېرود کتنه"),
             Width = 840, Height = 690, WindowStartupLocation = WindowStartupLocation.CenterOwner, FlowDirection = owner.FlowDirection };
@@ -34,6 +34,11 @@ internal static class ConnectedStockPreview
         Column(invoices, "Total", t("Total", "مجموع", "ټول"));
         Column(invoices, "Paid", t("Paid", "پرداخت", "ورکړل شوې"));
         Column(invoices, "Due", t("Due", "باقی", "پاتې"));
+        var delta = new TextBox { MaxLength = 16 };
+        var adjustReason = new TextBox { MaxLength = 500 };
+        var adjustCode = new ComboBox { ItemsSource = new[] { "count_correction", "damage", "other" }, SelectedIndex = 0 };
+        var adjust = new Button { Content = t("Confirm stock adjustment", "تأیید تعدیل موجودی", "د زېرمې سمون تایید کړئ") };
+        var retryAdjustment = new Button { Content = t("Retry original adjustment", "تلاش دوباره تعدیل اصلی", "اصلي سمون بیا ولېږئ") };
         var returnButton = new Button { Content = t("Return selected invoice", "برگشت خرید انتخاب‌شده", "ټاکل شوی پېرود بېرته ورکړئ") };
         var reverse = new Button { Content = t("Reverse unpaid purchase", "معکوس‌سازی خرید پرداخت‌نشده", "ناورکړل شوی پېرود بېرته واړوئ") };
         var loadDrafts = new Button { Content = t("Load correction drafts", "دریافت پیش‌نویس اصلاح", "د سمون مسودې راوړئ") };
@@ -56,6 +61,8 @@ internal static class ConnectedStockPreview
             new TextBlock { Text = t("Stock location", "محل ذخیره", "د زېرمې ځای") }, locations,
             new TextBlock { Text = t("Search medicine, batch or invoice number", "جستجوی دوا، بچ یا شماره بل", "درمل، بسته یا بل ولټوئ") }, query, refresh,
             new TextBlock { Text = t("Inventory batches", "بچ‌های موجودی", "د زېرمې بستې") }, stock,
+            new TextBlock { Text = t("Quantity change (+/-)", "تغییر تعداد (+/-)", "د مقدار بدلون (+/-)") }, delta, adjustCode,
+            new TextBlock { Text = t("Adjustment reason", "دلیل تعدیل", "د سمون دلیل") }, adjustReason, adjust, retryAdjustment,
             new TextBlock { Text = t("Supplier invoices", "بل‌های عرضه‌کننده", "د عرضه کوونکي بلونه") }, invoices, returnButton, sources,
             new TextBlock { Text = t("Return quantity", "تعداد برگشت", "د بېرته ورکړې مقدار") }, quantity, landed,
             new TextBlock { Text = t("Reason", "دلیل", "دلیل") }, reason,
@@ -66,6 +73,7 @@ internal static class ConnectedStockPreview
         var busy = false;
         var valid = true;
         var pending = false;
+        var adjustmentPending = false;
         var inspected = false;
         ConnectedStockSnapshot? snapshot = null;
         ConnectedPurchaseInvoice? selectedInvoice = null;
@@ -97,6 +105,10 @@ internal static class ConnectedStockPreview
             editDraft.IsEnabled = canPurchase && drafts.SelectedItem is ConnectedCorrectionChoice;
             complete.IsEnabled = canPurchase && activeDraft is not null;
             draftPanel.IsEnabled = dueDate.IsEnabled = canPurchase;
+            adjust.IsEnabled = valid && inspected && !busy && !adjustmentPending && !pending && snapshot?.AdjustmentWriteEnabled == true &&
+                stock.SelectedItem is ConnectedStockBatch { Status: not "recalled" };
+            retryAdjustment.IsEnabled = valid && inspected && !busy && adjustmentPending;
+            delta.IsEnabled = adjustReason.IsEnabled = adjustCode.IsEnabled = valid && !busy && !adjustmentPending && !pending;
             retry.IsEnabled = valid && inspected && !busy && pending;
             sources.IsEnabled = quantity.IsEnabled = reason.IsEnabled = reference.IsEnabled = landed.IsEnabled = settle.IsEnabled = valid && !busy && !pending;
         }
@@ -104,14 +116,16 @@ internal static class ConnectedStockPreview
         {
             var original = await journal.InspectAsync();
             pending = original is { ServerId: null };
+            adjustmentPending = await adjustments.InspectAsync() is { ServerId: null };
             inspected = true;
+            if (adjustmentPending) status.Text = t("Unresolved adjustment retained.", "تعدیل حل‌نشده محفوظ است.", "ناحل شوی سمون ساتل شوی.");
             if (pending) status.Text = t("Unresolved purchase retained. Retry only the original.", "خرید حل‌نشده محفوظ است. فقط درخواست اصلی را بفرستید.", "ناحل شوی پېرود ساتل شوی. یوازې اصلي غوښتنه ولېږئ.");
         }
         async Task RunAsync(Func<Task> action)
         {
             if (busy || !valid) return;
             busy = true;
-            locations.IsEnabled = query.IsEnabled = invoices.IsEnabled = false;
+            locations.IsEnabled = query.IsEnabled = invoices.IsEnabled = stock.IsEnabled = false;
             Update();
             try { await action(); }
             catch
@@ -121,7 +135,7 @@ internal static class ConnectedStockPreview
                 timer.Stop();
                 status.Text = t("Access unavailable. Close this window and sign in again.", "دسترسی ممکن نیست. پنجره را بسته دوباره وارد شوید.", "لاسرسی نشته. کړکۍ وتړئ او بیا ننوځئ.");
             }
-            finally { busy = false; locations.IsEnabled = query.IsEnabled = invoices.IsEnabled = valid; Update(); }
+            finally { busy = false; locations.IsEnabled = query.IsEnabled = invoices.IsEnabled = stock.IsEnabled = valid; Update(); }
         }
         locations.SelectionChanged += (_, _) => { Clear(); Update(); };
         refresh.Click += async (_, _) => await RunAsync(async () =>
@@ -135,6 +149,32 @@ internal static class ConnectedStockPreview
                 (!snapshot.CanAdjust ? t("Inventory access unavailable. ", "دسترسی موجودی موجود نیست. ", "زېرمه ته لاسرسی نشته. ") : "") +
                 (!snapshot.CanManagePurchases ? t("Purchasing access unavailable. ", "دسترسی خرید موجود نیست. ", "پېرود ته لاسرسی نشته. ") : "") +
                 (snapshot.BatchesHasMore || snapshot.InvoicesHasMore ? t("Refine search to view more records.", "جستجو را دقیق‌تر کنید.", "لټون دقیق کړئ.") : "");
+        });
+        stock.SelectionChanged += (_, _) => Update();
+        adjust.Click += async (_, _) => await RunAsync(async () =>
+        {
+            if (pending || adjustmentPending || snapshot?.AdjustmentWriteEnabled != true ||
+                stock.SelectedItem is not ConnectedStockBatch batch || locations.SelectedItem is not string location ||
+                adjustCode.SelectedItem is not string code || !decimal.TryParse(delta.Text, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint,
+                    CultureInfo.InvariantCulture, out var change) || change == 0 || batch.Available + change < 0 || string.IsNullOrWhiteSpace(adjustReason.Text))
+                return;
+            var original = ConnectedOnlineAdjustment.Create(scope, location, batch, change, code, adjustReason.Text, DateTimeOffset.UtcNow);
+            if (MessageBox.Show(window, t("Confirm stock change: ", "تغییر موجودی را تأیید کنید: ", "د زېرمې بدلون تایید کړئ: ") +
+                $"{batch.Medicine} / {batch.BatchNumber} / {batch.Available:0.####} → {batch.Available + change:0.####}", window.Title,
+                MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
+            var result = await adjustments.SubmitAsync(original);
+            Clear();
+            await InspectAsync();
+            if (result.ServerId is not null) status.Text = t("Adjustment accepted: ", "تعدیل ثبت شد: ", "سمون ثبت شو: ") + result.ServerId;
+        });
+        retryAdjustment.Click += async (_, _) => await RunAsync(async () =>
+        {
+            if (!adjustmentPending || MessageBox.Show(window, t("Retry exact retained adjustment?", "تعدیل اصلی دوباره ارسال شود؟", "اصلي سمون بیا ولېږئ؟"),
+                window.Title, MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+            var result = await adjustments.RetryAsync();
+            Clear();
+            await InspectAsync();
+            if (result?.ServerId is not null) status.Text = t("Adjustment accepted: ", "تعدیل ثبت شد: ", "سمون ثبت شو: ") + result.ServerId;
         });
         invoices.SelectionChanged += (_, _) => { selectedInvoice = null; sources.ItemsSource = null; Update(); };
         sources.SelectionChanged += (_, _) => Update();

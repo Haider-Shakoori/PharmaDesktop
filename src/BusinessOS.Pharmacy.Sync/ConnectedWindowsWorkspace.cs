@@ -221,6 +221,9 @@ public sealed class ConnectedWindowsWorkspace(ConnectedWindowsSession session, C
     public Task<CloudSyncPushAcknowledgement> SubmitAdjustmentAsync(CloudSyncOutboxItem original, CancellationToken ct = default) =>
         SubmitExtendedAsync((scope, token) => transport.PushAdjustmentAsync(scope, original, token), ct);
 
+    internal Task<CloudSyncPushAcknowledgement> SubmitProtectedAdjustmentAsync(CloudSyncOutboxItem original, BranchSyncScope expected, CancellationToken ct) =>
+        SubmitExtendedAsync((scope, token) => transport.PushAdjustmentAsync(scope, original, token), ct, expected);
+
     private async Task<CloudSyncPushAcknowledgement> SubmitExtendedAsync(
         Func<BranchSyncScope, CancellationToken, Task<CloudSyncPushAcknowledgement>> send, CancellationToken ct, BranchSyncScope? expected = null)
     {
