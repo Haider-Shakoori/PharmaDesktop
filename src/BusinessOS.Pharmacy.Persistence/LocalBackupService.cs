@@ -210,13 +210,28 @@ public sealed class LocalBackupService : ILocalBackupService
         var tempPath = finalPath + ".partial";
         try
         {
-            await using var source = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = _paths.DatabasePath, Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString());
-            await using var destination = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = tempPath, Mode = SqliteOpenMode.ReadWriteCreate, Pooling = false }.ToString());
-            await source.OpenAsync(ct);
-            await destination.OpenAsync(ct);
-            source.BackupDatabase(destination);
-            await destination.CloseAsync();
-            await source.CloseAsync();
+            // SQLite backup can return BUSY/LOCKED during brief concurrent activity.
+            // Close both connections and discard only our unpublished attempt before retrying.
+            for (var attempt = 0; ; attempt++)
+            {
+                ct.ThrowIfCancellationRequested();
+                try
+                {
+                    await using var source = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = _paths.DatabasePath, Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString());
+                    await using var destination = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = tempPath, Mode = SqliteOpenMode.ReadWriteCreate, Pooling = false }.ToString());
+                    await source.OpenAsync(ct);
+                    await destination.OpenAsync(ct);
+                    source.BackupDatabase(destination);
+                    await destination.CloseAsync();
+                    await source.CloseAsync();
+                    break;
+                }
+                catch (SqliteException error) when (attempt < 4 && error.SqliteErrorCode is 5 or 6)
+                {
+                    if (File.Exists(tempPath)) File.Delete(tempPath);
+                    await Task.Delay(TimeSpan.FromMilliseconds(100 * (1 << attempt)), ct);
+                }
+            }
 
             var snapshot = await DescribeAsync(tempPath, expectedTenantId, false, ct);
             File.Move(tempPath, finalPath, overwrite: false);
