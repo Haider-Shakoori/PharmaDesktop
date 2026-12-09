@@ -44,10 +44,11 @@ public sealed class CloudSyncStore(
             .OrderBy(x => x.EventType switch
             {
                 "medicine.upsert" => 0,
-                "goods.receipt.posted" => 1,
-                "inventory.adjusted" => 2,
-                "sale.completed" => 3,
-                _ => 4,
+                "customer.upsert" => 1,
+                "goods.receipt.posted" => 2,
+                "inventory.adjusted" => 3,
+                "sale.completed" => 4,
+                _ => 5,
             })
             .ThenBy(x => x.CreatedAt)
             .Take(take)
