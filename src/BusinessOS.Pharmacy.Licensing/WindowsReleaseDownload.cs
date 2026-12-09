@@ -36,7 +36,8 @@ public sealed class WindowsReleaseDownload(
         var ct = deadline.Token;
         try
         {
-            var uri = new Uri($"https://downloads.darmaltoon.com/releases/windows/{channel}/{metadata.Name}");
+            var editionPath = verifier.Edition is null ? "" : verifier.Edition + "/";
+            var uri = new Uri($"https://downloads.darmaltoon.com/releases/windows/{editionPath}{channel}/{metadata.Name}");
             using var request = new HttpRequestMessage(HttpMethod.Get, uri);
             request.Headers.AcceptEncoding.ParseAdd("identity");
             using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
