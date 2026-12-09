@@ -336,6 +336,42 @@ public sealed class ConnectedWindowsSyncTransportTests
         Assert.Equal(1, sent);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Dashboard_only_returns_current_branch_and_never_invents_denied_counts(bool wrongBranch)
+    {
+        var session = Session();
+        using var transport = new ConnectedWindowsSyncTransport(session, new Handler(request =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/status"))
+                return """{"data":{"enabled":true,"managed_by":"platform","message":"enabled"},"server_time":"2026-12-09T00:00:00Z"}""";
+            if (path.EndsWith("/branch-scope")) return Scope();
+            if (path.EndsWith("/branches"))
+                return JsonSerializer.Serialize(new { data = new { stream = "branches", scope_revision = Revision, protocol = "branch_sync_v1",
+                    data = new[] { new { id = "branch-a" } }, next_cursor = (string?)null, has_more = false }, server_time = DateTimeOffset.UtcNow });
+            Assert.Equal("/api/v2/desktop/dashboard", path);
+            Assert.Equal("?branch_id=branch-a", request.RequestUri.Query);
+            Assert.Equal(Revision, Assert.Single(request.Headers.GetValues("X-Darmaltoon-Branch-Scope")));
+            return JsonSerializer.Serialize(new { data = new { schema_version = 1, tenant_id = "tenant-a", user_id = "7",
+                branch_id = wrongBranch ? "branch-b" : "branch-a", scope_revision = Revision, business_date = "2026-12-09",
+                inventory = new { stocked_batches = 10, expired_batches = 2 }, sales = (object?)null } });
+        }));
+        var workspace = new ConnectedWindowsWorkspace(session, transport);
+        await workspace.SelectAsync("branch-a");
+        if (wrongBranch)
+            await Assert.ThrowsAsync<CloudSyncAuthorizationException>(() => workspace.ReadDashboardAsync());
+        else
+        {
+            var snapshot = await workspace.ReadDashboardAsync();
+            Assert.Equal("branch-a", snapshot.BranchId);
+            Assert.Equal(10, snapshot.StockedBatches);
+            Assert.Equal(2, snapshot.ExpiredBatches);
+            Assert.Null(snapshot.CompletedToday);
+        }
+    }
+
     [Fact]
     public void Expired_session_cannot_create_transport()
     {

@@ -346,9 +346,15 @@ public sealed partial class CloudSyncClient : ICloudSyncTransport, IBranchCloudS
         new(x.IdempotencyKey, x.Status, x.Code, x.Message, x.Retryable, x.ServerId, x.ServerUpdatedAt)
         { RequiresReconciliation = x.RequiresReconciliation };
 
-    internal async Task<JsonElement> ReadConnectedScopeAsync(string token, CancellationToken cancellationToken)
+    internal Task<JsonElement> ReadConnectedScopeAsync(string token, CancellationToken cancellationToken) =>
+        ReadConnectedDataAsync(token, "/api/v2/desktop/access/branch-scope", null, cancellationToken);
+
+    internal Task<JsonElement> ReadConnectedDashboardAsync(string token, BranchSyncScope scope, CancellationToken ct) =>
+        ReadConnectedDataAsync(token, "/api/v2/desktop/dashboard?branch_id=" + Uri.EscapeDataString(scope.BranchId), scope.Revision, ct);
+
+    private async Task<JsonElement> ReadConnectedDataAsync(string token, string path, string? revision, CancellationToken cancellationToken)
     {
-        using var request = CreateRequest(HttpMethod.Get, "/api/v2/desktop/access/branch-scope", token);
+        using var request = CreateRequest(HttpMethod.Get, path, token, revision);
         using var response = await SendAsync(request, cancellationToken);
         // Bound both time and size of the preview; it cannot establish offline authority.
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);

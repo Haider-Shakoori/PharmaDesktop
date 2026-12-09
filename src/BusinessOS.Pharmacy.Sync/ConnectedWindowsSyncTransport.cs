@@ -291,6 +291,43 @@ public sealed class ConnectedWindowsSyncTransport : IBranchCloudSyncTransport, I
         return reply[0];
     }
 
+    internal async Task<ConnectedWindowsDashboardSnapshot> ReadDashboardAsync(BranchSyncScope scope, CancellationToken ct)
+    {
+        DemandSession(_session.AccessToken);
+        if (scope.TenantId != _session.TenantId || scope.UserId != _session.UserId.ToString(CultureInfo.InvariantCulture) ||
+            scope.ActivationId != _session.ActivationId || scope.AccessStamp == Guid.Empty)
+            throw Denied();
+        var data = await _client.ReadConnectedDashboardAsync(_session.AccessToken, scope, ct);
+        DemandSession(_session.AccessToken);
+        try
+        {
+            if (data.ValueKind != JsonValueKind.Object || data.EnumerateObject().Select(x => x.Name).Distinct(StringComparer.Ordinal).Count() != data.EnumerateObject().Count() ||
+                data.GetProperty("schema_version").GetInt32() != 1 ||
+                data.GetProperty("tenant_id").GetString() != scope.TenantId ||
+                data.GetProperty("user_id").GetString() != scope.UserId ||
+                data.GetProperty("branch_id").GetString() != scope.BranchId ||
+                data.GetProperty("scope_revision").GetString() != scope.Revision ||
+                !DateOnly.TryParseExact(data.GetProperty("business_date").GetString(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
+                throw Denied();
+            int Count(JsonElement parent, string field)
+            {
+                var number = parent.GetProperty(field).GetInt32();
+                return number >= 0 ? number : throw Denied();
+            }
+            var inventory = data.GetProperty("inventory");
+            var sales = data.GetProperty("sales");
+            int? stocked = inventory.ValueKind == JsonValueKind.Null ? null : Count(inventory, "stocked_batches");
+            int? expired = inventory.ValueKind == JsonValueKind.Null ? null : Count(inventory, "expired_batches");
+            if (expired > stocked) throw Denied();
+            return new(scope.BranchId, date, stocked, expired,
+                sales.ValueKind == JsonValueKind.Null ? null : Count(sales, "completed_today"));
+        }
+        catch (Exception ex) when (ex is KeyNotFoundException or InvalidOperationException or ArgumentException or JsonException or FormatException or OverflowException)
+        {
+            throw Denied();
+        }
+    }
+
     private void DemandSession(string token)
     {
         if (!string.Equals(token, _session.AccessToken, StringComparison.Ordinal) ||
@@ -309,3 +346,5 @@ public sealed class ConnectedWindowsSyncTransport : IBranchCloudSyncTransport, I
 }
 
 public sealed record ConnectedBranchChoice(string Id, string Name);
+
+public sealed record ConnectedWindowsDashboardSnapshot(string BranchId, DateOnly BusinessDate, int? StockedBatches, int? ExpiredBatches, int? CompletedToday);
