@@ -127,7 +127,7 @@ public sealed partial class CloudSyncClient : ICloudSyncTransport, IBranchCloudS
         string accessToken, IReadOnlyList<CloudSyncOutboxItem> events, string? revision, CancellationToken cancellationToken,
         Func<string, JsonElement, (string Token, string Signature)>? signChallenge = null)
     {
-        if (events.Any(x => x.EventType is "connected.purchase.receive.v1" or "mobile.customer.payment" or "mobile.supplier.payment" or "mobile.inventory.write_off" or "mobile.branch.sale.return" or "connected.branch.transfer.request.v1" or "connected.branch.transfer.transition.v1" or "mobile.cashier.shift" or "mobile.branch.closing.transition" or "connected.expense.post.v1" or "connected.expense.reverse.v1") &&
+        if (events.Any(x => x.EventType is "connected.purchase.receive.v1" or "mobile.customer.payment" or "mobile.supplier.payment" or "mobile.inventory.write_off" or "mobile.branch.sale.return" or "connected.branch.transfer.request.v1" or "connected.branch.transfer.transition.v1" or "mobile.cashier.shift" or "mobile.branch.closing.transition" or "connected.expense.post.v1" or "connected.expense.reverse.v1" or "connected.settings.profile.v1") &&
             (signChallenge is null || _options.PushPath != "/api/v2/desktop/sync/push" || revision is null || events.Count != 1))
             throw new CloudSyncAuthorizationException("Connected receiving requires device-proven online authority.");
         if (events.Any(x => x.EventType is "purchase.return.v1" or "purchase.correction.v1" or "purchase.correction.complete.v1") &&
@@ -174,7 +174,7 @@ public sealed partial class CloudSyncClient : ICloudSyncTransport, IBranchCloudS
         if (signChallenge is not null)
         {
             if (revision is null || payloadEvents.Count != 1 ||
-                payloadEvents[0].EventType is not ("sale.completed" or "purchase.return.v1" or "purchase.correction.v1" or "purchase.correction.complete.v1" or "connected.purchase.receive.v1" or "mobile.customer.payment" or "mobile.supplier.payment" or "mobile.inventory.write_off" or "mobile.branch.sale.return" or "connected.branch.transfer.request.v1" or "connected.branch.transfer.transition.v1" or "mobile.cashier.shift" or "mobile.branch.closing.transition" or "connected.expense.post.v1" or "connected.expense.reverse.v1" or "inventory.adjusted") ||
+                payloadEvents[0].EventType is not ("sale.completed" or "purchase.return.v1" or "purchase.correction.v1" or "purchase.correction.complete.v1" or "connected.purchase.receive.v1" or "mobile.customer.payment" or "mobile.supplier.payment" or "mobile.inventory.write_off" or "mobile.branch.sale.return" or "connected.branch.transfer.request.v1" or "connected.branch.transfer.transition.v1" or "mobile.cashier.shift" or "mobile.branch.closing.transition" or "connected.expense.post.v1" or "connected.expense.reverse.v1" or "connected.settings.profile.v1" or "inventory.adjusted") ||
                 _options.PushPath != "/api/v2/desktop/sync/push")
                 throw new CloudSyncAuthorizationException("Only one supported scoped Windows operation may use this proof protocol.");
             // Serialize exactly once, hash those bytes, and send the identical bytes.
