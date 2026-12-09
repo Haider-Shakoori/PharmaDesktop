@@ -18,6 +18,7 @@ internal static class ConnectedStockPreview
         window.Content = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         var locations = new ComboBox { ItemsSource = scope.LocationIds, SelectedIndex = scope.LocationIds.Count == 1 ? 0 : -1 };
         var query = new TextBox { MaxLength = 120 };
+        var finance = new Button { Content = t("Expenses and daily closing", "مصارف و بستن روزانه", "لګښتونه او ورځنی تړل") };
         var salesReturn = new Button { Content = t("Sales return", "برگشت فروش", "د پلور بېرته ورکړه") };
         var transfers = new Button { Content = t("Stock transfers", "انتقال موجودی", "د زېرمې لېږد") };
         var customerPayment = new Button { Content = t("Record customer payment", "ثبت پرداخت مشتری", "د پېرودونکي تادیه ثبت کړئ") };
@@ -69,7 +70,7 @@ internal static class ConnectedStockPreview
         foreach (var control in new UIElement[] {
             new TextBlock { Text = online ? t("Online transactions require explicit current server authorization.", "معاملات آنلاین نیازمند اجازه فعلی سرور است.", "آنلاین معاملې د سرور اوسنۍ اجازه غواړي.") : t("Disposable server only. Return transactions require explicit server authorization.", "فقط سرور آزمایشی؛ برگشت خرید نیازمند اجازه سرور است.", "یوازې ازمایښتي سرور؛ بېرته ورکړه د سرور اجازه غواړي."), TextWrapping = TextWrapping.Wrap },
             new TextBlock { Text = t("Stock location", "محل ذخیره", "د زېرمې ځای") }, locations,
-            new TextBlock { Text = t("Search medicine, batch or invoice number", "جستجوی دوا، بچ یا شماره بل", "درمل، بسته یا بل ولټوئ") }, query, refresh, receive, customerPayment, supplierPayment, salesReturn, transfers,
+            new TextBlock { Text = t("Search medicine, batch or invoice number", "جستجوی دوا، بچ یا شماره بل", "درمل، بسته یا بل ولټوئ") }, query, refresh, receive, customerPayment, supplierPayment, salesReturn, transfers, finance,
             new TextBlock { Text = t("Inventory batches", "بچ‌های موجودی", "د زېرمې بستې") }, stock,
             new TextBlock { Text = t("Quantity change (+/-)", "تغییر تعداد (+/-)", "د مقدار بدلون (+/-)") }, delta, adjustCode,
             new TextBlock { Text = t("Adjustment reason", "دلیل تعدیل", "د سمون دلیل") }, adjustReason, adjust, writeOff, retryAdjustment,
@@ -109,7 +110,7 @@ internal static class ConnectedStockPreview
         void Update()
         {
             refresh.IsEnabled = valid && !busy && locations.SelectedItem is string;
-            salesReturn.IsEnabled = transfers.IsEnabled = valid && inspected && !busy && !pending && !adjustmentPending && locations.SelectedItem is string;
+            finance.IsEnabled = salesReturn.IsEnabled = transfers.IsEnabled = valid && inspected && !busy && !pending && !adjustmentPending && locations.SelectedItem is string;
             customerPayment.IsEnabled = valid && inspected && !busy && !pending && !adjustmentPending && locations.SelectedItem is string && snapshot?.CustomerSettlementEnabled == true;
             supplierPayment.IsEnabled = valid && inspected && !busy && !pending && !adjustmentPending && locations.SelectedItem is string && snapshot?.SupplierSettlementEnabled == true;
             writeOff.IsEnabled = valid && inspected && !busy && !pending && !adjustmentPending && snapshot?.WriteOffEnabled == true &&
@@ -180,6 +181,13 @@ internal static class ConnectedStockPreview
             Clear();
             await InspectAsync();
         }
+        finance.Click += async (_, _) => await RunAsync(async () =>
+        {
+            if (pending || adjustmentPending || locations.SelectedItem is not string location) return;
+            await ConnectedFinanceForm.ShowAsync(window, workspace, journal, scope, location, t);
+            Clear();
+            await InspectAsync();
+        });
         salesReturn.Click += async (_, _) => await RunAsync(async () =>
         {
             if (pending || adjustmentPending || locations.SelectedItem is not string location) return;
