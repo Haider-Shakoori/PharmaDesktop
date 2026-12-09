@@ -179,9 +179,11 @@ public sealed class NativePurchaseCommand
     }
 
     public static NativePurchaseCommand WriteOff(string tenant, string actor, string revision, Guid key, string location,
-        ConnectedStockBatch batch, string reason, DateTimeOffset createdAt)
+        ConnectedStockBatch batch, DateOnly businessDate, string reason, DateTimeOffset createdAt)
     {
-        if (batch.Available <= 0 || batch.Status == "recalled" || string.IsNullOrWhiteSpace(reason) || reason.Trim().Length > 500)
+        if (batch.Available <= 0 || batch.Status == "recalled" || string.IsNullOrWhiteSpace(reason) || reason.Trim().Length > 500 ||
+            !DateOnly.TryParseExact(batch.ExpiresAt, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var expiry) ||
+            expiry >= businessDate)
             throw new ArgumentException("Review expired batch and reason.");
         var payload = ConnectedBase(actor, revision, key, location);
         payload["batch_id"] = Required(batch.Id);
