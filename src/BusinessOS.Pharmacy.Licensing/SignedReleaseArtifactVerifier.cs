@@ -10,6 +10,8 @@ namespace BusinessOS.Pharmacy.Licensing;
 /// lease or the legacy RSA ZIP update contract. No artifact is executed.</summary>
 public sealed class SignedReleaseArtifactVerifier(string trustedReleasePublicKey, string? expectedEdition = null)
 {
+    public string? Edition => expectedEdition;
+
     private static readonly string[] Fields =
     [
         "schema_version", "product", "platform", "channel", "version",
