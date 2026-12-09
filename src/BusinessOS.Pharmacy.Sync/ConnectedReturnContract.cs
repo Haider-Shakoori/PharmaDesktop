@@ -72,8 +72,9 @@ public sealed record ConnectedDetailedReport(string Kind, DateOnly From, DateOnl
 
 public sealed record ConnectedAdminUser(string Id, string Name, string Email, bool Active, string BranchAccess, IReadOnlyList<string> Roles, IReadOnlyList<string> Branches);
 public sealed record ConnectedAdminRole(string Id, string Code, string Name, bool System, IReadOnlyList<string> Permissions);
+public sealed record ConnectedEditableProfile(string Name, string? Phone, string? Address, string? ReceiptFooter);
 public sealed record ConnectedAdministration(IReadOnlyList<ConnectedAdminUser> Users, IReadOnlyList<ConnectedAdminRole> Roles,
-    IReadOnlyDictionary<string, string> Settings, bool UsersHasMore, bool RolesHasMore, bool CanReviewUsers, bool CanReviewRoles, bool CanReviewSettings);
+    IReadOnlyDictionary<string, string> Settings, bool UsersHasMore, bool RolesHasMore, bool CanReviewUsers, bool CanReviewRoles, bool CanReviewSettings, bool CanEditProfile, ConnectedEditableProfile? Profile);
 
 internal static class ConnectedReturnContract
 {
@@ -209,6 +210,9 @@ internal static class ConnectedReturnContract
         var canUsers = Flag("can_review_users");
         var canRoles = Flag("can_review_roles");
         var canSettings = Flag("can_review_settings");
+        var canEdit = Flag("can_edit_profile");
+        if (canEdit && !canSettings) throw Denied();
+        ConnectedEditableProfile? profile = null;
         var users = new List<ConnectedAdminUser>();
         var roles = new List<ConnectedAdminRole>();
         var settings = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -245,6 +249,10 @@ internal static class ConnectedReturnContract
         if (canSettings)
         {
             Unique(policies);
+            var profileRow = policies.GetProperty("profile");
+            Unique(profileRow);
+            string? Optional(string key) => profileRow.GetProperty(key).ValueKind == JsonValueKind.Null ? null : Text(profileRow, key, true);
+            profile = new(Text(profileRow, "name"), Optional("phone"), Optional("address"), Optional("receipt_footer"));
             var groups = new Dictionary<string, string[]>(StringComparer.Ordinal)
             {
                 ["profile"] = ["name", "phone", "address", "receipt_footer", "timezone", "locale", "currency"],
@@ -269,7 +277,7 @@ internal static class ConnectedReturnContract
         }
         else if (policies.ValueKind != JsonValueKind.Null) throw Denied();
         if (!canUsers && Flag("users_has_more") || !canRoles && Flag("roles_has_more")) throw Denied();
-        return new(users, roles, settings, Flag("users_has_more"), Flag("roles_has_more"), canUsers, canRoles, canSettings);
+        return new(users, roles, settings, Flag("users_has_more"), Flag("roles_has_more"), canUsers, canRoles, canSettings, canEdit, profile);
     }
 
     internal static ConnectedDetailedReport DetailedReport(JsonElement e, BranchSyncScope scope, string location,
