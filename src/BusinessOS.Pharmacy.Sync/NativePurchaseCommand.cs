@@ -25,7 +25,7 @@ public sealed class NativePurchaseCommand
         var payload = json.RootElement;
         var revision = payload.GetProperty("scope_revision").GetString();
         if (revision is null || !Regex.IsMatch(revision, "^[a-f0-9]{64}$") ||
-            item.EventType is not ("purchase.return.v1" or "purchase.correction.v1" or "purchase.correction.complete.v1" or "connected.purchase.receive.v1" or "mobile.customer.payment" or "mobile.supplier.payment" or "mobile.inventory.write_off" or "mobile.branch.sale.return" or "connected.branch.transfer.request.v1" or "connected.branch.transfer.transition.v1") ||
+            item.EventType is not ("purchase.return.v1" or "purchase.correction.v1" or "purchase.correction.complete.v1" or "connected.purchase.receive.v1" or "mobile.customer.payment" or "mobile.supplier.payment" or "mobile.inventory.write_off" or "mobile.branch.sale.return" or "connected.branch.transfer.request.v1" or "connected.branch.transfer.transition.v1" or "mobile.cashier.shift" or "mobile.branch.closing.transition" or "connected.expense.post.v1" or "connected.expense.reverse.v1") ||
             !Guid.TryParse(item.IdempotencyKey, out var key) || key == Guid.Empty ||
             payload.GetProperty("actor_id").GetString() != item.ActorUserId ||
             payload.GetProperty("idempotency_key").GetString() != item.IdempotencyKey)
@@ -239,6 +239,68 @@ public sealed class NativePurchaseCommand
         payload["operation"] = operation;
         payload["lines"] = lines.Select(x => new { line_id = Required(x.LineId), quantity = Money(x.Quantity) }).ToArray();
         return Build(tenant, actor, revision, key, "connected.branch.transfer.transition.v1", payload, createdAt);
+    }
+
+    public static NativePurchaseCommand ExpensePost(string tenant, string actor, string revision, Guid key,
+        DateOnly day, string location, string expenseAccount, string paymentAccount, decimal amount,
+        string? payee, string? reference, string? notes, DateTimeOffset createdAt)
+    {
+        if (amount <= 0 || payee?.Length > 180 || reference?.Length > 160 || notes?.Length > 2000)
+            throw new ArgumentException("Review expense details.");
+        var payload = ConnectedBase(actor, revision, key, location);
+        payload["business_date"] = day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        payload["currency"] = "AFN";
+        payload["expense_account_id"] = Required(expenseAccount);
+        payload["payment_account_id"] = Required(paymentAccount);
+        payload["amount"] = Money(amount);
+        payload["payee"] = payee;
+        payload["reference"] = reference;
+        payload["notes"] = notes;
+        return Build(tenant, actor, revision, key, "connected.expense.post.v1", payload, createdAt);
+    }
+
+    public static NativePurchaseCommand ExpenseReverse(string tenant, string actor, string revision, Guid key,
+        DateOnly day, string location, string expenseId, decimal amount, string reason, DateTimeOffset createdAt)
+    {
+        if (amount <= 0 || string.IsNullOrWhiteSpace(reason) || reason.Length > 500)
+            throw new ArgumentException("Review expense and reversal reason.");
+        var payload = ConnectedBase(actor, revision, key, location);
+        payload["business_date"] = day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        payload["expense_id"] = Required(expenseId);
+        payload["expected_amount"] = Money(amount);
+        payload["reason"] = reason.Trim();
+        return Build(tenant, actor, revision, key, "connected.expense.reverse.v1", payload, createdAt);
+    }
+
+    public static NativePurchaseCommand CashierShift(string tenant, string actor, string revision, Guid key,
+        DateOnly day, string location, string operation, string? shiftId, decimal cash, string? notes, DateTimeOffset createdAt)
+    {
+        if (operation is not ("open" or "close" or "finalize") ||
+            (operation == "close" ? string.IsNullOrWhiteSpace(shiftId) : shiftId is not null) || notes?.Length > 1000)
+            throw new ArgumentException("Review cashier shift action.");
+        var payload = ConnectedBase(actor, revision, key, location);
+        payload["business_date"] = day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        payload["operation"] = operation;
+        payload["shift_id"] = shiftId is null ? null : Required(shiftId);
+        payload["cash"] = Money(cash);
+        payload["notes"] = notes;
+        return Build(tenant, actor, revision, key, "mobile.cashier.shift", payload, createdAt);
+    }
+
+    public static NativePurchaseCommand ClosingTransition(string tenant, string actor, string revision, Guid key,
+        DateOnly day, string location, string closingId, string expectedStatus, string operation, string? reason, DateTimeOffset createdAt)
+    {
+        if (operation is not ("approve" or "reopen") ||
+            (operation == "approve" ? expectedStatus != "finalized" : expectedStatus is not ("finalized" or "approved")) ||
+            (operation == "reopen" && string.IsNullOrWhiteSpace(reason)) || reason?.Length > 500)
+            throw new ArgumentException("Review current daily closing state.");
+        var payload = ConnectedBase(actor, revision, key, location);
+        payload["business_date"] = day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        payload["closing_id"] = Required(closingId);
+        payload["expected_status"] = expectedStatus;
+        payload["operation"] = operation;
+        payload["reason"] = reason;
+        return Build(tenant, actor, revision, key, "mobile.branch.closing.transition", payload, createdAt);
     }
 
     private static Dictionary<string, object?> ConnectedBase(string actor, string revision, Guid key, string location)
