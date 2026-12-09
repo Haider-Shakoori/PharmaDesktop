@@ -404,7 +404,7 @@ public sealed class ConnectedWindowsSyncTransportTests
             Assert.Equal("/api/v2/desktop/pos/catalog", path);
             return JsonSerializer.Serialize(new { data = new { schema_version = 1, tenant_id = "tenant-a", user_id = "7",
                 branch_id = "branch-a", stock_location_id = wrongLocation ? "stock-b" : "stock-a", scope_revision = Revision,
-                checkout_protocol = "connected_checkout_v1", has_more = false, items = new[] { new { id = "medicine-a", code = "MED", name = "Fixture", sale_unit = "tablet",
+                checkout_protocol = "connected_checkout_v2", prescription_review_allowed = false, has_more = false, items = new[] { new { id = "medicine-a", code = "MED", name = "Fixture", sale_unit = "tablet", prescription_required = false,
                     available = "10.0000", price_min = "5.0000", price_max = "5.0000" } } } });
         }));
         var workspace = new ConnectedWindowsWorkspace(session, transport);

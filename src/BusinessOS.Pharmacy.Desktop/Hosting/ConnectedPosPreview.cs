@@ -40,14 +40,24 @@ internal static class ConnectedPosPreview
         var walkIn = new Button { Content = t("Clear customer (walk-in)", "حذف مشتری (نقدی)", "پېرودونکی پاک کړئ") };
         var credit = new CheckBox { Content = t("Use customer credit", "فروش قرض", "پور پلور") };
         var cashReceived = new TextBox { MaxLength = 20, Text = "0" };
+        var rxReference = new TextBox { MaxLength = 120 };
+        var prescriber = new TextBox { MaxLength = 160 };
+        var rxDate = new TextBox { MaxLength = 10 };
+        var rxReviewed = new CheckBox { Content = t("I have reviewed the original prescription", "نسخه اصلی را بررسی کرده‌ام", "اصلي نسخه مې کتلي ده") };
+        var rxPanel = new StackPanel { Visibility = Visibility.Collapsed };
+        foreach (var control in new UIElement[] {
+            new TextBlock { Text = t("Prescription reference", "مرجع نسخه", "د نسخې مرجع") }, rxReference,
+            new TextBlock { Text = t("Prescriber name", "نام تجویزکننده", "د نسخه لیکونکي نوم") }, prescriber,
+            new TextBlock { Text = t("Prescription date (yyyy-MM-dd)", "تاریخ نسخه", "د نسخې نېټه") }, rxDate, rxReviewed })
+            rxPanel.Children.Add(control);
         var checkout = new Button { Content = t("Confirm exact sale", "تأیید فروش", "پلور تایید کړئ") };
         var retry = new Button { Content = t("Retry retained original", "تلاش دوباره درخواست اصلی", "اصلي غوښتنه بیا ولېږئ") };
         var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
         foreach (var control in new UIElement[] {
-            new TextBlock { Text = online ? t("Online non-prescription fixed-price sales; authorized customer credit available.", "فروش آنلاین ادویه بدون نسخه با قیمت ثابت؛ قرض با اجازه.", "بې نسخې ثابت قیمت آنلاین پلور؛ مجاز پور.") : t("Disposable server only. Non-prescription fixed-price sales and authorized customer credit.", "فقط سرور آزمایشی؛ فروش ادویه بدون نسخه با قیمت ثابت و قرض مجاز.", "یوازې ازمایښتي سرور؛ بې نسخې ثابت قیمت پلور او مجاز پور."), TextWrapping = TextWrapping.Wrap },
+            new TextBlock { Text = online ? t("Fixed-price sales; prescription medicines require pharmacist review.", "فروش با قیمت ثابت؛ ادویه نسخه‌ای نیاز به بررسی داروساز دارد.", "ثابت قیمت پلور؛ نسخه لرونکي درمل د درمل جوړونکي کتنې ته اړتیا لري.") : t("Disposable server only. Prescription medicines require pharmacist review.", "فقط سرور آزمایشی؛ ادویه نسخه‌ای نیاز به بررسی داروساز دارد.", "یوازې ازمایښتي سرور؛ نسخه لرونکي درمل کتنې ته اړتیا لري."), TextWrapping = TextWrapping.Wrap },
             new TextBlock { Text = t("Stock location", "محل ذخیره", "د زېرمې ځای") }, locations, query, search, results,
             new TextBlock { Text = t("Quantity", "تعداد", "مقدار") }, quantity, add, cartList, remove, totalLabel, hold, heldList, resume, discard, customerQuery, customerSearch, customers, walkIn, credit,
-            new TextBlock { Text = t("Cash portion of credit sale", "بخش نقدی فروش قرض", "د پور پلور نغدي برخه") }, cashReceived, checkout, retry, print, status })
+            new TextBlock { Text = t("Cash portion of credit sale", "بخش نقدی فروش قرض", "د پور پلور نغدي برخه") }, cashReceived, rxPanel, checkout, retry, print, status })
             panel.Children.Add(control);
         var cart = new Dictionary<string, CartLine>(StringComparer.Ordinal);
         var held = new List<HeldCart>();
@@ -70,6 +80,10 @@ internal static class ConnectedPosPreview
             query.IsEnabled = search.IsEnabled = ready && !busy && !pending && locations.SelectedItem is string;
             add.IsEnabled = query.IsEnabled && results.SelectedItem is MedicineRow;
             remove.IsEnabled = ready && !busy && !pending && cartList.SelectedItem is CartLine;
+            var needsRx = cart.Values.Any(x => x.Medicine.PrescriptionRequired);
+            rxPanel.Visibility = needsRx ? Visibility.Visible : Visibility.Collapsed;
+            rxPanel.IsEnabled = ready && !busy && !pending && needsRx;
+            if (!needsRx) ClearPrescription();
             checkout.IsEnabled = ready && !busy && !pending && cart.Count > 0;
             customerQuery.IsEnabled = customerSearch.IsEnabled = customers.IsEnabled = walkIn.IsEnabled = ready && !busy && !pending && locations.SelectedItem is string;
             credit.IsEnabled = customers.IsEnabled && creditAllowed && customers.SelectedItem is ConnectedPosCustomer;
@@ -109,6 +123,7 @@ internal static class ConnectedPosPreview
             }
             finally { busy = false; Refresh(); }
         }
+        void ClearPrescription() { rxReference.Clear(); prescriber.Clear(); rxDate.Clear(); rxReviewed.IsChecked = false; }
         void ClearCustomer()
         {
             customers.ItemsSource = null;
@@ -154,7 +169,7 @@ internal static class ConnectedPosPreview
                 var catalog = await workspace.SearchPosAsync(location, line.Medicine.Code);
                 var medicine = catalog.Items.SingleOrDefault(x => x.Id == line.Medicine.Id);
                 if (medicine is null || medicine.Available < line.Quantity || medicine.PriceMin != medicine.PriceMax ||
-                    medicine.PriceMin != line.Medicine.PriceMin)
+                    medicine.PriceMin != line.Medicine.PriceMin || medicine.PrescriptionRequired != line.Medicine.PrescriptionRequired)
                 {
                     status.Text = t("Held cart price or stock changed. Discard it and rebuild from current catalog.", "قیمت یا موجودی تغییر کرده؛ سبد را حذف و دوباره بسازید.", "بیه یا زېرمه بدله شوې؛ ټوکرۍ لرې او بیا جوړه کړئ.");
                     return;
@@ -255,6 +270,13 @@ internal static class ConnectedPosPreview
             }
             var due = total - cash;
             string Num(decimal amount) => amount.ToString("0.####", CultureInfo.InvariantCulture);
+            var needsRx = cart.Values.Any(x => x.Medicine.PrescriptionRequired);
+            if (needsRx && (string.IsNullOrWhiteSpace(rxReference.Text) || string.IsNullOrWhiteSpace(prescriber.Text) ||
+                !DateOnly.TryParseExact(rxDate.Text, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _) || rxReviewed.IsChecked != true))
+            {
+                status.Text = t("Complete pharmacist prescription review.", "بررسی نسخه توسط داروساز را تکمیل کنید.", "د درمل جوړونکي د نسخې کتنه بشپړه کړئ.");
+                return;
+            }
             if (MessageBox.Show(window, t("Confirm total / cash / credit (AFN): ", "مجموع / نقد / قرض را تأیید کنید: ", "ټول / نغدې / پور تایید کړئ: ") +
                 $"{Num(total)} / {Num(cash)} / {Num(due)}" + (customer is null ? "" : "\n" + customer.Label),
                 window.Title, MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
@@ -264,7 +286,11 @@ internal static class ConnectedPosPreview
             if (due > 0) payments.Add(new { method = "credit", amount = Num(due) });
             var original = new CloudSyncOutboxItem(key, scope.TenantId, scope.UserId, "sale.completed", key,
                 JsonSerializer.Serialize(new { idempotency_key = key, local_id = key, cashier_user_id = scope.UserId,
-                    stock_location_id = location, customer_id = customer?.Id, checkout_protocol = "connected_checkout_v1", expected_checkout_total = Num(total),
+                    stock_location_id = location, customer_id = customer?.Id, checkout_protocol = "connected_checkout_v2", expected_checkout_total = Num(total),
+                    prescription_reference = needsRx ? rxReference.Text.Trim() : null,
+                    prescriber_name = needsRx ? prescriber.Text.Trim() : null,
+                    prescription_date = needsRx ? rxDate.Text : null,
+                    prescription_reviewed = needsRx && rxReviewed.IsChecked == true,
                     lines = cart.Values.Select(x => new { medicine_id = x.Medicine.Id, quantity = Num(x.Quantity) }).ToArray(),
                     payments }), 0, DateTimeOffset.UtcNow);
             await RunAsync(async () =>

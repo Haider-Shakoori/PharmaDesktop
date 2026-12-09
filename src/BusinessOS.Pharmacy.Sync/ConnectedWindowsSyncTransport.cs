@@ -365,7 +365,8 @@ public sealed class ConnectedWindowsSyncTransport : IBranchCloudSyncTransport, I
                 Need(data, "user_id") != scope.UserId || Need(data, "branch_id") != scope.BranchId ||
                 Need(data, "stock_location_id") != location || Need(data, "scope_revision") != scope.Revision)
                 throw Denied();
-            if (Need(data, "checkout_protocol") != "connected_checkout_v1") throw Denied();
+            if (Need(data, "checkout_protocol") != "connected_checkout_v2") throw Denied();
+            var rxAllowed = data.GetProperty("prescription_review_allowed").GetBoolean();
             var items = data.GetProperty("items");
             if (items.GetArrayLength() > 50) throw Denied();
             var ids = new HashSet<string>(StringComparer.Ordinal);
@@ -377,7 +378,9 @@ public sealed class ConnectedWindowsSyncTransport : IBranchCloudSyncTransport, I
                 var min = Amount(item, "price_min");
                 var max = Amount(item, "price_max");
                 if (max < min) throw Denied();
-                rows.Add(new(id, Need(item, "code"), Need(item, "name"), Need(item, "sale_unit"), Amount(item, "available"), min, max));
+                var prescription = item.GetProperty("prescription_required").GetBoolean();
+                if (prescription && !rxAllowed) throw Denied();
+                rows.Add(new(id, Need(item, "code"), Need(item, "name"), Need(item, "sale_unit"), Amount(item, "available"), min, max, prescription));
             }
             return new(location, rows, data.GetProperty("has_more").GetBoolean());
         }
@@ -534,7 +537,7 @@ public sealed record ConnectedBranchChoice(string Id, string Name);
 
 public sealed record ConnectedWindowsDashboardSnapshot(string BranchId, DateOnly BusinessDate, int? StockedBatches, int? ExpiredBatches, int? CompletedToday, bool? CashierShiftsEnabled = null);
 
-public sealed record ConnectedPosMedicine(string Id, string Code, string Name, string Unit, decimal Available, decimal PriceMin, decimal PriceMax);
+public sealed record ConnectedPosMedicine(string Id, string Code, string Name, string Unit, decimal Available, decimal PriceMin, decimal PriceMax, bool PrescriptionRequired = false);
 public sealed record ConnectedPosCatalog(string LocationId, IReadOnlyList<ConnectedPosMedicine> Items, bool HasMore);
 
 public sealed record ConnectedPosCustomer(string Id, string Name, string Phone)
