@@ -70,7 +70,7 @@ public sealed class CloudSyncApplyTests
             {
                 await db.OpenAsync();
                 foreach (var item in new[] {
-                    (Key: "sale", Event: "sale.completed", Status: "pending", Actor: "sync-user", Attempts: 0, Error: ""),
+                    ("sale", "sale.completed", "pending", "sync-user", 0, ""),
                     ("adjustment", "inventory.adjusted", "pending", "sync-user", 0, ""),
                     ("receipt", "goods.receipt.posted", "pending", "sync-user", 0, ""),
                     ("customer", "customer.upsert", "pending", "sync-user", 0, ""),
