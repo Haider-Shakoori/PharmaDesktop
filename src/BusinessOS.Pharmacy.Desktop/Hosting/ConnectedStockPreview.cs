@@ -35,6 +35,13 @@ internal static class ConnectedStockPreview
         Column(invoices, "Paid", t("Paid", "پرداخت", "ورکړل شوې"));
         Column(invoices, "Due", t("Due", "باقی", "پاتې"));
         var returnButton = new Button { Content = t("Return selected invoice", "برگشت خرید انتخاب‌شده", "ټاکل شوی پېرود بېرته ورکړئ") };
+        var reverse = new Button { Content = t("Reverse unpaid purchase", "معکوس‌سازی خرید پرداخت‌نشده", "ناورکړل شوی پېرود بېرته واړوئ") };
+        var loadDrafts = new Button { Content = t("Load correction drafts", "دریافت پیش‌نویس اصلاح", "د سمون مسودې راوړئ") };
+        var drafts = new ComboBox { DisplayMemberPath = nameof(ConnectedCorrectionChoice.Label) };
+        var editDraft = new Button { Content = t("Edit selected correction draft", "ویرایش پیش‌نویس اصلاح", "ټاکل شوې مسوده سمه کړئ") };
+        var draftPanel = new StackPanel();
+        var dueDate = new TextBox { MaxLength = 10 };
+        var complete = new Button { Content = t("Confirm corrected purchase", "تأیید خرید اصلاح‌شده", "سم شوی پېرود تایید کړئ") };
         var retry = new Button { Content = t("Retry original purchase", "تلاش دوباره خرید اصلی", "اصلي پېرود بیا ولېږئ") };
         var sources = new ComboBox { DisplayMemberPath = nameof(ConnectedReturnSource.Label) };
         var quantity = new TextBox { Text = "1", MaxLength = 16 };
@@ -53,7 +60,8 @@ internal static class ConnectedStockPreview
             new TextBlock { Text = t("Return quantity", "تعداد برگشت", "د بېرته ورکړې مقدار") }, quantity, landed,
             new TextBlock { Text = t("Reason", "دلیل", "دلیل") }, reason,
             new TextBlock { Text = t("Settlement (credit/bank/cash)", "تسویه (اعتبار/بانک/نقد)", "تصفیه (اعتبار/بانک/نغدي)") }, settle,
-            new TextBlock { Text = t("Refund reference (if applicable)", "مرجع بازپرداخت", "د بېرته ورکړې مرجع") }, reference, post, retry, status })
+            new TextBlock { Text = t("Refund reference (if applicable)", "مرجع بازپرداخت", "د بېرته ورکړې مرجع") }, reference, post, reverse, loadDrafts, drafts, editDraft, draftPanel,
+            new TextBlock { Text = t("Due date (yyyy-MM-dd)", "تاریخ سررسید", "د ورکړې نېټه") }, dueDate, complete, retry, status })
             panel.Children.Add(control);
         var busy = false;
         var valid = true;
@@ -61,11 +69,18 @@ internal static class ConnectedStockPreview
         var inspected = false;
         ConnectedStockSnapshot? snapshot = null;
         ConnectedPurchaseInvoice? selectedInvoice = null;
+        ConnectedCorrectionDraft? activeDraft = null;
+        var draftRows = new List<(NativeCorrectionDraftLine Line, TextBox Quantity, TextBox Cost, TextBox Discount, TextBox Landed, TextBox Batch, TextBox Manufacture, TextBox Expiry, TextBox Price)>();
         var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
         void Clear()
         {
             snapshot = null;
             selectedInvoice = null;
+            activeDraft = null;
+            draftRows.Clear();
+            draftPanel.Children.Clear();
+            drafts.ItemsSource = null;
+            dueDate.Clear();
             sources.ItemsSource = null;
             stock.ItemsSource = null;
             invoices.ItemsSource = null;
@@ -76,6 +91,12 @@ internal static class ConnectedStockPreview
             refresh.IsEnabled = valid && !busy && locations.SelectedItem is string;
             returnButton.IsEnabled = valid && inspected && !busy && !pending && snapshot?.PurchaseWriteEnabled == true && invoices.SelectedItem is ConnectedPurchaseInvoice;
             post.IsEnabled = valid && inspected && !busy && !pending && selectedInvoice is not null && sources.SelectedItem is ConnectedReturnSource;
+            var canPurchase = valid && inspected && !busy && !pending && snapshot?.PurchaseWriteEnabled == true;
+            reverse.IsEnabled = canPurchase && invoices.SelectedItem is ConnectedPurchaseInvoice { Paid: 0, Currency: "AFN", Status: "open" };
+            loadDrafts.IsEnabled = drafts.IsEnabled = canPurchase;
+            editDraft.IsEnabled = canPurchase && drafts.SelectedItem is ConnectedCorrectionChoice;
+            complete.IsEnabled = canPurchase && activeDraft is not null;
+            draftPanel.IsEnabled = dueDate.IsEnabled = canPurchase;
             retry.IsEnabled = valid && inspected && !busy && pending;
             sources.IsEnabled = quantity.IsEnabled = reason.IsEnabled = reference.IsEnabled = landed.IsEnabled = settle.IsEnabled = valid && !busy && !pending;
         }
@@ -144,6 +165,98 @@ internal static class ConnectedStockPreview
             Clear();
             await InspectAsync();
             if (result.ServerId is not null) status.Text = t("Return accepted: ", "برگشت ثبت شد: ", "بېرته ورکړه ثبت شوه: ") + result.ServerId;
+        });
+        reverse.Click += async (_, _) => await RunAsync(async () =>
+        {
+            if (pending || snapshot?.PurchaseWriteEnabled != true || invoices.SelectedItem is not ConnectedPurchaseInvoice invoice ||
+                locations.SelectedItem is not string location || string.IsNullOrWhiteSpace(reason.Text)) return;
+            var original = await workspace.ReadCorrectionOriginalAsync(location, invoice);
+            var command = NativePurchaseCommand.Correction(scope.TenantId, scope.UserId, scope.Revision, Guid.NewGuid(),
+                original.BusinessDate, invoice.OrderId, invoice.Id, invoice.SupplierId, location, original.ReceiptIds,
+                original.Total, reason.Text, DateTimeOffset.UtcNow);
+            if (MessageBox.Show(window, t("Reverse original stock and liability, and create a replacement draft? AFN ", "موجودی و بدهی اصلی معکوس و پیش‌نویس جایگزین ساخته شود؟ ", "اصلي زېرمه او پور بېرته واړوو او نوې مسوده جوړه کړو؟ ") +
+                original.Total.ToString("0.####", CultureInfo.InvariantCulture), window.Title, MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
+            var result = await journal.SubmitAsync(command.Event);
+            Clear();
+            await InspectAsync();
+            if (result.ServerId is not null) status.Text = t("Replacement draft created. Reload records to continue: ", "پیش‌نویس جایگزین ساخته شد: ", "بدیله مسوده جوړه شوه: ") + result.ServerId;
+        });
+        drafts.SelectionChanged += (_, _) =>
+        {
+            activeDraft = null;
+            draftRows.Clear();
+            draftPanel.Children.Clear();
+            Update();
+        };
+        loadDrafts.Click += async (_, _) => await RunAsync(async () =>
+        {
+            if (pending || locations.SelectedItem is not string location) return;
+            drafts.ItemsSource = await workspace.ReadCorrectionChoicesAsync(location);
+            drafts.SelectedIndex = -1;
+        });
+        editDraft.Click += async (_, _) => await RunAsync(async () =>
+        {
+            if (pending || locations.SelectedItem is not string location || drafts.SelectedItem is not ConnectedCorrectionChoice choice) return;
+            var loaded = await workspace.ReadCorrectionDraftAsync(location, choice.Id);
+            activeDraft = loaded;
+            draftRows.Clear();
+            draftPanel.Children.Clear();
+            dueDate.Text = loaded.BusinessDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            TextBox Field(string label, string value, int max = 24)
+            {
+                draftPanel.Children.Add(new TextBlock { Text = label });
+                var field = new TextBox { Text = value, MaxLength = max };
+                draftPanel.Children.Add(field);
+                return field;
+            }
+            string Num(decimal n) => n.ToString("0.####", CultureInfo.InvariantCulture);
+            foreach (var line in loaded.Draft.ExpectedLines)
+            {
+                draftPanel.Children.Add(new TextBlock { Text = line.Description, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 10, 0, 0) });
+                draftRows.Add((line, Field(t("Quantity", "تعداد", "مقدار"), Num(line.Quantity)),
+                    Field(t("Unit cost", "قیمت خرید", "د پېرود بیه"), Num(line.Cost)),
+                    Field(t("Discount", "تخفیف", "تخفیف"), Num(line.Discount)),
+                    Field(t("Landed cost", "هزینه جانبی", "اضافي لګښت"), Num(line.Landed)),
+                    Field(t("Batch number (optional)", "شماره بچ (اختیاری)", "د بستې شمېره (اختیاري)"), "", 120),
+                    Field(t("Manufactured (yyyy-MM-dd, optional)", "تاریخ تولید (اختیاری)", "د تولید نېټه (اختیاري)"), "", 10),
+                    Field(t("Expiry (yyyy-MM-dd, optional)", "تاریخ انقضا (اختیاری)", "د پای نېټه (اختیاري)"), "", 10),
+                    Field(t("Sale price (optional)", "قیمت فروش (اختیاری)", "د پلور بیه (اختیاري)"), "")));
+            }
+        });
+        complete.Click += async (_, _) => await RunAsync(async () =>
+        {
+            if (pending || activeDraft is not { } loaded || locations.SelectedItem is not string location || location != loaded.Draft.Location) return;
+            decimal Amount(TextBox field)
+            {
+                if (!decimal.TryParse(field.Text, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var n) ||
+                    n < 0 || n > 999999999999m || decimal.Round(n, 4) != n) throw new ArgumentException("Invalid amount.");
+                return n;
+            }
+            DateOnly? Date(TextBox field) => string.IsNullOrWhiteSpace(field.Text) ? null :
+                DateOnly.TryParseExact(field.Text, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d) ? d : throw new ArgumentException("Invalid date.");
+            NativePurchaseCommand command;
+            try
+            {
+                var lines = draftRows.Select(r => r.Line with { Quantity = Amount(r.Quantity), Cost = Amount(r.Cost),
+                    Discount = Amount(r.Discount), Landed = Amount(r.Landed), BatchNumber = string.IsNullOrWhiteSpace(r.Batch.Text) ? null : r.Batch.Text.Trim(),
+                    ManufacturedAt = Date(r.Manufacture), ExpiresAt = Date(r.Expiry), SalePrice = string.IsNullOrWhiteSpace(r.Price.Text) ? null : Amount(r.Price) }).ToArray();
+                if (lines.Any(x => x.Quantity <= 0 || x.Discount > x.Quantity * x.Cost)) throw new ArgumentException("Invalid quantity or discount.");
+                command = NativePurchaseCommand.CompleteCorrection(scope.TenantId, scope.UserId, scope.Revision, Guid.NewGuid(),
+                    loaded.BusinessDate, loaded.Draft, lines, Date(dueDate) ?? throw new ArgumentException("Due date required."), DateTimeOffset.UtcNow);
+                var total = lines.Sum(x => x.Quantity * x.Cost - x.Discount + x.Landed);
+                if (total <= 0 || total > 999999999999m) throw new ArgumentException("Invalid total.");
+                if (MessageBox.Show(window, t("Post corrected receipt and invoice? Calculated AFN ", "رسید و بل اصلاح‌شده ثبت شود؟ ", "سم شوی رسید او بل ثبت شي؟ ") +
+                    total.ToString("0.####", CultureInfo.InvariantCulture), window.Title, MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+            }
+            catch (ArgumentException)
+            {
+                status.Text = t("Review quantities, amounts and dates.", "تعداد، مبالغ و تاریخ‌ها را بررسی کنید.", "مقدارونه، پیسې او نېټې وګورئ.");
+                return;
+            }
+            var result = await journal.SubmitAsync(command.Event);
+            Clear();
+            await InspectAsync();
+            if (result.ServerId is not null) status.Text = t("Corrected invoice accepted: ", "بل اصلاح‌شده ثبت شد: ", "سم شوی بل ثبت شو: ") + result.ServerId;
         });
         retry.Click += async (_, _) => await RunAsync(async () =>
         {

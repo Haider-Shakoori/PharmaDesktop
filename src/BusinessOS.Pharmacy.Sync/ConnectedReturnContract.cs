@@ -11,6 +11,13 @@ public sealed record ConnectedReturnSource(string ReceiptLineId, string BatchId,
 public sealed record ConnectedReturnQuote(DateOnly BusinessDate, decimal Available, decimal Total, decimal Paid, decimal Due,
     decimal Credit, decimal InventoryValue, decimal Refund, decimal RevisedDue);
 
+public sealed record ConnectedCorrectionOriginal(DateOnly BusinessDate, decimal Total, IReadOnlyList<string> ReceiptIds);
+public sealed record ConnectedCorrectionChoice(string Id, string Number, decimal Total)
+{
+    public string Label => $"{Number} · {Total:0.####} AFN";
+}
+public sealed record ConnectedCorrectionDraft(DateOnly BusinessDate, NativeCorrectionDraft Draft);
+
 internal static class ConnectedReturnContract
 {
     private static CloudSyncAuthorizationException Denied() => new("The current purchase return evidence is unavailable.");
@@ -58,6 +65,65 @@ internal static class ConnectedReturnContract
         }
         return result;
     }
+    internal static ConnectedCorrectionOriginal CorrectionOriginal(JsonElement e, BranchSyncScope scope, string location, ConnectedPurchaseInvoice invoice)
+    {
+        var day = Identity(e, scope, location);
+        var original = e.GetProperty("original");
+        Unique(original);
+        if (Text(original, "invoice_id") != invoice.Id || Text(original, "order_id") != invoice.OrderId ||
+            Text(original, "supplier_id") != invoice.SupplierId) throw Denied();
+        var total = Money(original, "total");
+        var ids = original.GetProperty("receipt_ids");
+        if (total <= 0 || ids.GetArrayLength() is < 1 or > 250) throw Denied();
+        var receipts = ids.EnumerateArray().Select(x => x.GetString() ?? throw Denied()).ToArray();
+        if (receipts.Any(x => string.IsNullOrWhiteSpace(x) || x.Length > 64 || x.Any(char.IsControl)) ||
+            receipts.Distinct(StringComparer.Ordinal).Count() != receipts.Length || !receipts.Contains(invoice.ReceiptId, StringComparer.Ordinal))
+            throw Denied();
+        return new(day, total, receipts);
+    }
+
+    internal static IReadOnlyList<ConnectedCorrectionChoice> CorrectionChoices(JsonElement e, BranchSyncScope scope, string location)
+    {
+        _ = Identity(e, scope, location);
+        var rows = e.GetProperty("drafts");
+        if (rows.GetArrayLength() > 50) throw Denied();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var choices = new List<ConnectedCorrectionChoice>();
+        foreach (var row in rows.EnumerateArray())
+        {
+            Unique(row);
+            var id = Text(row, "id");
+            var number = Text(row, "number");
+            if (!seen.Add(id) || !number.StartsWith("PO-COR-", StringComparison.Ordinal)) throw Denied();
+            choices.Add(new(id, number, Money(row, "total")));
+        }
+        return choices;
+    }
+
+    internal static ConnectedCorrectionDraft CorrectionDraft(JsonElement e, BranchSyncScope scope, string location, string expectedId)
+    {
+        var day = Identity(e, scope, location);
+        var draft = e.GetProperty("draft");
+        Unique(draft);
+        var id = Text(draft, "id");
+        var number = Text(draft, "number");
+        if (id != expectedId || !number.StartsWith("PO-COR-", StringComparison.Ordinal)) throw Denied();
+        var rows = draft.GetProperty("lines");
+        if (rows.GetArrayLength() is < 1 or > 250) throw Denied();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var lines = new List<NativeCorrectionDraftLine>();
+        foreach (var row in rows.EnumerateArray())
+        {
+            Unique(row);
+            var line = Text(row, "id");
+            var quantity = Money(row, "ordered_quantity");
+            if (!seen.Add(line) || quantity <= 0) throw Denied();
+            lines.Add(new(line, Text(row, "medicine_id"), Text(row, "description", true), quantity, Money(row, "unit_cost"),
+                Money(row, "discount_amount"), Money(row, "landed_cost_allocated")));
+        }
+        return new(day, new NativeCorrectionDraft(id, number, location, Money(draft, "total"), lines));
+    }
+
     internal static ConnectedReturnQuote Quote(JsonElement e, BranchSyncScope scope, string location, decimal quantity)
     {
         var day = Identity(e, scope, location);

@@ -419,6 +419,26 @@ public sealed class ConnectedWindowsSyncTransport : IBranchCloudSyncTransport, I
         return ConnectedReturnContract.Quote(data, scope, location, quantity);
     }
 
+    private async Task<JsonElement> ReadCorrectionsAsync(BranchSyncScope scope, string location, string? invoice, string? draft, CancellationToken ct)
+    {
+        DemandSession(_session.AccessToken);
+        if (!scope.IncludesLocation(location) || scope.TenantId != _session.TenantId || scope.ActivationId != _session.ActivationId ||
+            scope.UserId != _session.UserId.ToString(CultureInfo.InvariantCulture) || scope.AccessStamp == Guid.Empty)
+            throw Denied();
+        var data = await _client.ReadConnectedCorrectionsAsync(_session.AccessToken, scope, location, invoice, draft, ct);
+        DemandSession(_session.AccessToken);
+        return data;
+    }
+
+    internal async Task<ConnectedCorrectionOriginal> ReadCorrectionOriginalAsync(BranchSyncScope scope, string location, ConnectedPurchaseInvoice invoice, CancellationToken ct) =>
+        ConnectedReturnContract.CorrectionOriginal(await ReadCorrectionsAsync(scope, location, invoice.Id, null, ct), scope, location, invoice);
+
+    internal async Task<IReadOnlyList<ConnectedCorrectionChoice>> ReadCorrectionChoicesAsync(BranchSyncScope scope, string location, CancellationToken ct) =>
+        ConnectedReturnContract.CorrectionChoices(await ReadCorrectionsAsync(scope, location, null, null, ct), scope, location);
+
+    internal async Task<ConnectedCorrectionDraft> ReadCorrectionDraftAsync(BranchSyncScope scope, string location, string draft, CancellationToken ct) =>
+        ConnectedReturnContract.CorrectionDraft(await ReadCorrectionsAsync(scope, location, null, draft, ct), scope, location, draft);
+
     private void DemandSession(string token)
     {
         if (!string.Equals(token, _session.AccessToken, StringComparison.Ordinal) ||

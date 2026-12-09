@@ -148,6 +148,15 @@ public sealed class ConnectedWindowsWorkspace(ConnectedWindowsSession session, C
         decimal quantity, bool refundable, CancellationToken ct = default) =>
         ReadPurchaseAsync((scope, token) => transport.PreviewReturnAsync(scope, location, invoice, source, quantity, refundable, token), ct);
 
+    public Task<ConnectedCorrectionOriginal> ReadCorrectionOriginalAsync(string location, ConnectedPurchaseInvoice invoice, CancellationToken ct = default) =>
+        ReadPurchaseAsync((scope, token) => transport.ReadCorrectionOriginalAsync(scope, location, invoice, token), ct);
+
+    public Task<IReadOnlyList<ConnectedCorrectionChoice>> ReadCorrectionChoicesAsync(string location, CancellationToken ct = default) =>
+        ReadPurchaseAsync((scope, token) => transport.ReadCorrectionChoicesAsync(scope, location, token), ct);
+
+    public Task<ConnectedCorrectionDraft> ReadCorrectionDraftAsync(string location, string draft, CancellationToken ct = default) =>
+        ReadPurchaseAsync((scope, token) => transport.ReadCorrectionDraftAsync(scope, location, draft, token), ct);
+
     private async Task<T> ReadPurchaseAsync<T>(Func<BranchSyncScope, CancellationToken, Task<T>> read, CancellationToken ct)
     {
         await _operations.WaitAsync(ct);
