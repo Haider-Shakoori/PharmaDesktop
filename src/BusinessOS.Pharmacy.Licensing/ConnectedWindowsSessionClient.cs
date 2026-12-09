@@ -214,6 +214,39 @@ public sealed partial class StandaloneActivationClient
         return (token, Convert.ToBase64String(key.Sign(payload)));
     }
 
+    /// <summary>Verify an online receipt against the original wire request, not an offline grant.</summary>
+    public void VerifyConnectedAdjustmentReceipt(ConnectedWindowsSession session, IStandaloneDeviceKey key,
+        string revision, JsonElement original, string token, string acceptanceId, string serverId)
+    {
+        using var signedSession = VerifyEnvelope(session.AccessToken);
+        var s = signedSession.RootElement;
+        using var signed = VerifyEnvelope(token);
+        var r = signed.RootElement;
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var issued = r.GetProperty("issued_at").GetInt64();
+        var expires = r.GetProperty("expires_at").GetInt64();
+        var sessionIssued = s.GetProperty("issued_at").GetInt64();
+        var sessionExpires = s.GetProperty("expires_at").GetInt64();
+        if (Text(s, "purpose") != "connected_windows_session" || Text(s, "tenant_id") != session.TenantId ||
+            Text(s, "activation_id") != session.ActivationId || Text(s, "device_id") != key.DeviceId ||
+            Text(s, "device_key_fingerprint") != Fingerprint(key) || s.GetProperty("user_id").GetInt64() != session.UserId ||
+            sessionExpires != session.ExpiresAt.ToUnixTimeSeconds() || now >= sessionExpires ||
+            r.EnumerateObject().Select(p => p.Name).Distinct(StringComparer.Ordinal).Count() != r.EnumerateObject().Count() ||
+            r.GetProperty("v").GetInt32() != 1 || r.GetProperty("schema_version").GetInt32() != 1 ||
+            Text(r, "purpose") != "desktop_branch_adjustment_acceptance" || Text(r, "platform") != "windows" ||
+            Text(r, "tenant_id") != session.TenantId || Text(r, "user_id") != session.UserId.ToString(System.Globalization.CultureInfo.InvariantCulture) ||
+            Text(r, "activation_id") != session.ActivationId || Text(r, "device_id") != key.DeviceId ||
+            Text(r, "scope_revision") != revision || Text(r, "acceptance_id") != acceptanceId || Text(r, "server_id") != serverId ||
+            Text(r, "original_payload_sha256") != Text(original, "original_payload_sha256").ToUpperInvariant() ||
+            !Guid.TryParseExact(Text(r, "database_instance_id"), "D", out var db) ||
+            !Guid.TryParseExact(Text(original, "database_instance_id"), "D", out var expectedDb) || db == Guid.Empty || db != expectedDb ||
+            issued < sessionIssued || issued > now || expires <= now || expires - issued is < 1 or > 300 || expires > sessionExpires)
+            throw new CryptographicException("The connected adjustment receipt does not match the current operation.");
+        foreach (var field in new[] { "branch_id", "stock_location_id", "server_product_batch_id", "idempotency_key", "local_id" })
+            if (Text(r, field) != Text(original, field))
+                throw new CryptographicException("The connected adjustment receipt does not match the original operation.");
+    }
+
     internal ConnectedLease ReadConnectedLease(string token, IStandaloneDeviceKey key, bool allowExpiredForIdentity = false)
     {
         using var signed = VerifyEnvelope(token);

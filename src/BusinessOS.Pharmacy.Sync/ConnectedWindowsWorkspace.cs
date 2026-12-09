@@ -114,6 +114,28 @@ public sealed class ConnectedWindowsWorkspace(ConnectedWindowsSession session, C
         finally { _operations.Release(); }
     }
 
+    public Task<CloudSyncPushAcknowledgement> SubmitPurchaseAsync(NativePurchaseCommand command, CancellationToken ct = default) =>
+        SubmitExtendedAsync((scope, token) => transport.PushPurchaseAsync(scope, command, token), ct);
+
+    public Task<CloudSyncPushAcknowledgement> SubmitAdjustmentAsync(CloudSyncOutboxItem original, CancellationToken ct = default) =>
+        SubmitExtendedAsync((scope, token) => transport.PushAdjustmentAsync(scope, original, token), ct);
+
+    private async Task<CloudSyncPushAcknowledgement> SubmitExtendedAsync(
+        Func<BranchSyncScope, CancellationToken, Task<CloudSyncPushAcknowledgement>> send, CancellationToken ct)
+    {
+        await _operations.WaitAsync(ct);
+        try
+        {
+            var (scope, generation) = await VerifyAsync(ct);
+            lock (_state) DemandGeneration(generation);
+            var reply = await send(scope, ct);
+            lock (_state) DemandGeneration(generation);
+            return reply;
+        }
+        catch { ClearSelection(); throw; }
+        finally { _operations.Release(); }
+    }
+
     private async Task<(BranchSyncScope Scope, long Generation)> VerifyAsync(CancellationToken ct)
     {
         BranchSyncScope expected;

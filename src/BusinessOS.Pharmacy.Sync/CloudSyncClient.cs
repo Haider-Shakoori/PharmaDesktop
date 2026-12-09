@@ -168,9 +168,10 @@ public sealed partial class CloudSyncClient : ICloudSyncTransport, IBranchCloudS
             accessToken, revision);
         if (signChallenge is not null)
         {
-            if (revision is null || payloadEvents.Count != 1 || payloadEvents[0].EventType != "sale.completed" ||
+            if (revision is null || payloadEvents.Count != 1 ||
+                payloadEvents[0].EventType is not ("sale.completed" or "purchase.return.v1" or "purchase.correction.v1" or "purchase.correction.complete.v1" or "inventory.adjusted") ||
                 _options.PushPath != "/api/v2/desktop/sync/push")
-                throw new CloudSyncAuthorizationException("Only one basic scoped Windows sale may use this proof protocol.");
+                throw new CloudSyncAuthorizationException("Only one supported scoped Windows operation may use this proof protocol.");
             // Serialize exactly once, hash those bytes, and send the identical bytes.
             var body = JsonSerializer.SerializeToUtf8Bytes(new PushRequest(payloadEvents), JsonOptions);
             if (body.Length > 1024 * 1024)

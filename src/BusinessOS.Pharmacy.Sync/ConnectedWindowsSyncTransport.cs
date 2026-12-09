@@ -231,6 +231,66 @@ public sealed class ConnectedWindowsSyncTransport : IBranchCloudSyncTransport, I
         return results;
     }
 
+    // Explicit extended methods are separate from the generic sales outbox.
+    public Task<CloudSyncPushAcknowledgement> PushPurchaseAsync(BranchSyncScope scope, NativePurchaseCommand command, CancellationToken ct = default)
+    {
+        if (command.ScopeRevision != scope.Revision)
+            throw Denied();
+        return PushExtendedAsync(scope, command.Event, false, ct);
+    }
+
+    public Task<CloudSyncPushAcknowledgement> PushAdjustmentAsync(BranchSyncScope scope, CloudSyncOutboxItem original, CancellationToken ct = default) =>
+        PushExtendedAsync(scope, original, true, ct);
+
+    private async Task<CloudSyncPushAcknowledgement> PushExtendedAsync(BranchSyncScope scope, CloudSyncOutboxItem item, bool adjustment, CancellationToken ct)
+    {
+        DemandSession(_session.AccessToken);
+        if (_proofVerifier is null || _deviceKey is null || scope.TenantId != _session.TenantId ||
+            scope.UserId != _session.UserId.ToString(CultureInfo.InvariantCulture) || scope.ActivationId != _session.ActivationId ||
+            scope.AccessStamp == Guid.Empty || item.TenantId != scope.TenantId || item.ActorUserId != scope.UserId)
+            throw Denied();
+        using var payload = JsonDocument.Parse(item.PayloadJson);
+        var p = payload.RootElement;
+        string Get(string field) => p.GetProperty(field).GetString() ?? throw Denied();
+        if (p.ValueKind != JsonValueKind.Object || p.EnumerateObject().Select(x => x.Name).Distinct(StringComparer.Ordinal).Count() != p.EnumerateObject().Count() ||
+            Get("idempotency_key") != item.IdempotencyKey)
+            throw Denied();
+        if (adjustment)
+        {
+            if (item.EventType != "inventory.adjusted" || Get("protocol") != "branch_inventory_adjustment_v1" ||
+                Get("tenant_id") != scope.TenantId || Get("actor_user_id") != scope.UserId ||
+                Get("branch_id") != scope.BranchId || !scope.IncludesLocation(Get("stock_location_id")) ||
+                Get("local_id") != item.Id || !Guid.TryParseExact(Get("local_id"), "D", out var local) || local == Guid.Empty ||
+                item.IdempotencyKey != $"inventory-adjustment:{Get("local_id")}:posted" ||
+                !Guid.TryParseExact(Get("database_instance_id"), "D", out var db) || db == Guid.Empty)
+                throw Denied();
+        }
+        else if (item.EventType is not ("purchase.return.v1" or "purchase.correction.v1" or "purchase.correction.complete.v1") ||
+            Get("actor_id") != scope.UserId || Get("scope_revision") != scope.Revision ||
+            !scope.IncludesLocation(Get(item.EventType == "purchase.correction.complete.v1" ? "stock_location_id" : "location_id")))
+            throw Denied();
+
+        var fresh = await SelectScopeAsync(scope.BranchId, ct);
+        if (fresh.ScopeKey != scope.ScopeKey)
+            throw Denied();
+        var reply = await _client.PushProvenBranchAsync(_session.AccessToken, scope.Revision, item, (digest, data) =>
+        {
+            DemandSession(_session.AccessToken);
+            return _proofVerifier.SignConnectedPushChallenge(_session, _deviceKey, scope.Revision, digest, data);
+        }, ct);
+        DemandSession(_session.AccessToken);
+        if (reply.Count != 1 || reply[0].IdempotencyKey != item.IdempotencyKey ||
+            (reply[0].Status == "accepted" && (string.IsNullOrWhiteSpace(reply[0].ServerId) || reply[0].RequiresReconciliation)))
+            throw new CloudSyncTransportException("Unknown connected operation outcome. Retain the original transaction.", true);
+        if (adjustment && reply[0].Status == "accepted")
+        {
+            var receipt = reply[0].BranchAdjustmentReceipt ?? throw Denied();
+            _proofVerifier.VerifyConnectedAdjustmentReceipt(_session, _deviceKey, scope.Revision, p,
+                receipt.AcceptanceReceipt, receipt.AcceptanceId, receipt.ServerId);
+        }
+        return reply[0];
+    }
+
     private void DemandSession(string token)
     {
         if (!string.Equals(token, _session.AccessToken, StringComparison.Ordinal) ||

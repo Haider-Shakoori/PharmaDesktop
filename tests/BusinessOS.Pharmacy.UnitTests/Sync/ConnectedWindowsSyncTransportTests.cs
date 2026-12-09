@@ -210,6 +210,22 @@ public sealed class ConnectedWindowsSyncTransportTests
     }
 
     [Fact]
+    public async Task Read_only_workspace_cannot_send_extended_transactions()
+    {
+        var session = Session();
+        using var transport = new ConnectedWindowsSyncTransport(session, new Handler(_ =>
+            throw new InvalidOperationException("Extended writes require an enrolled signer.")));
+        var scope = new BranchSyncScope("tenant-a", "7", "activation-a", "branch-a", Revision,
+            ["stock-a"], true, Guid.NewGuid());
+        var key = Guid.NewGuid().ToString();
+        var command = NativePurchaseCommand.Restore(new CloudSyncOutboxItem(key, "tenant-a", "7", "purchase.return.v1", key,
+            JsonSerializer.Serialize(new { scope_revision = Revision, actor_id = "7", idempotency_key = key, location_id = "stock-a" }),
+            0, DateTimeOffset.UtcNow));
+        await Assert.ThrowsAsync<CloudSyncAuthorizationException>(() => transport.PushPurchaseAsync(scope, command));
+        await Assert.ThrowsAsync<CloudSyncAuthorizationException>(() => transport.PushAdjustmentAsync(scope, Sale()));
+    }
+
+    [Fact]
     public void Expired_session_cannot_create_transport()
     {
         Assert.Throws<CloudSyncAuthorizationException>(() => new ConnectedWindowsSyncTransport(Session(DateTimeOffset.UtcNow.AddSeconds(-1))));
