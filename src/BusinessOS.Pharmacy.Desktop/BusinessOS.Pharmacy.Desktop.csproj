@@ -35,6 +35,13 @@
   <ItemGroup Condition="'$(Configuration)' == 'Release' And '$(DarmaltoonEnableConnectedOnline)' == 'true' And '$(DarmaltoonConnectedSigningPublicKey)' != ''">
     <AssemblyMetadata Include="DarmaltoonConnectedSigningPublicKey" Value="$(DarmaltoonConnectedSigningPublicKey)" />
   </ItemGroup>
+  <PropertyGroup Condition="'$(DarmaltoonConnectedOnly)' == 'true' And '$(Configuration)' == 'Release' And '$(DarmaltoonEnableConnectedOnline)' == 'true' And '$(DarmaltoonConnectedSigningPublicKey)' != ''">
+    <DefineConstants>$(DefineConstants);DARMALTOON_CONNECTED_ONLY</DefineConstants>
+    <Description>Darmaltoon connected online pharmacy workspace</Description>
+  </PropertyGroup>
+  <Target Name="ValidateConnectedOnlyBuild" BeforeTargets="PrepareForBuild" Condition="'$(DarmaltoonConnectedOnly)' == 'true'">
+    <Error Condition="'$(DarmaltoonEnableConnectedOnline)' != 'true' Or '$(Configuration)' != 'Release' Or '$(DarmaltoonConnectedSigningPublicKey)' == ''" Text="Connected-only packages require an explicitly enabled Release build and licensing trust key." />
+  </Target>
   <Target Name="ValidateConnectedOnlineBuild" BeforeTargets="PrepareForBuild" Condition="'$(DarmaltoonEnableConnectedOnline)' == 'true'">
     <Error Condition="'$(Configuration)' != 'Release' Or '$(DarmaltoonConnectedSigningPublicKey)' == ''" Text="Connected online requires a Release build and independently verified licensing signing public key." />
   </Target>

@@ -27,16 +27,27 @@
 #define MyServiceExe "{app}\Server\BusinessOS.Pharmacy.LocalServer.exe"
 
 [Setup]
+#if DeploymentMode == "ConnectedOnline"
+AppId={{0A7AE650-4DC8-48AE-9750-2C13ACBE6A89}
+#else
 AppId={{5D780C77-B117-4DA1-974A-66E92FF44890}
+#endif
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppVerName={#MyAppName} {#MyAppVersion} - {#ModeLabel}
 AppPublisher={#MyPublisher}
 AppPublisherURL=https://darmaltoon.com
 AppSupportURL=https://darmaltoon.com
+#if DeploymentMode == "ConnectedOnline"
+DefaultDirName={autopf64}\BusinessOS\Darmaltoon Connected
+#else
 DefaultDirName={autopf64}\BusinessOS\Darmaltoon
+#endif
 DefaultGroupName=BusinessOS
 DisableProgramGroupPage=yes
+#if DeploymentMode == "ConnectedOnline"
+DisableDirPage=yes
+#endif
 DisableWelcomePage=no
 DisableReadyPage=no
 DisableFinishedPage=no
@@ -69,8 +80,10 @@ AppCopyright=Copyright (c) Darmaltoon
 SetupIconFile={#AppIconFile}
 #endif
 
+#if DeploymentMode != "ConnectedOnline"
 [Dirs]
 Name: "{commonappdata}\BusinessOS\Pharmacy"; Permissions: users-modify; Flags: uninsneveruninstall
+#endif
 
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -79,16 +92,28 @@ Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs 
 Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Shortcuts"; Flags: unchecked
 
 [Icons]
+#if DeploymentMode == "ConnectedOnline"
+Name: "{autoprograms}\BusinessOS\Darmaltoon Connected"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"
+Name: "{autodesktop}\Darmaltoon Connected"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; Tasks: desktopicon
+#else
 Name: "{autoprograms}\BusinessOS\Darmaltoon"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"
 Name: "{autodesktop}\Darmaltoon"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; Tasks: desktopicon
+#endif
 
 [Registry]
+#if DeploymentMode == "ConnectedOnline"
+Root: HKLM; Subkey: "Software\BusinessOS\DarmaltoonConnected"; ValueType: string; ValueName: "InstallPath"; ValueData: "{app}"; Flags: uninsdeletevalue
+Root: HKLM; Subkey: "Software\BusinessOS\DarmaltoonConnected"; ValueType: string; ValueName: "DeploymentPackage"; ValueData: "{#DeploymentMode}"; Flags: uninsdeletevalue
+#else
 Root: HKLM; Subkey: "Software\BusinessOS\Darmaltoon"; ValueType: string; ValueName: "InstallPath"; ValueData: "{app}"; Flags: uninsdeletevalue
 Root: HKLM; Subkey: "Software\BusinessOS\Darmaltoon"; ValueType: string; ValueName: "DeploymentPackage"; ValueData: "{#DeploymentMode}"; Flags: uninsdeletevalue
+#endif
 
 [Run]
+#if DeploymentMode != "ConnectedOnline"
 Filename: "{sys}\icacls.exe"; Parameters: """{commonappdata}\BusinessOS\Pharmacy"" /inheritance:e /grant *S-1-5-32-545:(OI)(CI)M /T /C"; Flags: runhidden waituntilterminated
-Filename: "{app}\{#MyAppExeName}"; Description: "Launch Darmaltoon"; Flags: nowait postinstall skipifsilent
+#endif
+Filename: "{app}\{#MyAppExeName}"; Description: "Launch Darmaltoon"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 #if DeploymentMode == "Server"
 [Run]
@@ -116,7 +141,11 @@ begin
   WizardForm.WelcomeLabel1.Caption := 'Welcome to Darmaltoon';
   WizardForm.WelcomeLabel2.Caption :=
     'Install Darmaltoon {#MyAppVersion} — {#ModeLabel}' + #13#10 + #13#10 +
+#if DeploymentMode == "ConnectedOnline"
+    'Connected online edition. Requires live server authorization. Does not install a LAN server or migrate local records.' + #13#10 +
+#else
     'Secure, local-first pharmacy management by Darmaltoon.' + #13#10 +
+#endif
     'Choose your shortcut preference on the next steps, then Setup will handle the rest.';
 end;
 
@@ -136,6 +165,13 @@ var
   ResultCode: Integer;
 begin
   Result := '';
+#if DeploymentMode == "ConnectedOnline"
+  { Never install over an offline/LAN directory, even with an explicit /DIR. }
+  if CompareText(ExpandConstant('{app}'), ExpandConstant('{autopf64}\BusinessOS\Darmaltoon Connected')) <> 0 then begin
+    Result := 'The connected edition must use its separate installation directory.';
+    Exit;
+  end;
+#endif
   ServiceWasRunning := ServiceIsRunning();
 #if DeploymentMode == "Server"
   if ServiceWasRunning then begin

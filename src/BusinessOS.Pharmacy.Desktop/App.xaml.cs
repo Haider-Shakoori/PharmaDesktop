@@ -39,6 +39,24 @@ public partial class App : System.Windows.Application
             return;
         }
 #endif
+#if DARMALTOON_CONNECTED_ONLY
+        // The separate connected package never composes the local database,
+        // LAN host or legacy login, even if shortcuts or marker files change.
+        ShutdownMode = ShutdownMode.OnExplicitShutdown;
+        if (e.Args.Length == 1 && e.Args[0].StartsWith("--verify-install=", StringComparison.OrdinalIgnoreCase))
+        {
+            try { Shutdown(TryHandleInstallVerification(e.Args) ? 0 : 64); }
+            catch { Shutdown(70); }
+            return;
+        }
+        if (e.Args.Length == 0 || (e.Args.Length == 1 && e.Args[0] == "--connected-online"))
+        {
+            try { ConnectedLicensingPreview.Show(online: true); Shutdown(0); }
+            catch { Shutdown(70); }
+        }
+        else Shutdown(64);
+        return;
+#else
         if (e.Args.Contains("--connected-online", StringComparer.Ordinal))
         {
 #if DARMALTOON_CONNECTED_ONLINE
@@ -154,6 +172,7 @@ public partial class App : System.Windows.Application
                 await host.StartAsync(cancellationToken);
             });
 #endif
+#endif
     }
 
     private static void ApplyStoredAppearance()
@@ -180,7 +199,13 @@ public partial class App : System.Windows.Application
             base_directory = AppContext.BaseDirectory,
             process_architecture = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture.ToString(),
             framework = System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription,
+#if DARMALTOON_CONNECTED_ONLY
+            deployment_hint = "ConnectedOnline",
+            connected_only = true,
+#else
             deployment_hint = ReadInstallerDeploymentMode()?.ToString(),
+            connected_only = false,
+#endif
         });
 
         var directory = Path.GetDirectoryName(Path.GetFullPath(output));

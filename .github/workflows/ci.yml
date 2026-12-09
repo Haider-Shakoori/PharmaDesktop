@@ -52,7 +52,22 @@ jobs:
         run: dotnet build src/BusinessOS.Pharmacy.Desktop/BusinessOS.Pharmacy.Desktop.csproj --configuration ConnectedLicensingPreview
       - name: Compile opt-in connected online Release path (build only)
         if: github.ref == 'refs/heads/feat/desktop-release-reconciliation-20261209'
-        run: dotnet build src/BusinessOS.Pharmacy.Desktop/BusinessOS.Pharmacy.Desktop.csproj --configuration Release -p:DarmaltoonEnableConnectedOnline=true -p:DarmaltoonConnectedSigningPublicKey=11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=
+        run: dotnet build src/BusinessOS.Pharmacy.Desktop/BusinessOS.Pharmacy.Desktop.csproj --configuration Release -p:DarmaltoonEnableConnectedOnline=true -p:DarmaltoonConnectedOnly=true -p:DarmaltoonConnectedSigningPublicKey=11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=
+      - name: Verify connected-only startup identity (no network)
+        if: github.ref == 'refs/heads/feat/desktop-release-reconciliation-20261209'
+        shell: pwsh
+        run: |
+          $exe = Resolve-Path 'src/BusinessOS.Pharmacy.Desktop/bin/Release/net10.0-windows/Darmaltoon.exe'
+          $target = Join-Path $env:RUNNER_TEMP 'connected-install-verify.json'
+          $result = Start-Process $exe -ArgumentList "--verify-install=$target" -Wait -PassThru
+          if ($result.ExitCode -ne 0) { throw 'Connected installation identity failed.' }
+          $identity = Get-Content $target -Raw | ConvertFrom-Json
+          if ($identity.connected_only -ne $true -or $identity.deployment_hint -ne 'ConnectedOnline') { throw 'Wrong edition.' }
+          $denied = Start-Process $exe -ArgumentList '--branch-assignment-preview' -Wait -PassThru
+          if ($denied.ExitCode -ne 64) { throw 'Connected-only build accepted unsupported startup.' }
+          # Rebuild ordinary Release so the ordinary regression suite cannot accidentally use the connected-only assembly.
+          dotnet build src/BusinessOS.Pharmacy.Desktop/BusinessOS.Pharmacy.Desktop.csproj --configuration Release -p:DarmaltoonEnableConnectedOnline=false -p:DarmaltoonConnectedOnly=false
+          if ($LASTEXITCODE -ne 0) { throw 'Ordinary release rebuild failed.' }
       - name: Run complete Windows unit regressions
         run: dotnet test tests/BusinessOS.Pharmacy.UnitTests/BusinessOS.Pharmacy.UnitTests.csproj --configuration Release
       - name: Run complete Windows integration regressions

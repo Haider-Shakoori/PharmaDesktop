@@ -7,7 +7,8 @@ param(
     [switch]$RequireProductionKeys,
     [switch]$RequireAuthenticode,
     [switch]$RequireLicensingV2ReleasePins,
-    [switch]$SkipDashboardScreenshot
+    [switch]$SkipDashboardScreenshot,
+    [switch]$ConnectedOnlineOnly
 )
 
 $ErrorActionPreference = "Stop"
@@ -44,6 +45,20 @@ if ($RequireLicensingV2ReleasePins -and -not $RequireAuthenticode) {
     throw 'A production v2 release requires independently verified Authenticode signing.'
 }
 
+$connectedPins = @()
+if ($ConnectedOnlineOnly) {
+    if (-not $RequireLicensingV2ReleasePins -or -not $RequireAuthenticode -or $Configuration -ne 'Release') {
+        throw 'Connected-only packaging requires approved release trust, Authenticode, and Release configuration.'
+    }
+    $connectedKey = ([string]$env:DARMALTOON_CONNECTED_SIGNING_PUBLIC_KEY_B64).Trim()
+    try { $connectedBytes = [Convert]::FromBase64String($connectedKey) }
+    catch { throw 'Independently approved connected licensing public key must be Base64.' }
+    if ($connectedBytes.Length -ne 32 -or [Convert]::ToBase64String($connectedBytes) -cne $connectedKey -or $connectedKey -ceq $releaseKey) {
+        throw 'Connected licensing key must be a canonical 32-byte public key independent of release signing.'
+    }
+    if ($OutputDirectory -eq 'artifacts/windows') { $OutputDirectory = 'artifacts/windows-connected' }
+    $connectedPins = @('-p:DarmaltoonEnableConnectedOnline=true', '-p:DarmaltoonConnectedOnly=true', "-p:DarmaltoonConnectedSigningPublicKey=$connectedKey")
+}
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $desktopProject = Join-Path $repoRoot "src/BusinessOS.Pharmacy.Desktop/BusinessOS.Pharmacy.Desktop.csproj"
 $serverProject = Join-Path $repoRoot "src/BusinessOS.Pharmacy.LocalServer/BusinessOS.Pharmacy.LocalServer.csproj"
@@ -171,8 +186,9 @@ if (-not [string]::IsNullOrWhiteSpace($env:INNO_SETUP_LICENSE_KEY)) {
     Set-ItemProperty -Path "HKCU:\Software\Jordan Russell\Inno Setup" -Name LicenseKey -Value $env:INNO_SETUP_LICENSE_KEY
 }
 
-dotnet publish $desktopProject -c $Configuration -r $RuntimeIdentifier --self-contained true -p:Version=$Version -p:PublishReadyToRun=true -p:PublishSingleFile=false @releasePins -o $desktopPublish
+dotnet publish $desktopProject -c $Configuration -r $RuntimeIdentifier --self-contained true -p:Version=$Version -p:PublishReadyToRun=true -p:PublishSingleFile=false @releasePins @connectedPins -o $desktopPublish
 if ($LASTEXITCODE -ne 0) { throw "Desktop publish failed." }
+if (-not $ConnectedOnlineOnly) {
 dotnet publish $updaterProject -c $Configuration -r $RuntimeIdentifier --self-contained true -p:Version=$Version -p:PublishReadyToRun=true -p:PublishSingleFile=false -o $updaterPublish
 if ($LASTEXITCODE -ne 0) { throw "Updater publish failed." }
 $embeddedUpdater = Join-Path $desktopPublish "Updater"
@@ -180,11 +196,13 @@ New-Item -ItemType Directory -Path $embeddedUpdater | Out-Null
 Copy-Item (Join-Path $updaterPublish "*") $embeddedUpdater -Recurse -Force
 dotnet publish $serverProject -c $Configuration -r $RuntimeIdentifier --self-contained true -p:Version=$Version -p:PublishReadyToRun=true -p:PublishSingleFile=false -o $serverPublish
 if ($LASTEXITCODE -ne 0) { throw "Local server publish failed." }
+}
 
-foreach ($required in @(
-    (Join-Path $desktopPublish "Darmaltoon.exe"),
-    (Join-Path $updaterPublish "BusinessOS.Pharmacy.Updater.exe"),
-    (Join-Path $serverPublish "BusinessOS.Pharmacy.LocalServer.exe"))) {
+$requiredFiles = @((Join-Path $desktopPublish "Darmaltoon.exe"))
+if (-not $ConnectedOnlineOnly) {
+    $requiredFiles += (Join-Path $updaterPublish "BusinessOS.Pharmacy.Updater.exe"), (Join-Path $serverPublish "BusinessOS.Pharmacy.LocalServer.exe")
+}
+foreach ($required in $requiredFiles) {
     if (-not (Test-Path $required)) { throw "Required Windows publish artifact is missing: $required" }
 }
 
@@ -193,6 +211,7 @@ $modes = @(
     @{ Mode = "Server"; Label = "Main Pharmacy Server"; File = "MainServer" },
     @{ Mode = "Client"; Label = "Client Terminal"; File = "ClientTerminal" }
 )
+if ($ConnectedOnlineOnly) { $modes = @(@{ Mode = 'ConnectedOnline'; Label = 'Connected Online'; File = 'ConnectedOnline' }) }
 $releaseFiles = @()
 
 foreach ($item in $modes) {
@@ -230,9 +249,14 @@ foreach ($item in $modes) {
     if (-not (Test-Path $setup)) { throw "Installer did not produce $setup" }
     Sign-File $setup
 
+    $releaseFiles += $setup
+    # Do not create a connected self-update ZIP until edition-aware updater
+    # manifests and migration/rollback checks have been verified.
+    if ($ConnectedOnlineOnly) { continue }
+
     $portable = Join-Path $outputRoot "Darmaltoon-$fileLabel-$Version-$RuntimeIdentifier.zip"
     Compress-Archive -Path (Join-Path $payloadRoot "*") -DestinationPath $portable -CompressionLevel Optimal
-    $releaseFiles += $setup, $portable
+    $releaseFiles += $portable
 }
 
 $checksums = foreach ($file in $releaseFiles) {
@@ -248,6 +272,7 @@ $manifest = [ordered]@{
     self_contained = $true
     release_pins_configured = ($releasePins.Count -gt 0)
     authenticode_required = [bool]$RequireAuthenticode
+    connected_online_only = [bool]$ConnectedOnlineOnly
     production_ready = $false
     generated_at = [DateTimeOffset]::UtcNow.ToString("O")
     artifacts = $releaseFiles | ForEach-Object {
@@ -257,7 +282,7 @@ $manifest = [ordered]@{
 }
 $manifest | ConvertTo-Json -Depth 8 | Set-Content (Join-Path $outputRoot "release-manifest.json") -Encoding utf8
 
-if (-not $SkipDashboardScreenshot) {
+if (-not $SkipDashboardScreenshot -and -not $ConnectedOnlineOnly) {
     # Render the real current WPF dashboard on Windows and package it as a CI artifact.
     $dashboardScreenshot = Join-Path $outputRoot "dashboard-real.png"
     $dashboardScreenshotZip = Join-Path $outputRoot "dashboard-real.zip"
