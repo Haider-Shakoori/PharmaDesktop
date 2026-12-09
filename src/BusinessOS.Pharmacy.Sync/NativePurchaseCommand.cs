@@ -25,7 +25,7 @@ public sealed class NativePurchaseCommand
         var payload = json.RootElement;
         var revision = payload.GetProperty("scope_revision").GetString();
         if (revision is null || !Regex.IsMatch(revision, "^[a-f0-9]{64}$") ||
-            item.EventType is not ("purchase.return.v1" or "purchase.correction.v1" or "purchase.correction.complete.v1" or "connected.purchase.receive.v1" or "mobile.customer.payment" or "mobile.supplier.payment" or "mobile.inventory.write_off") ||
+            item.EventType is not ("purchase.return.v1" or "purchase.correction.v1" or "purchase.correction.complete.v1" or "connected.purchase.receive.v1" or "mobile.customer.payment" or "mobile.supplier.payment" or "mobile.inventory.write_off" or "mobile.branch.sale.return" or "connected.branch.transfer.request.v1" or "connected.branch.transfer.transition.v1") ||
             !Guid.TryParse(item.IdempotencyKey, out var key) || key == Guid.Empty ||
             payload.GetProperty("actor_id").GetString() != item.ActorUserId ||
             payload.GetProperty("idempotency_key").GetString() != item.IdempotencyKey)
@@ -190,6 +190,55 @@ public sealed class NativePurchaseCommand
         payload["quantity"] = Money(batch.Available);
         payload["reason"] = reason.Trim();
         return Build(tenant, actor, revision, key, "mobile.inventory.write_off", payload, createdAt);
+    }
+
+    public static NativePurchaseCommand SaleReturn(string tenant, string actor, string revision, Guid key, DateOnly day,
+        string location, string saleId, decimal expectedDue, decimal total,
+        IReadOnlyList<(string LineId, decimal Quantity)> lines, IReadOnlyList<(string Method, decimal Amount)> refunds,
+        string reason, DateTimeOffset createdAt)
+    {
+        if (total <= 0 || expectedDue < 0 || lines.Count is < 1 or > 100 || refunds.Count is < 1 or > 4 ||
+            lines.Any(x => x.Quantity <= 0) || lines.Select(x => x.LineId).Distinct(StringComparer.Ordinal).Count() != lines.Count ||
+            refunds.Any(x => x.Amount <= 0 || x.Method is not ("cash" or "bank" or "mobile" or "credit")) ||
+            refunds.Select(x => x.Method).Distinct(StringComparer.Ordinal).Count() != refunds.Count ||
+            refunds.Sum(x => x.Amount) != total || string.IsNullOrWhiteSpace(reason) || reason.Trim().Length > 1000)
+            throw new ArgumentException("Review original sale lines and confirmed refund allocation.");
+        var payload = ConnectedBase(actor, revision, key, location);
+        payload["sale_id"] = Required(saleId);
+        payload["business_date"] = day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        payload["expected_due"] = Money(expectedDue);
+        payload["expected_return_total"] = Money(total);
+        payload["reason"] = reason.Trim();
+        payload["lines"] = lines.Select(x => new { sale_line_id = Required(x.LineId), quantity = Money(x.Quantity) }).ToArray();
+        payload["refunds"] = refunds.Select(x => new { method = x.Method, amount = Money(x.Amount) }).ToArray();
+        return Build(tenant, actor, revision, key, "mobile.branch.sale.return", payload, createdAt);
+    }
+
+    public static NativePurchaseCommand TransferRequest(string tenant, string actor, string revision, Guid key,
+        string source, string destination, IReadOnlyList<(string BatchId, decimal Quantity)> lines, string? notes, DateTimeOffset createdAt)
+    {
+        if (source == destination || lines.Count is < 1 or > 100 || lines.Any(x => x.Quantity <= 0) ||
+            lines.Select(x => x.BatchId).Distinct(StringComparer.Ordinal).Count() != lines.Count || notes?.Length > 1000)
+            throw new ArgumentException("Review source, destination and distinct transfer batches.");
+        var payload = ConnectedBase(actor, revision, key, source);
+        payload["destination_location_id"] = Required(destination);
+        payload["notes"] = string.IsNullOrWhiteSpace(notes) ? null : notes.Trim();
+        payload["lines"] = lines.Select(x => new { source_batch_id = Required(x.BatchId), quantity = Money(x.Quantity) }).ToArray();
+        return Build(tenant, actor, revision, key, "connected.branch.transfer.request.v1", payload, createdAt);
+    }
+
+    public static NativePurchaseCommand TransferTransition(string tenant, string actor, string revision, Guid key,
+        string endpoint, string transferId, string operation, IReadOnlyList<(string LineId, decimal Quantity)> lines, DateTimeOffset createdAt)
+    {
+        if (operation is not ("approve" or "cancel" or "dispatch" or "receive") ||
+            (operation == "receive" ? lines.Count is < 1 or > 100 : lines.Count != 0) ||
+            lines.Any(x => x.Quantity <= 0) || lines.Select(x => x.LineId).Distinct(StringComparer.Ordinal).Count() != lines.Count)
+            throw new ArgumentException("Review transfer action and receipt quantities.");
+        var payload = ConnectedBase(actor, revision, key, endpoint);
+        payload["transfer_id"] = Required(transferId);
+        payload["operation"] = operation;
+        payload["lines"] = lines.Select(x => new { line_id = Required(x.LineId), quantity = Money(x.Quantity) }).ToArray();
+        return Build(tenant, actor, revision, key, "connected.branch.transfer.transition.v1", payload, createdAt);
     }
 
     private static Dictionary<string, object?> ConnectedBase(string actor, string revision, Guid key, string location)
