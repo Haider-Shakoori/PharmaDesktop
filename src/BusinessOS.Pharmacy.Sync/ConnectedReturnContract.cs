@@ -67,6 +67,9 @@ public sealed record ConnectedFinanceSnapshot(DateOnly BusinessDate, bool Shifts
 public sealed record ConnectedHistoricalFinance(DateOnly From, DateOnly To, IReadOnlyDictionary<string, decimal> Metrics,
     int UnpostedSales, int NonAfnLines, int UnvaluedTransferLines);
 
+public sealed record ConnectedDetailedReport(string Kind, DateOnly From, DateOnly To, IReadOnlyList<string> Columns,
+    IReadOnlyList<IReadOnlyList<string>> Rows, string? NextCursor);
+
 internal static class ConnectedReturnContract
 {
     private static CloudSyncAuthorizationException Denied() => new("The current purchase return evidence is unavailable.");
@@ -191,6 +194,43 @@ internal static class ConnectedReturnContract
             items.Add(new(id, status, source, destination, actions, lines));
         }
         return new(day, canRequest, e.GetProperty("has_more").GetBoolean(), destinations, items);
+    }
+
+    internal static ConnectedDetailedReport DetailedReport(JsonElement e, BranchSyncScope scope, string location,
+        string kind, DateOnly from, DateOnly to, string? after)
+    {
+        var day = Identity(e, scope, location);
+        if (from > to || to > day || to.DayNumber - from.DayNumber > 366 ||
+            Text(e, "kind") != kind || Text(e, "currency") != "AFN" ||
+            Text(e, "from") != from.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ||
+            Text(e, "to") != to.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)) throw Denied();
+        string[] expected = kind switch
+        {
+            "sales" => ["number", "date", "total", "discount", "paid", "current_due", "payment_status"],
+            "returns" => ["number", "date", "refund_total", "reason"],
+            "purchases" => ["number", "date", "supplier", "total", "paid", "current_due", "status"],
+            "movements" => ["occurred_at", "medicine", "batch", "type", "quantity", "balance_after"],
+            _ => throw Denied()
+        };
+        var columns = e.GetProperty("columns").EnumerateArray().Select(x => x.GetString()).ToArray();
+        if (!columns.SequenceEqual(expected)) throw Denied();
+        var records = e.GetProperty("rows");
+        if (records.GetArrayLength() > 50) throw Denied();
+        var rows = new List<IReadOnlyList<string>>();
+        var previous = after;
+        foreach (var row in records.EnumerateArray())
+        {
+            Unique(row);
+            var id = Text(row, "id");
+            if (id.Length != 26 || (previous is not null && string.CompareOrdinal(id, previous) <= 0)) throw Denied();
+            previous = id;
+            var values = row.GetProperty("values").EnumerateArray().Select(x => x.GetString() ?? throw Denied()).ToArray();
+            if (values.Length != expected.Length || values.Any(x => x.Length > 4000 || x.Contains('\0'))) throw Denied();
+            rows.Add(values);
+        }
+        var cursor = e.GetProperty("next_cursor").GetString();
+        if (cursor is not null && (rows.Count != 50 || cursor != previous)) throw Denied();
+        return new(kind, from, to, expected, rows, cursor);
     }
 
     internal static ConnectedHistoricalFinance HistoricalFinance(JsonElement e, BranchSyncScope scope, string location, DateOnly from, DateOnly to)
