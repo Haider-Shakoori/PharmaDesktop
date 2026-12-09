@@ -477,6 +477,15 @@ public sealed class ConnectedWindowsSyncTransport : IBranchCloudSyncTransport, I
         return ConnectedReturnContract.SaleReturnQuote(data, scope, location, source);
     }
 
+    internal async Task<ConnectedHistoricalFinance> ReadHistoricalFinanceAsync(BranchSyncScope scope, string location, DateOnly from, DateOnly to, CancellationToken ct)
+    {
+        DemandReviewScope(scope, location);
+        if (from > to || to.DayNumber - from.DayNumber > 366) throw Denied();
+        var data = await _client.ReadHistoricalFinanceAsync(_session.AccessToken, scope, location, from, to, ct);
+        DemandReviewScope(scope, location);
+        return ConnectedReturnContract.HistoricalFinance(data, scope, location, from, to);
+    }
+
     internal async Task<ConnectedFinanceSnapshot> ReadFinanceAsync(BranchSyncScope scope, string location, CancellationToken ct)
     {
         DemandReviewScope(scope, location);
