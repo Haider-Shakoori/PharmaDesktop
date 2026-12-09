@@ -12,17 +12,17 @@ namespace BusinessOS.Pharmacy.Licensing;
 public sealed class WindowsReleaseDownload(
     SignedReleaseArtifactVerifier verifier, WindowsReleaseVerificationState state)
 {
-    public async Task<string> PrepareAsync(
+    public Task<string> PrepareAsync(
         byte[] manifest, byte[] signature, string channel, string version,
         string minimumVersion, string privateSpool, CancellationToken cancellationToken = default) =>
-        PrepareCoreAsync(manifest, signature, channel, version, minimumVersion, privateSpool, remember: true, cancellationToken);
+        PrepareCoreAsync(manifest, signature, channel, version, minimumVersion, privateSpool, remember: true, cancellationToken: cancellationToken);
 
     /// <summary>Download for a subsequent publisher-verified handoff. Does not
     /// advance the accepted release state; the handoff must reverify the file.</summary>
     public Task<string> DownloadForReviewAsync(
         byte[] manifest, byte[] signature, string channel, string version,
         string minimumVersion, string privateSpool, CancellationToken cancellationToken = default) =>
-        PrepareCoreAsync(manifest, signature, channel, version, minimumVersion, privateSpool, remember: false, cancellationToken);
+        PrepareCoreAsync(manifest, signature, channel, version, minimumVersion, privateSpool, remember: false, cancellationToken: cancellationToken);
 
     private async Task<string> PrepareCoreAsync(
         byte[] manifest, byte[] signature, string channel, string version,
