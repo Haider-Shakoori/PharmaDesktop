@@ -225,6 +225,117 @@ public sealed class ConnectedWindowsSyncTransportTests
         await Assert.ThrowsAsync<CloudSyncAuthorizationException>(() => transport.PushAdjustmentAsync(scope, Sale()));
     }
 
+    [Theory]
+    [InlineData("purchase.return.v1", false)]
+    [InlineData("purchase.correction.v1", false)]
+    [InlineData("purchase.correction.complete.v1", false)]
+    [InlineData("inventory.adjusted", false)]
+    [InlineData("inventory.adjusted", true)]
+    public async Task Extended_write_requires_exact_proof_and_matching_receipt(string type, bool wrongReceipt)
+    {
+        using var server = Key.Create(SignatureAlgorithm.Ed25519);
+        using var device = new FixtureDevice();
+        using var http = new HttpClient();
+        var verifier = new StandaloneActivationClient(http, Convert.ToBase64String(server.PublicKey.Export(KeyBlobFormat.RawPublicKey)));
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var fingerprint = Hash("ecdsa-p256-sha256\0" + device.PublicKeyPem.Trim() + "\n");
+        var token = Sign(server, new
+        {
+            v = 1, purpose = "connected_windows_session", tenant_id = "tenant-a", activation_id = "activation-a",
+            device_id = device.DeviceId, device_key_fingerprint = fingerprint, session_version = 1, user_id = 7,
+            issued_at = now - 1, expires_at = now + 300,
+        });
+        var session = new ConnectedWindowsSession(token, "tenant-a", 7, DateTimeOffset.FromUnixTimeSeconds(now + 300));
+        typeof(ConnectedWindowsSession).GetProperty(nameof(ConnectedWindowsSession.ActivationId))!.SetValue(session, "activation-a");
+        var adjustment = type == "inventory.adjusted";
+        var local = Guid.NewGuid().ToString("D");
+        var operation = adjustment ? $"inventory-adjustment:{local}:posted" : local;
+        var database = Guid.NewGuid().ToString("D");
+        var payloadHash = new string('a', 64);
+        var acceptance = new string('c', 64);
+        var item = new CloudSyncOutboxItem(local, "tenant-a", "7", type, operation,
+            adjustment ? JsonSerializer.Serialize(new
+            {
+                protocol = "branch_inventory_adjustment_v1", tenant_id = "tenant-a", actor_user_id = "7",
+                branch_id = "branch-a", stock_location_id = "stock-a", server_product_batch_id = "batch-a",
+                local_id = local, database_instance_id = database, original_payload_sha256 = payloadHash,
+                idempotency_key = operation, quantity_delta = "-1", reason_code = "damage", reason = "fixture",
+            }) : JsonSerializer.Serialize(new
+            {
+                actor_id = "7", scope_revision = Revision, idempotency_key = operation,
+                location_id = "stock-a", stock_location_id = "stock-a",
+            }), 0, DateTimeOffset.UtcNow);
+        string? digest = null, challengeToken = null, proofPayload = null;
+        var sent = 0;
+        using var transport = new ConnectedWindowsSyncTransport(session, verifier, device, new Handler(request =>
+        {
+            Assert.Equal(token, request.Headers.Authorization!.Parameter);
+            var path = request.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/branch-scope")) return Scope();
+            Assert.Equal(Revision, Assert.Single(request.Headers.GetValues("X-Darmaltoon-Branch-Scope")));
+            var body = request.Content!.ReadAsByteArrayAsync().GetAwaiter().GetResult();
+            if (path.EndsWith("/challenge"))
+            {
+                using var json = JsonDocument.Parse(body);
+                digest = json.RootElement.GetProperty("body_sha256").GetString();
+                var proof = new
+                {
+                    domain = "darmaltoon.device-proof", v = 1, challenge_id = "fixture", nonce = "fixture",
+                    intent = "desktop_operation_push", tenant_id = "tenant-a", activation_id = "activation-a",
+                    platform = "windows", device_id = device.DeviceId, key_algorithm = "ecdsa-p256-sha256",
+                    key_fingerprint = fingerprint,
+                    request_digest = Hash("darmaltoon.connected-push.v1\0" + Hash(token) + "\0" + Revision + "\0" + digest),
+                    issued_at = now, expires_at = now + 90,
+                };
+                proofPayload = JsonSerializer.Serialize(proof);
+                challengeToken = Sign(server, new { v = 1, purpose = "connected_windows_operation_challenge",
+                    challenge = proof, issued_at = now, expires_at = now + 90 });
+                return JsonSerializer.Serialize(new { data = new { challenge_token = challengeToken, signing_payload = proofPayload, expires_at = now + 90 } });
+            }
+            Assert.Equal("/api/v2/desktop/sync/push", path);
+            sent++;
+            Assert.Equal(digest, Convert.ToHexStringLower(SHA256.HashData(body)));
+            Assert.Equal(challengeToken, Assert.Single(request.Headers.GetValues("X-Darmaltoon-Operation-Challenge")));
+            Assert.True(device.Verify(proofPayload!, Convert.FromBase64String(Assert.Single(request.Headers.GetValues("X-Darmaltoon-Operation-Signature")))));
+            using var actual = JsonDocument.Parse(body);
+            var evt = actual.RootElement.GetProperty("events")[0];
+            Assert.Equal(type, evt.GetProperty("event_type").GetString());
+            Assert.Equal(operation, evt.GetProperty("idempotency_key").GetString());
+            var result = new Dictionary<string, object?>
+            {
+                ["idempotency_key"] = operation, ["status"] = "accepted", ["server_id"] = "server-a",
+            };
+            if (adjustment)
+            {
+                result["aggregate_type"] = "inventory_adjustment";
+                result["local_id"] = local;
+                result["acceptance_id"] = acceptance;
+                result["acceptance_receipt"] = Sign(server, new
+                {
+                    v = 1, purpose = "desktop_branch_adjustment_acceptance", schema_version = 1,
+                    acceptance_id = acceptance, tenant_id = "tenant-a", user_id = "7",
+                    activation_id = "activation-a", device_id = device.DeviceId, platform = "windows",
+                    database_instance_id = database, branch_id = "branch-a", stock_location_id = "stock-a",
+                    server_product_batch_id = wrongReceipt ? "other-batch" : "batch-a",
+                    idempotency_key = operation, local_id = local, original_payload_sha256 = payloadHash.ToUpperInvariant(),
+                    scope_revision = Revision, server_id = "server-a", issued_at = now, expires_at = now + 60,
+                });
+            }
+            return JsonSerializer.Serialize(new { data = new { results = new[] { result } }, server_time = DateTimeOffset.UtcNow });
+        }));
+        var scope = await transport.SelectScopeAsync("branch-a");
+        if (wrongReceipt)
+            await Assert.ThrowsAsync<CryptographicException>(() => transport.PushAdjustmentAsync(scope, item));
+        else
+        {
+            var result = adjustment ? await transport.PushAdjustmentAsync(scope, item)
+                : await transport.PushPurchaseAsync(scope, NativePurchaseCommand.Restore(item));
+            Assert.Equal("server-a", result.ServerId);
+            if (adjustment) Assert.NotNull(result.BranchAdjustmentReceipt);
+        }
+        Assert.Equal(1, sent);
+    }
+
     [Fact]
     public void Expired_session_cannot_create_transport()
     {
