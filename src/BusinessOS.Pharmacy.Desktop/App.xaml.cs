@@ -30,6 +30,15 @@ public partial class App : System.Windows.Application
         Shutdown(await Hosting.RecoveryStartupRehearsal.RunAsync(e.Args));
 #else
 
+#if DARMALTOON_CONNECTED_LICENSING_PREVIEW
+        // This test build is never a distribution build. Without the explicit
+        // rehearsal flag it must not open or initialize any normal pharmacy data.
+        if (!e.Args.Contains("--connected-licensing-preview", StringComparer.Ordinal))
+        {
+            Shutdown(64);
+            return;
+        }
+#endif
         if (e.Args.Contains("--connected-licensing-preview", StringComparer.Ordinal))
         {
 #if DARMALTOON_CONNECTED_LICENSING_PREVIEW

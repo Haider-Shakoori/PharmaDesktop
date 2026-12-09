@@ -389,18 +389,25 @@ public sealed class ConnectedWindowsSyncTransportTests
         var session = Session();
         using var transport = new ConnectedWindowsSyncTransport(session, new Handler(request =>
         {
-            if (request.RequestUri!.AbsolutePath.EndsWith("/branch-scope")) return Scope();
-            Assert.Equal("/api/v2/desktop/pos/catalog", request.RequestUri.AbsolutePath);
+            var path = request.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/status"))
+                return """{"data":{"enabled":true,"managed_by":"platform","message":"enabled"},"server_time":"2026-12-09T00:00:00Z"}""";
+            if (path.EndsWith("/branch-scope")) return Scope();
+            if (path.EndsWith("/branches"))
+                return JsonSerializer.Serialize(new { data = new { stream = "branches", scope_revision = Revision, protocol = "branch_sync_v1",
+                    data = new[] { new { id = "branch-a" } }, next_cursor = (string?)null, has_more = false }, server_time = DateTimeOffset.UtcNow });
+            Assert.Equal("/api/v2/desktop/pos/catalog", path);
             return JsonSerializer.Serialize(new { data = new { schema_version = 1, tenant_id = "tenant-a", user_id = "7",
                 branch_id = "branch-a", stock_location_id = wrongLocation ? "stock-b" : "stock-a", scope_revision = Revision,
                 has_more = false, items = new[] { new { id = "medicine-a", code = "MED", name = "Fixture", sale_unit = "tablet",
                     available = "10.0000", price_min = "5.0000", price_max = "5.0000" } } } });
         }));
-        var scope = await transport.SelectScopeAsync("branch-a");
+        var workspace = new ConnectedWindowsWorkspace(session, transport);
+        await workspace.SelectAsync("branch-a");
         if (wrongLocation)
-            await Assert.ThrowsAsync<CloudSyncAuthorizationException>(() => transport.ReadPosCatalogAsync(scope, "stock-a", "MED", default));
+            await Assert.ThrowsAsync<CloudSyncAuthorizationException>(() => workspace.SearchPosAsync("stock-a", "MED"));
         else
-            Assert.Equal(5m, (await transport.ReadPosCatalogAsync(scope, "stock-a", "MED", default)).Items.Single().PriceMin);
+            Assert.Equal(5m, (await workspace.SearchPosAsync("stock-a", "MED")).Items.Single().PriceMin);
     }
 
     [Fact]

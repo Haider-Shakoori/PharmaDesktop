@@ -33,7 +33,7 @@ jobs:
         run: dotnet list BusinessOS.Pharmacy.sln package --vulnerable --include-transitive
 
   multi-branch-windows:
-    if: github.ref == 'refs/heads/feature/multi-branch-management-v2-desktop' || github.ref == 'refs/heads/integration/darmaltoon-desktop-rehearsal-20261208'
+    if: github.ref == 'refs/heads/feature/multi-branch-management-v2-desktop' || github.ref == 'refs/heads/integration/darmaltoon-desktop-rehearsal-20261208' || github.ref == 'refs/heads/feat/desktop-release-reconciliation-20261209'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -47,6 +47,9 @@ jobs:
         run: dotnet build src/BusinessOS.Pharmacy.Desktop/BusinessOS.Pharmacy.Desktop.csproj --configuration BranchAssignmentPreview
       - name: Build LAN branch-scope preview
         run: dotnet build src/BusinessOS.Pharmacy.LocalServer/BusinessOS.Pharmacy.LocalServer.csproj --configuration BranchLanPreview
+      - name: Build connected licensing and POS rehearsal on Windows
+        if: github.ref == 'refs/heads/feat/desktop-release-reconciliation-20261209'
+        run: dotnet build src/BusinessOS.Pharmacy.Desktop/BusinessOS.Pharmacy.Desktop.csproj --configuration ConnectedLicensingPreview
       - name: Run complete Windows unit regressions
         run: dotnet test tests/BusinessOS.Pharmacy.UnitTests/BusinessOS.Pharmacy.UnitTests.csproj --configuration Release
       - name: Run complete Windows integration regressions
