@@ -1,6 +1,8 @@
 using System.IO;
 using System.Reflection;
 using System.Security.Cryptography;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Windows;
@@ -42,6 +44,30 @@ internal static class ConnectedReleaseReview
         }
     }
 
+    private static string CreatePrivateSpool(string root)
+    {
+        var full = Path.GetFullPath(root);
+        if (full.StartsWith(@"\\", StringComparison.Ordinal))
+            throw new CryptographicException("A local release workspace is required.");
+        for (DirectoryInfo? directory = new(full); directory is not null; directory = directory.Parent)
+        {
+            if (!directory.Exists || (directory.Attributes & FileAttributes.ReparsePoint) != 0)
+                throw new CryptographicException("The release workspace path must be a regular local directory.");
+        }
+        var path = Path.Combine(full, "download-" + Guid.NewGuid().ToString("N"));
+        using var identity = WindowsIdentity.GetCurrent();
+        var owner = identity.User ?? throw new CryptographicException("Windows user identity unavailable.");
+        var security = new DirectorySecurity();
+        security.SetOwner(owner);
+        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        security.AddAccessRule(new FileSystemAccessRule(owner, FileSystemRights.FullControl,
+            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+            PropagationFlags.None, AccessControlType.Allow));
+        if (Directory.Exists(path) || File.Exists(path)) throw new CryptographicException("Download workspace must be new.");
+        new DirectoryInfo(path).Create(security);
+        return path;
+    }
+
     private static async Task<byte[]> ReadMetadataAsync(string path, int limit)
     {
         await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
@@ -60,9 +86,6 @@ internal static class ConnectedReleaseReview
         if (manifestPicker.ShowDialog(owner) != true) return null;
         var signaturePicker = new Microsoft.Win32.OpenFileDialog { Filter = "Detached signature (*.sig)|*.sig", CheckFileExists = true };
         if (signaturePicker.ShowDialog(owner) != true) return null;
-        var installerPicker = new Microsoft.Win32.OpenFileDialog { Filter = "Windows installer (*.exe;*.msi)|*.exe;*.msi", CheckFileExists = true };
-        if (installerPicker.ShowDialog(owner) != true) return null;
-
         var manifest = await ReadMetadataAsync(manifestPicker.FileName, 16384);
         var signature = await ReadMetadataAsync(signaturePicker.FileName, 64);
         var configured = Version.Parse(Pin("DarmaltoonReleaseMinimumVersion")!);
@@ -74,18 +97,42 @@ internal static class ConnectedReleaseReview
         var verifier = new SignedReleaseArtifactVerifier(Pin("DarmaltoonReleasePublicKey")!, "connected_online");
         _ = verifier.VerifyMetadata(manifest, signature, "stable", version, minimum);
 
-        if (MessageBox.Show(owner, t($"Verify connected edition {version}? Nothing will be installed.",
-            $"نسخه آنلاین {version} بررسی شود؟ چیزی نصب نمی‌شود.",
-            $"آنلاین نسخه {version} تایید کړئ؟ هېڅ شی نه نصبېږي."),
-            owner.Title, MessageBoxButton.YesNo, MessageBoxImage.Information) != MessageBoxResult.Yes) return null;
+        var choice = MessageBox.Show(owner, t(
+            $"Connected edition {version} has signed metadata. Yes: download from the signed release origin. No: select a local installer. Cancel: close. Nothing will be installed.",
+            $"نسخه آنلاین {version} دارای مشخصات امضاشده است. بلی: دانلود از منبع امضاشده. نخیر: انتخاب نصب‌کننده محلی. لغو: بستن. چیزی نصب نمی‌شود.",
+            $"آنلاین نسخه {version} لاسلیک شوي معلومات لري. هو: له لاسلیک شوې سرچینې ښکته کول. نه: ځايي نصبوونکی ټاکل. لغوه: تړل. هېڅ شی نه نصبېږي."),
+            owner.Title, MessageBoxButton.YesNoCancel, MessageBoxImage.Information);
+        if (choice == MessageBoxResult.Cancel || choice == MessageBoxResult.None) return null;
 
         await reauthorize();
         var state = new WindowsReleaseVerificationState(Path.Combine(licensingDirectory, "release-integrity"), verifier);
         var staging = Path.Combine(licensingDirectory, "verified-connected-installers");
-        await using var artifact = new FileStream(installerPicker.FileName, FileMode.Open, FileAccess.Read, FileShare.Read);
-        var handoff = new WindowsInstallerHandoff(verifier, state);
-        var prepared = await handoff.PrepareAsync(manifest, signature, artifact, "stable", version, minimum,
-            Pin("DarmaltoonPublisherSha256")!, staging);
-        return prepared.Directory;
+        string? spool = null;
+        try
+        {
+            string file;
+            if (choice == MessageBoxResult.Yes)
+            {
+                spool = CreatePrivateSpool(licensingDirectory);
+                var downloader = new WindowsReleaseDownload(verifier, state);
+                file = await downloader.DownloadForReviewAsync(manifest, signature, "stable", version, minimum, spool);
+            }
+            else
+            {
+                var installerPicker = new Microsoft.Win32.OpenFileDialog { Filter = "Windows installer (*.exe;*.msi)|*.exe;*.msi", CheckFileExists = true };
+                if (installerPicker.ShowDialog(owner) != true) return null;
+                file = installerPicker.FileName;
+            }
+            await reauthorize();
+            await using var artifact = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read);
+            var handoff = new WindowsInstallerHandoff(verifier, state);
+            var prepared = await handoff.PrepareAsync(manifest, signature, artifact, "stable", version, minimum,
+                Pin("DarmaltoonPublisherSha256")!, staging);
+            return prepared.Directory;
+        }
+        finally
+        {
+            if (spool is not null) Directory.Delete(spool, recursive: true);
+        }
     }
 }
