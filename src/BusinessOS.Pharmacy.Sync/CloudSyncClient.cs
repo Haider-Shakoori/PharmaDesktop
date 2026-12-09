@@ -360,9 +360,23 @@ public sealed partial class CloudSyncClient : ICloudSyncTransport, IBranchCloudS
         ReadConnectedDataAsync(token, "/api/v2/desktop/stock/workspace?branch_id=" + Uri.EscapeDataString(scope.BranchId) +
             "&stock_location_id=" + Uri.EscapeDataString(location) + "&q=" + Uri.EscapeDataString(search), scope.Revision, ct);
 
-    private async Task<JsonElement> ReadConnectedDataAsync(string token, string path, string? revision, CancellationToken cancellationToken)
+    internal Task<JsonElement> ReadPurchaseSourcesAsync(string token, BranchSyncScope scope, string location, string invoice, CancellationToken ct) =>
+        ReadConnectedDataAsync(token, "/api/v2/desktop/purchases/return/sources?branch_id=" + Uri.EscapeDataString(scope.BranchId) +
+            "&stock_location_id=" + Uri.EscapeDataString(location) + "&invoice_id=" + Uri.EscapeDataString(invoice), scope.Revision, ct);
+
+    internal Task<JsonElement> PreviewPurchaseReturnAsync(string token, BranchSyncScope scope, string location, ConnectedPurchaseInvoice invoice,
+        ConnectedReturnSource source, decimal quantity, bool refundable, CancellationToken ct) =>
+        ReadConnectedDataAsync(token, "/api/v2/desktop/purchases/return/preview", scope.Revision, ct, new
+        {
+            branch_id = scope.BranchId, location_id = location, order_id = invoice.OrderId, invoice_id = invoice.Id, supplier_id = invoice.SupplierId,
+            receipt_line_id = source.ReceiptLineId, batch_id = source.BatchId, quantity = quantity.ToString("0.0000", System.Globalization.CultureInfo.InvariantCulture),
+            landed_cost_treatment = refundable ? "refundable" : "non_refundable",
+        });
+
+    private async Task<JsonElement> ReadConnectedDataAsync(string token, string path, string? revision, CancellationToken cancellationToken, object? body = null)
     {
-        using var request = CreateRequest(HttpMethod.Get, path, token, revision);
+        using var request = CreateRequest(body is null ? HttpMethod.Get : HttpMethod.Post, path, token, revision);
+        if (body is not null) request.Content = System.Net.Http.Json.JsonContent.Create(body);
         using var response = await SendAsync(request, cancellationToken);
         // Bound both time and size of the preview; it cannot establish offline authority.
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);

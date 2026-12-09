@@ -339,7 +339,8 @@ internal static class ConnectedLicensingPreview
             try
             {
                 var active = await workspace.VerifyCurrentAsync();
-                ConnectedStockPreview.Show(window, workspace, active, T);
+                var journal = new ProtectedConnectedPurchaseJournal(workspace, new ConnectedWindowsPurchaseStore(paths));
+                ConnectedStockPreview.Show(window, workspace, journal, active, T);
                 await RefreshDashboardAsync();
             }
             catch

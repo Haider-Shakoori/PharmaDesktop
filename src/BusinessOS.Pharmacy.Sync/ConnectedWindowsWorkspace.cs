@@ -141,6 +141,32 @@ public sealed class ConnectedWindowsWorkspace(ConnectedWindowsSession session, C
         finally { _operations.Release(); }
     }
 
+    public Task<IReadOnlyList<ConnectedReturnSource>> ReadReturnSourcesAsync(string location, ConnectedPurchaseInvoice invoice, CancellationToken ct = default) =>
+        ReadPurchaseAsync((scope, token) => transport.ReadReturnSourcesAsync(scope, location, invoice, token), ct);
+
+    public Task<ConnectedReturnQuote> PreviewReturnAsync(string location, ConnectedPurchaseInvoice invoice, ConnectedReturnSource source,
+        decimal quantity, bool refundable, CancellationToken ct = default) =>
+        ReadPurchaseAsync((scope, token) => transport.PreviewReturnAsync(scope, location, invoice, source, quantity, refundable, token), ct);
+
+    private async Task<T> ReadPurchaseAsync<T>(Func<BranchSyncScope, CancellationToken, Task<T>> read, CancellationToken ct)
+    {
+        await _operations.WaitAsync(ct);
+        try
+        {
+            var (scope, generation) = await VerifyAsync(ct);
+            var result = await read(scope, ct);
+            var (current, verifiedGeneration) = await VerifyAsync(ct);
+            lock (_state)
+            {
+                DemandGeneration(generation);
+                if (verifiedGeneration != generation || !current.Matches(scope)) throw Denied();
+                return result;
+            }
+        }
+        catch { ClearSelection(); throw; }
+        finally { _operations.Release(); }
+    }
+
     // An operational caller must retain its original durable sale until this
     // returns an accepted matching acknowledgement. Never construct a local
     // sale or grant offline posting rights here.
@@ -180,16 +206,20 @@ public sealed class ConnectedWindowsWorkspace(ConnectedWindowsSession session, C
     public Task<CloudSyncPushAcknowledgement> SubmitPurchaseAsync(NativePurchaseCommand command, CancellationToken ct = default) =>
         SubmitExtendedAsync((scope, token) => transport.PushPurchaseAsync(scope, command, token), ct);
 
+    internal Task<CloudSyncPushAcknowledgement> SubmitProtectedPurchaseAsync(NativePurchaseCommand command, BranchSyncScope expected, CancellationToken ct) =>
+        SubmitExtendedAsync((scope, token) => transport.PushPurchaseAsync(scope, command, token), ct, expected);
+
     public Task<CloudSyncPushAcknowledgement> SubmitAdjustmentAsync(CloudSyncOutboxItem original, CancellationToken ct = default) =>
         SubmitExtendedAsync((scope, token) => transport.PushAdjustmentAsync(scope, original, token), ct);
 
     private async Task<CloudSyncPushAcknowledgement> SubmitExtendedAsync(
-        Func<BranchSyncScope, CancellationToken, Task<CloudSyncPushAcknowledgement>> send, CancellationToken ct)
+        Func<BranchSyncScope, CancellationToken, Task<CloudSyncPushAcknowledgement>> send, CancellationToken ct, BranchSyncScope? expected = null)
     {
         await _operations.WaitAsync(ct);
         try
         {
             var (scope, generation) = await VerifyAsync(ct);
+            if (expected is not null && !scope.Matches(expected)) throw Denied();
             lock (_state) DemandGeneration(generation);
             var reply = await send(scope, ct);
             lock (_state) DemandGeneration(generation);

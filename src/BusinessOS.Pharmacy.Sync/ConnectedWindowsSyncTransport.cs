@@ -396,6 +396,29 @@ public sealed class ConnectedWindowsSyncTransport : IBranchCloudSyncTransport, I
         return ConnectedStockSnapshot.Parse(data, scope, location);
     }
 
+    internal async Task<IReadOnlyList<ConnectedReturnSource>> ReadReturnSourcesAsync(BranchSyncScope scope, string location,
+        ConnectedPurchaseInvoice invoice, CancellationToken ct)
+    {
+        DemandSession(_session.AccessToken);
+        if (!scope.IncludesLocation(location) || scope.TenantId != _session.TenantId || scope.ActivationId != _session.ActivationId)
+            throw Denied();
+        var data = await _client.ReadPurchaseSourcesAsync(_session.AccessToken, scope, location, invoice.Id, ct);
+        DemandSession(_session.AccessToken);
+        return ConnectedReturnContract.Sources(data, scope, location, invoice);
+    }
+
+    internal async Task<ConnectedReturnQuote> PreviewReturnAsync(BranchSyncScope scope, string location, ConnectedPurchaseInvoice invoice,
+        ConnectedReturnSource source, decimal quantity, bool refundable, CancellationToken ct)
+    {
+        DemandSession(_session.AccessToken);
+        if (!scope.IncludesLocation(location) || scope.TenantId != _session.TenantId || scope.ActivationId != _session.ActivationId ||
+            quantity <= 0 || quantity > source.Available || decimal.Round(quantity, 4) != quantity)
+            throw Denied();
+        var data = await _client.PreviewPurchaseReturnAsync(_session.AccessToken, scope, location, invoice, source, quantity, refundable, ct);
+        DemandSession(_session.AccessToken);
+        return ConnectedReturnContract.Quote(data, scope, location, quantity);
+    }
+
     private void DemandSession(string token)
     {
         if (!string.Equals(token, _session.AccessToken, StringComparison.Ordinal) ||
