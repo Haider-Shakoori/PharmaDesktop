@@ -21,6 +21,7 @@ internal static class ConnectedHistoricalFinanceForm
         var to = new DatePicker { SelectedDate = last, DisplayDateEnd = last };
         var load = new Button { Content = t("Load report", "دریافت گزارش", "راپور راوړئ") };
         var export = new Button { Content = t("Export CSV", "صدور CSV", "CSV صادر کړئ"), IsEnabled = false };
+        var details = new Button { Content = t("Detailed transaction reports", "گزارش تفصیلی معاملات", "تفصیلي معاملاتي راپورونه") };
         var report = new TextBlock { TextWrapping = TextWrapping.Wrap };
         var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
         foreach (var element in new UIElement[] {
@@ -28,7 +29,7 @@ internal static class ConnectedHistoricalFinanceForm
             new TextBlock { Text = t("Stock valuation and receivables are current balances; cash balance is through period end.",
                 "ارزش موجودی و مطالبات مانده فعلی هستند؛ مانده نقد تا پایان دوره است.",
                 "د زېرمې ارزښت او پورونه اوسني دي؛ نغدې د دورې تر پایه دي."), TextWrapping = TextWrapping.Wrap },
-            report, export, status }) panel.Children.Add(element);
+            report, export, details, status }) panel.Children.Add(element);
         var busy = false;
         ConnectedHistoricalFinance? current = null;
         string Label(string key) => key switch
@@ -104,6 +105,11 @@ internal static class ConnectedHistoricalFinanceForm
             }
             catch { Clear(); status.Text = t("Export unavailable.", "صدور ممکن نیست.", "صادرول ممکن نه دي."); }
             finally { busy = false; panel.IsEnabled = true; export.IsEnabled = current is not null; }
+        };
+        details.Click += async (_, _) =>
+        {
+            if (busy) return;
+            await ConnectedDetailedReportForm.ShowAsync(window, workspace, location, businessDate, t);
         };
         window.Closing += (_, e) => { if (busy) e.Cancel = true; };
         window.ShowDialog();
