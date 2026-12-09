@@ -21,6 +21,27 @@ public sealed class WindowsEditionReleaseManifestTests
         var signature = algorithm.Sign(key, Encoding.UTF8.GetBytes("darmaltoon:release-manifest:v2\0").Concat(manifest).ToArray());
         var verifier = new SignedReleaseArtifactVerifier(publicKey, "connected_online");
         Assert.Equal(hash, verifier.VerifyMetadata(manifest, signature, "stable", "2.0.0", "1.0.0").Sha256);
+        var envelope = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            manifest = Convert.ToBase64String(manifest), signature = Convert.ToBase64String(signature)
+        });
+        var discovery = new WindowsReleaseDiscovery(verifier);
+        var release = Assert.IsType<DiscoveredWindowsRelease>(discovery.ReadEnvelope(envelope, "1.0.0", "1.0.0"));
+        Assert.Equal("2.0.0", release.Version);
+        Assert.Equal(manifest, release.Manifest);
+        Assert.Equal(signature, release.Signature);
+        Assert.Null(discovery.ReadEnvelope(envelope, "2.0.0", "2.0.0"));
+        Assert.Throws<CryptographicException>(() => discovery.ReadEnvelope(envelope, "2.0.1", "2.0.1"));
+        Assert.Throws<CryptographicException>(() => new WindowsReleaseDiscovery(new SignedReleaseArtifactVerifier(publicKey, "legacy_offline"))
+            .ReadEnvelope(envelope, "1.0.0", "1.0.0"));
+        Assert.Throws<CryptographicException>(() => discovery.ReadEnvelope(new byte[24001], "1.0.0", "1.0.0"));
+        var tampered = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            manifest = Convert.ToBase64String(manifest), signature = Convert.ToBase64String(new byte[64])
+        });
+        Assert.Throws<CryptographicException>(() => discovery.ReadEnvelope(tampered, "1.0.0", "1.0.0"));
+        var duplicate = Encoding.UTF8.GetBytes("{\"manifest\":\"\",\"manifest\":\"\",\"signature\":\"\"}");
+        Assert.Throws<CryptographicException>(() => discovery.ReadEnvelope(duplicate, "1.0.0", "1.0.0"));
         Assert.Throws<CryptographicException>(() => new SignedReleaseArtifactVerifier(publicKey).VerifyMetadata(manifest, signature, "stable", "2.0.0", "1.0.0"));
         Assert.Throws<CryptographicException>(() => new SignedReleaseArtifactVerifier(publicKey, "legacy_offline").VerifyMetadata(manifest, signature, "stable", "2.0.0", "1.0.0"));
         Assert.Throws<CryptographicException>(() => verifier.VerifyMetadata(manifest, signature, "stable", "2.0.0", "1.0.0",
