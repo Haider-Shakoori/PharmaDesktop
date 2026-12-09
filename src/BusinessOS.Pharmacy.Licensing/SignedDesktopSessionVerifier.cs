@@ -50,6 +50,12 @@ public sealed class SignedDesktopSessionVerifier : ISignedDesktopSessionVerifier
         using var document = JsonDocument.Parse(payloadBytes);
         var root = document.RootElement;
 
+        // The legacy offline-capable host is not yet an explicit Hybrid host.
+        // Never treat a mode-aware token as a legacy session with wider rights.
+        if (root.TryGetProperty("native_policy", out _) || root.TryGetProperty("native_mode", out _) ||
+            root.TryGetProperty("policy_schema_version", out _))
+            throw new CryptographicException("Explicit operating mode requires a matching authorized workspace.");
+
         if (ReadInt(root, "v") != 1 ||
             ReadString(root, "purpose") != "desktop_access")
         {
