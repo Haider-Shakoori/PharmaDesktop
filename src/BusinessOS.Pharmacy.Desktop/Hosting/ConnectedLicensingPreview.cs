@@ -51,8 +51,9 @@ internal static class ConnectedLicensingPreview
         var refreshDashboard = new Button { Margin = new Thickness(0, 0, 0, 8), IsEnabled = false };
         var pos = new Button { Margin = new Thickness(0, 0, 0, 8), IsEnabled = false };
         var stock = new Button { Margin = new Thickness(0, 0, 0, 8), IsEnabled = false };
+        var release = new Button { Margin = new Thickness(0, 0, 0, 8), IsEnabled = false, Visibility = online && ConnectedReleaseReview.HasTrust ? Visibility.Visible : Visibility.Collapsed };
         var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
-        foreach (var control in new UIElement[] { language, notice, licenseLabel, license, activate, emailLabel, email, passwordLabel, password, signIn, branchLabel, branchPicker, verifyBranch, dashboard, refreshDashboard, pos, stock, signOut, status })
+        foreach (var control in new UIElement[] { language, notice, licenseLabel, license, activate, emailLabel, email, passwordLabel, password, signIn, branchLabel, branchPicker, verifyBranch, dashboard, refreshDashboard, pos, stock, release, signOut, status })
             panel.Children.Add(control);
 
         string T(string en, string fa, string ps) => (language.SelectedItem as UiLanguage)?.Code switch
@@ -79,6 +80,7 @@ internal static class ConnectedLicensingPreview
             refreshDashboard.Content = T("Refresh dashboard", "تازه‌سازی داشبورد", "ډشبورډ تازه کړئ");
             pos.Content = online ? T("Open online POS", "فروش آنلاین", "آنلاین پلور") : T("Open test POS", "فروش آزمایشی", "ازمایښتي پلور");
             stock.Content = T("Inventory and purchases", "موجودی و خرید", "زېرمه او پېرود");
+            release.Content = T("Verify connected installer", "تأیید نصب‌کننده آنلاین", "آنلاین نصبوونکی تایید کړئ");
         }
 
         language.SelectionChanged += (_, _) => { status.Text = string.Empty; dashboard.Text = string.Empty; Translate(); };
@@ -166,7 +168,7 @@ internal static class ConnectedLicensingPreview
             sessionKey?.Dispose();
             sessionKey = null;
             canPost = false;
-            pos.IsEnabled = stock.IsEnabled = false;
+            pos.IsEnabled = stock.IsEnabled = release.IsEnabled = false;
             session = null;
             branchPicker.ItemsSource = null;
             branchPicker.IsEnabled = verifyBranch.IsEnabled = false;
@@ -184,6 +186,7 @@ internal static class ConnectedLicensingPreview
             refreshDashboard.IsEnabled = !value && workspace is not null && selectedVerified;
             pos.IsEnabled = !value && workspace is not null && selectedVerified && canPost;
             stock.IsEnabled = !value && workspace is not null && selectedVerified;
+            release.IsEnabled = !value && online && ConnectedReleaseReview.HasTrust && workspace is not null && selectedVerified;
             branchPicker.IsEnabled = !value && sync is not null && branchPicker.Items.Count > 0;
             verifyBranch.IsEnabled = !value && sync is not null && branchPicker.SelectedItem is ConnectedBranchChoice;
         }
@@ -192,7 +195,7 @@ internal static class ConnectedLicensingPreview
             workspace?.ClearSelection();
             selectedVerified = false;
             canPost = false;
-            pos.IsEnabled = stock.IsEnabled = false;
+            pos.IsEnabled = stock.IsEnabled = release.IsEnabled = false;
             dashboard.Text = string.Empty;
             refreshDashboard.IsEnabled = false;
             verifyBranch.IsEnabled = !busy && sync is not null && branchPicker.SelectedItem is ConnectedBranchChoice;
@@ -386,6 +389,29 @@ internal static class ConnectedLicensingPreview
                 ClearSession();
                 status.Text = T("Stock review unavailable. Sign in again.", "بررسی موجودی ممکن نیست. دوباره وارد شوید.", "زېرمه نه ښکاري. بیا ننوځئ.");
             }
+            finally { SetBusy(false); }
+        };
+        release.Click += async (_, _) =>
+        {
+            if (busy || !online || !ConnectedReleaseReview.HasTrust || workspace is null || !selectedVerified) return;
+            SetBusy(true);
+            try
+            {
+                var currentWorkspace = workspace;
+                var active = await currentWorkspace.VerifyCurrentAsync();
+                var location = active.LocationIds.FirstOrDefault() ?? throw new InvalidOperationException();
+                async Task Reauthorize()
+                {
+                    var current = await currentWorkspace.VerifyCurrentAsync();
+                    if (!active.Matches(current) || !(await currentWorkspace.ReadAdministrationAsync(location)).CanReviewSettings)
+                        throw new InvalidOperationException("Current authorized administration is required.");
+                }
+                await Reauthorize();
+                var prepared = await ConnectedReleaseReview.PrepareAsync(window, paths.LicensingDirectory, Reauthorize, T);
+                if (prepared is not null)
+                    status.Text = T("Installer verified and prepared for independent manual review. Nothing was installed.", "نصب‌کننده برای بررسی دستی مستقل آماده شد. چیزی نصب نشد.", "نصبوونکی د خپلواکې لاسي کتنې لپاره چمتو شو. هېڅ شی نصب نه شو.") + Environment.NewLine + prepared;
+            }
+            catch { status.Text = T("Installer verification unavailable or rejected.", "تأیید نصب‌کننده ممکن نیست یا رد شد.", "د نصبوونکي تایید نشته یا رد شو."); }
             finally { SetBusy(false); }
         };
         signOut.Click += (_, _) =>
