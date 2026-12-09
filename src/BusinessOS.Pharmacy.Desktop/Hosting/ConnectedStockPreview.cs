@@ -185,7 +185,7 @@ internal static class ConnectedStockPreview
         administration.Click += async (_, _) => await RunAsync(async () =>
         {
             if (locations.SelectedItem is not string location) return;
-            await ConnectedAdministrationForm.ShowAsync(window, workspace, location, t);
+            await ConnectedAdministrationForm.ShowAsync(window, workspace, journal, scope, location, t);
             Clear();
             await InspectAsync();
         });
