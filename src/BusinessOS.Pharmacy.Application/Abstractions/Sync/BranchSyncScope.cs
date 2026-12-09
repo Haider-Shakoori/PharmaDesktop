@@ -34,6 +34,8 @@ public sealed class BranchSyncScope
     // Checkpoints survive re-selection, but delayed operations must not.
     public string ActiveScopeKey => AccessStamp == Guid.Empty ? ScopeKey : ScopeKey + ":" + AccessStamp.ToString("N");
 
+    public IReadOnlyList<string> LocationIds => _locations.OrderBy(x => x, StringComparer.Ordinal).ToArray();
+
     public bool IncludesLocation(string id) => _locations.Contains(id);
 
     public bool Matches(BranchSyncScope current) => ActiveScopeKey == current.ActiveScopeKey &&

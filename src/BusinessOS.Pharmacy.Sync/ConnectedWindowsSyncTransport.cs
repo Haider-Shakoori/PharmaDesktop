@@ -33,24 +33,26 @@ public sealed class ConnectedWindowsSyncTransport : IBranchCloudSyncTransport, I
         _deviceKey = deviceKey ?? throw new ArgumentNullException(nameof(deviceKey));
     }
 
-    private ConnectedWindowsSyncTransport(ConnectedWindowsSession session, HttpClient pinnedPreviewHttp)
+    private ConnectedWindowsSyncTransport(ConnectedWindowsSession session, HttpClient pinnedPreviewHttp, StandaloneActivationClient? verifier, IStandaloneDeviceKey? deviceKey)
     {
         _session = RequireSession(session);
         DemandSession(session.AccessToken);
         _ownedPreviewHttp = pinnedPreviewHttp;
+        _proofVerifier = verifier;
+        _deviceKey = deviceKey;
         _client = new CloudSyncClient(pinnedPreviewHttp, Options());
     }
 
     // Only the existing certificate-pinned HTTPS loopback factory may supply
     // this alternate origin. No production configuration can redirect tokens.
     public static ConnectedWindowsSyncTransport CreateLoopbackPreview(ConnectedWindowsSession session,
-        int port, string certificateSha256, string signingPublicKey)
+        int port, string certificateSha256, string signingPublicKey, IStandaloneDeviceKey? deviceKey = null)
     {
-        var (_, http) = StandaloneActivationClient.CreateLoopbackPreview(port, certificateSha256, signingPublicKey);
+        var (verifier, http) = StandaloneActivationClient.CreateLoopbackPreview(port, certificateSha256, signingPublicKey);
         try
         {
             http.BaseAddress = new Uri(FormattableString.Invariant($"https://127.0.0.1:{port}"));
-            return new ConnectedWindowsSyncTransport(session, http);
+            return new ConnectedWindowsSyncTransport(session, http, deviceKey is null ? null : verifier, deviceKey);
         }
         catch
         {
@@ -336,6 +338,52 @@ public sealed class ConnectedWindowsSyncTransport : IBranchCloudSyncTransport, I
         }
     }
 
+    internal async Task<ConnectedPosCatalog> ReadPosCatalogAsync(BranchSyncScope scope, string location, string search, CancellationToken ct)
+    {
+        DemandSession(_session.AccessToken);
+        if (!scope.CanPostSales || !scope.IncludesLocation(location) || scope.TenantId != _session.TenantId ||
+            scope.UserId != _session.UserId.ToString(CultureInfo.InvariantCulture) || scope.ActivationId != _session.ActivationId ||
+            search.Length is < 1 or > 120 || string.IsNullOrWhiteSpace(search))
+            throw Denied();
+        var data = await _client.ReadConnectedPosCatalogAsync(_session.AccessToken, scope, location, search.Trim(), ct);
+        DemandSession(_session.AccessToken);
+        try
+        {
+            string Need(JsonElement element, string name)
+            {
+                var value = element.GetProperty(name).GetString();
+                if (string.IsNullOrWhiteSpace(value) || value.Length > 256 || value.Any(char.IsControl))
+                    throw Denied();
+                return value;
+            }
+            decimal Amount(JsonElement element, string name) =>
+                decimal.TryParse(Need(element, name), NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var value)
+                    && value > 0 && value <= 999999999999m && decimal.Round(value, 4) == value ? value : throw Denied();
+            if (data.GetProperty("schema_version").GetInt32() != 1 || Need(data, "tenant_id") != scope.TenantId ||
+                Need(data, "user_id") != scope.UserId || Need(data, "branch_id") != scope.BranchId ||
+                Need(data, "stock_location_id") != location || Need(data, "scope_revision") != scope.Revision)
+                throw Denied();
+            var items = data.GetProperty("items");
+            if (items.GetArrayLength() > 50) throw Denied();
+            var ids = new HashSet<string>(StringComparer.Ordinal);
+            var rows = new List<ConnectedPosMedicine>();
+            foreach (var item in items.EnumerateArray())
+            {
+                var id = Need(item, "id");
+                if (!ids.Add(id)) throw Denied();
+                var min = Amount(item, "price_min");
+                var max = Amount(item, "price_max");
+                if (max < min) throw Denied();
+                rows.Add(new(id, Need(item, "code"), Need(item, "name"), Need(item, "sale_unit"), Amount(item, "available"), min, max));
+            }
+            return new(location, rows, data.GetProperty("has_more").GetBoolean());
+        }
+        catch (Exception ex) when (ex is KeyNotFoundException or InvalidOperationException or ArgumentException or JsonException or FormatException or OverflowException)
+        {
+            throw Denied();
+        }
+    }
+
     private void DemandSession(string token)
     {
         if (!string.Equals(token, _session.AccessToken, StringComparison.Ordinal) ||
@@ -356,3 +404,6 @@ public sealed class ConnectedWindowsSyncTransport : IBranchCloudSyncTransport, I
 public sealed record ConnectedBranchChoice(string Id, string Name);
 
 public sealed record ConnectedWindowsDashboardSnapshot(string BranchId, DateOnly BusinessDate, int? StockedBatches, int? ExpiredBatches, int? CompletedToday, bool? CashierShiftsEnabled = null);
+
+public sealed record ConnectedPosMedicine(string Id, string Code, string Name, string Unit, decimal Available, decimal PriceMin, decimal PriceMax);
+public sealed record ConnectedPosCatalog(string LocationId, IReadOnlyList<ConnectedPosMedicine> Items, bool HasMore);

@@ -381,6 +381,28 @@ public sealed class ConnectedWindowsSyncTransportTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Pos_catalog_checks_location_and_revision_before_returning_stock(bool wrongLocation)
+    {
+        var session = Session();
+        using var transport = new ConnectedWindowsSyncTransport(session, new Handler(request =>
+        {
+            if (request.RequestUri!.AbsolutePath.EndsWith("/branch-scope")) return Scope();
+            Assert.Equal("/api/v2/desktop/pos/catalog", request.RequestUri.AbsolutePath);
+            return JsonSerializer.Serialize(new { data = new { schema_version = 1, tenant_id = "tenant-a", user_id = "7",
+                branch_id = "branch-a", stock_location_id = wrongLocation ? "stock-b" : "stock-a", scope_revision = Revision,
+                has_more = false, items = new[] { new { id = "medicine-a", code = "MED", name = "Fixture", sale_unit = "tablet",
+                    available = "10.0000", price_min = "5.0000", price_max = "5.0000" } } } });
+        }));
+        var scope = await transport.SelectScopeAsync("branch-a");
+        if (wrongLocation)
+            await Assert.ThrowsAsync<CloudSyncAuthorizationException>(() => transport.ReadPosCatalogAsync(scope, "stock-a", "MED", default));
+        else
+            Assert.Equal(5m, (await transport.ReadPosCatalogAsync(scope, "stock-a", "MED", default)).Items.Single().PriceMin);
+    }
+
     [Fact]
     public void Expired_session_cannot_create_transport()
     {

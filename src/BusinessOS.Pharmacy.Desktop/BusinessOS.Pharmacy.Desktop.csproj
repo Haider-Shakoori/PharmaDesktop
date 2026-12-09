@@ -31,6 +31,7 @@
   </PropertyGroup>
   <ItemGroup Condition="'$(Configuration)' != 'ConnectedLicensingPreview'">
     <Compile Remove="Hosting\ConnectedLicensingPreview.cs" />
+    <Compile Remove="Hosting\ConnectedPosPreview.cs" />
   </ItemGroup>
   <ItemGroup Condition="'$(Configuration)' != 'RecoveryRehearsal'">
     <Compile Remove="Hosting\RecoveryStartupRehearsal.cs" />

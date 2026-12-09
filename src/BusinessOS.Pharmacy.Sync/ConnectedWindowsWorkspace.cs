@@ -103,6 +103,25 @@ public sealed class ConnectedWindowsWorkspace(ConnectedWindowsSession session, C
         finally { _operations.Release(); }
     }
 
+    public async Task<ConnectedPosCatalog> SearchPosAsync(string location, string query, CancellationToken ct = default)
+    {
+        await _operations.WaitAsync(ct);
+        try
+        {
+            var (scope, generation) = await VerifyAsync(ct);
+            var catalog = await transport.ReadPosCatalogAsync(scope, location, query, ct);
+            var (current, verifiedGeneration) = await VerifyAsync(ct);
+            lock (_state)
+            {
+                DemandGeneration(generation);
+                if (verifiedGeneration != generation || !current.Matches(scope)) throw Denied();
+                return catalog;
+            }
+        }
+        catch { ClearSelection(); throw; }
+        finally { _operations.Release(); }
+    }
+
     // An operational caller must retain its original durable sale until this
     // returns an accepted matching acknowledgement. Never construct a local
     // sale or grant offline posting rights here.

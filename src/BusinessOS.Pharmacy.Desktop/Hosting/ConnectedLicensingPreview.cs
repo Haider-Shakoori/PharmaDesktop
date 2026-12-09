@@ -48,8 +48,9 @@ internal static class ConnectedLicensingPreview
         var signOut = new Button { Margin = new Thickness(0, 0, 0, 8), IsEnabled = false };
         var dashboard = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 8) };
         var refreshDashboard = new Button { Margin = new Thickness(0, 0, 0, 8), IsEnabled = false };
+        var pos = new Button { Margin = new Thickness(0, 0, 0, 8), IsEnabled = false };
         var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
-        foreach (var control in new UIElement[] { language, notice, licenseLabel, license, activate, emailLabel, email, passwordLabel, password, signIn, branchLabel, branchPicker, verifyBranch, dashboard, refreshDashboard, signOut, status })
+        foreach (var control in new UIElement[] { language, notice, licenseLabel, license, activate, emailLabel, email, passwordLabel, password, signIn, branchLabel, branchPicker, verifyBranch, dashboard, refreshDashboard, pos, signOut, status })
             panel.Children.Add(control);
 
         string T(string en, string fa, string ps) => (language.SelectedItem as UiLanguage)?.Code switch
@@ -60,9 +61,9 @@ internal static class ConnectedLicensingPreview
         {
             window.FlowDirection = (language.SelectedItem as UiLanguage)?.IsRightToLeft == true
                 ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
-            notice.Text = T("Developer preview only. Use test credentials. Online read-only branch dashboard; no local pharmacy database or writes.",
-                "فقط پیش‌نمایش آزمایشی. از حساب آزمایشی استفاده کنید. داشبورد آنلاین شعبه فقط خواندنی است.",
-                "یوازې ازمایښتي بڼه. ازمایښتي حساب وکاروئ. د څانګې آنلاین ډشبورډ یوازې د لوستلو لپاره دی.");
+            notice.Text = T("Developer preview only. Use disposable test credentials. Test checkout may write to the pinned test server. No pharmacy database is opened.",
+                "فقط آزمایشی. از حساب آزمایشی استفاده کنید. فروش آزمایشی ممکن است در سرور آزمایشی ثبت شود.",
+                "یوازې ازمایښتي بڼه. ازمایښتي حساب وکاروئ. ازمایښتي پلور ښايي په ازمایښتي سرور کې ثبت شي.");
             licenseLabel.Text = T("Connected license key", "کلید جواز متصل", "د نښلول شوي جواز کیلي");
             emailLabel.Text = T("Pharmacy email", "ایمیل دواخانه", "د درملتون برېښنالیک");
             passwordLabel.Text = T("Password", "رمز عبور", "پټنوم");
@@ -72,6 +73,7 @@ internal static class ConnectedLicensingPreview
             verifyBranch.Content = T("Verify branch access", "تأیید دسترسی شعبه", "څانګې ته لاسرسی تایید کړئ");
             signOut.Content = T("Sign out", "خروج", "وتل");
             refreshDashboard.Content = T("Refresh dashboard", "تازه‌سازی داشبورد", "ډشبورډ تازه کړئ");
+            pos.Content = T("Open test POS", "فروش آزمایشی", "ازمایښتي پلور");
         }
 
         language.SelectionChanged += (_, _) => { status.Text = string.Empty; dashboard.Text = string.Empty; Translate(); };
@@ -121,6 +123,8 @@ internal static class ConnectedLicensingPreview
         ConnectedWindowsSyncTransport? sync = null;
         ConnectedWindowsSession? session = null;
         ConnectedWindowsWorkspace? workspace = null;
+        IStandaloneDeviceKey? sessionKey = null;
+        bool canPost = false;
         var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
         var selectedVerified = false;
         void ClearSession()
@@ -134,6 +138,10 @@ internal static class ConnectedLicensingPreview
             signOut.IsEnabled = false;
             sync?.Dispose();
             sync = null;
+            sessionKey?.Dispose();
+            sessionKey = null;
+            canPost = false;
+            pos.IsEnabled = false;
             session = null;
             branchPicker.ItemsSource = null;
             branchPicker.IsEnabled = verifyBranch.IsEnabled = false;
@@ -145,6 +153,7 @@ internal static class ConnectedLicensingPreview
                 password.IsEnabled = license.IsEnabled = !value;
             signOut.IsEnabled = !value && workspace is not null;
             refreshDashboard.IsEnabled = !value && workspace is not null && selectedVerified;
+            pos.IsEnabled = !value && workspace is not null && selectedVerified && canPost;
             branchPicker.IsEnabled = !value && sync is not null && branchPicker.Items.Count > 0;
             verifyBranch.IsEnabled = !value && sync is not null && branchPicker.SelectedItem is ConnectedBranchChoice;
         }
@@ -152,6 +161,8 @@ internal static class ConnectedLicensingPreview
         {
             workspace?.ClearSelection();
             selectedVerified = false;
+            canPost = false;
+            pos.IsEnabled = false;
             dashboard.Text = string.Empty;
             refreshDashboard.IsEnabled = false;
             verifyBranch.IsEnabled = !busy && sync is not null && branchPicker.SelectedItem is ConnectedBranchChoice;
@@ -182,7 +193,8 @@ internal static class ConnectedLicensingPreview
         {
             if (workspace is null || branchPicker.SelectedItem is not ConnectedBranchChoice choice)
                 throw new InvalidOperationException("Select an assigned branch.");
-            await workspace.SelectAsync(choice.Id);
+            var selected = await workspace.SelectAsync(choice.Id);
+            canPost = selected.CanPostSales && selected.LocationIds.Count > 0;
             selectedVerified = true;
             await RefreshDashboardAsync();
             status.Text = T("Branch access verified. Test dashboard is read-only.",
@@ -244,11 +256,12 @@ internal static class ConnectedLicensingPreview
             try
             {
                 var id = await InstallationIdAsync(mayCreate: false);
-                using var key = WindowsStandaloneDeviceKey.OpenOrCreate(paths, id);
+                sessionKey = WindowsStandaloneDeviceKey.OpenOrCreate(paths, id);
+                var key = sessionKey;
                 var entitlement = store.ReadForOnlineSignIn(key) ??
                     throw new InvalidOperationException("An active connected entitlement is required.");
                 session = await client.SignInConnectedAsync(entitlement, key, email.Text, enteredPassword);
-                sync = ConnectedWindowsSyncTransport.CreateLoopbackPreview(session, port, certificatePin, signingKey);
+                sync = ConnectedWindowsSyncTransport.CreateLoopbackPreview(session, port, certificatePin, signingKey, key);
                 workspace = new ConnectedWindowsWorkspace(session, sync);
                 if (!(await sync.GetPolicyAsync()).Enabled)
                     throw new InvalidOperationException("Connected sync rehearsal is not enabled.");
@@ -295,6 +308,24 @@ internal static class ConnectedLicensingPreview
             {
                 ClearSession();
                 status.Text = T("Dashboard access is unavailable. Sign in again.", "دسترسی داشبورد در دسترس نیست. دوباره وارد شوید.", "ډشبورډ ته لاسرسی نشته. بیا ننوځئ.");
+            }
+            finally { SetBusy(false); }
+        };
+        pos.Click += async (_, _) =>
+        {
+            if (busy || workspace is null || !selectedVerified || !canPost) return;
+            SetBusy(true);
+            try
+            {
+                var active = await workspace.VerifyCurrentAsync();
+                var journal = new ConnectedWindowsSaleJournal(workspace, new ConnectedWindowsSaleStore(paths));
+                ConnectedPosPreview.Show(window, workspace, journal, active, T);
+                await RefreshDashboardAsync();
+            }
+            catch
+            {
+                ClearSession();
+                status.Text = T("POS access unavailable. Retained requests are not deleted.", "دسترسی فروش ممکن نیست. درخواست‌های ذخیره‌شده حذف نمی‌شوند.", "پلور ته لاسرسی نشته. ساتل شوې غوښتنې نه حذف کېږي.");
             }
             finally { SetBusy(false); }
         };
