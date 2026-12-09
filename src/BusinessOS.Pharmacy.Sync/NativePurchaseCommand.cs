@@ -25,7 +25,7 @@ public sealed class NativePurchaseCommand
         var payload = json.RootElement;
         var revision = payload.GetProperty("scope_revision").GetString();
         if (revision is null || !Regex.IsMatch(revision, "^[a-f0-9]{64}$") ||
-            item.EventType is not ("purchase.return.v1" or "purchase.correction.v1" or "purchase.correction.complete.v1" or "connected.purchase.receive.v1" or "mobile.customer.payment" or "mobile.supplier.payment" or "mobile.inventory.write_off" or "mobile.branch.sale.return" or "connected.branch.transfer.request.v1" or "connected.branch.transfer.transition.v1" or "mobile.cashier.shift" or "mobile.branch.closing.transition" or "connected.expense.post.v1" or "connected.expense.reverse.v1") ||
+            item.EventType is not ("purchase.return.v1" or "purchase.correction.v1" or "purchase.correction.complete.v1" or "connected.purchase.receive.v1" or "mobile.customer.payment" or "mobile.supplier.payment" or "mobile.inventory.write_off" or "mobile.branch.sale.return" or "connected.branch.transfer.request.v1" or "connected.branch.transfer.transition.v1" or "mobile.cashier.shift" or "mobile.branch.closing.transition" or "connected.expense.post.v1" or "connected.expense.reverse.v1" or "connected.settings.profile.v1") ||
             !Guid.TryParse(item.IdempotencyKey, out var key) || key == Guid.Empty ||
             payload.GetProperty("actor_id").GetString() != item.ActorUserId ||
             payload.GetProperty("idempotency_key").GetString() != item.IdempotencyKey)
@@ -301,6 +301,23 @@ public sealed class NativePurchaseCommand
         payload["operation"] = operation;
         payload["reason"] = reason;
         return Build(tenant, actor, revision, key, "mobile.branch.closing.transition", payload, createdAt);
+    }
+
+    public static NativePurchaseCommand ProfileSettings(string tenant, string actor, string revision, Guid key,
+        string location, ConnectedEditableProfile expected, ConnectedEditableProfile updated, DateTimeOffset createdAt)
+    {
+        static Dictionary<string, object?> Profile(ConnectedEditableProfile profile)
+        {
+            if (string.IsNullOrWhiteSpace(profile.Name) || profile.Name.Length > 160 ||
+                profile.Phone?.Length > 40 || profile.Address?.Length > 500 || profile.ReceiptFooter?.Length > 500)
+                throw new ArgumentException("Review pharmacy profile settings.");
+            return new() { ["name"] = profile.Name.Trim(), ["phone"] = profile.Phone,
+                ["address"] = profile.Address, ["receipt_footer"] = profile.ReceiptFooter };
+        }
+        var payload = ConnectedBase(actor, revision, key, location);
+        payload["expected"] = Profile(expected);
+        payload["profile"] = Profile(updated);
+        return Build(tenant, actor, revision, key, "connected.settings.profile.v1", payload, createdAt);
     }
 
     private static Dictionary<string, object?> ConnectedBase(string actor, string revision, Guid key, string location)
