@@ -356,6 +356,10 @@ public sealed partial class CloudSyncClient : ICloudSyncTransport, IBranchCloudS
         ReadConnectedDataAsync(token, "/api/v2/desktop/pos/catalog?branch_id=" + Uri.EscapeDataString(scope.BranchId) +
             "&stock_location_id=" + Uri.EscapeDataString(location) + "&q=" + Uri.EscapeDataString(search), scope.Revision, ct);
 
+    internal Task<JsonElement> ReadConnectedStockWorkspaceAsync(string token, BranchSyncScope scope, string location, string search, CancellationToken ct) =>
+        ReadConnectedDataAsync(token, "/api/v2/desktop/stock/workspace?branch_id=" + Uri.EscapeDataString(scope.BranchId) +
+            "&stock_location_id=" + Uri.EscapeDataString(location) + "&q=" + Uri.EscapeDataString(search), scope.Revision, ct);
+
     private async Task<JsonElement> ReadConnectedDataAsync(string token, string path, string? revision, CancellationToken cancellationToken)
     {
         using var request = CreateRequest(HttpMethod.Get, path, token, revision);

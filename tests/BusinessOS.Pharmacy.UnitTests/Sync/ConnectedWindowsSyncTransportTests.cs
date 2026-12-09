@@ -410,6 +410,42 @@ public sealed class ConnectedWindowsSyncTransportTests
             Assert.Equal(5m, (await workspace.SearchPosAsync("stock-a", "MED")).Items.Single().PriceMin);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Stock_workspace_rejects_records_from_another_location(bool wrongLocation)
+    {
+        var session = Session();
+        using var transport = new ConnectedWindowsSyncTransport(session, new Handler(request =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/status"))
+                return """{"data":{"enabled":true,"managed_by":"platform","message":"enabled"},"server_time":"2026-12-09T00:00:00Z"}""";
+            if (path.EndsWith("/branch-scope")) return Scope();
+            if (path.EndsWith("/branches"))
+                return JsonSerializer.Serialize(new { data = new { stream = "branches", scope_revision = Revision, protocol = "branch_sync_v1",
+                    data = new[] { new { id = "branch-a" } }, next_cursor = (string?)null, has_more = false }, server_time = DateTimeOffset.UtcNow });
+            Assert.Equal("/api/v2/desktop/stock/workspace", path);
+            return JsonSerializer.Serialize(new { data = new { schema_version = 1, tenant_id = "tenant-a", user_id = "7",
+                branch_id = "branch-a", stock_location_id = wrongLocation ? "stock-b" : "stock-a", scope_revision = Revision,
+                business_date = "2026-12-09", can_adjust = true, can_manage_purchases = false, adjustment_write_enabled = false,
+                purchase_write_enabled = false, batches_has_more = false, invoices_has_more = false,
+                batches = new[] { new { id = "batch-a", medicine = "Fixture", batch_number = "LOT", status = "active", available = "8.0000", expires_at = "2027-01-01" } },
+                invoices = Array.Empty<object>() } });
+        }));
+        var workspace = new ConnectedWindowsWorkspace(session, transport);
+        await workspace.SelectAsync("branch-a");
+        if (wrongLocation)
+            await Assert.ThrowsAsync<CloudSyncAuthorizationException>(() => workspace.ReadStockWorkspaceAsync("stock-a", ""));
+        else
+        {
+            var result = await workspace.ReadStockWorkspaceAsync("stock-a", "");
+            Assert.Equal(8m, Assert.Single(result.Batches).Available);
+            Assert.Empty(result.Invoices);
+            Assert.False(result.CanManagePurchases);
+        }
+    }
+
     [Fact]
     public void Expired_session_cannot_create_transport()
     {

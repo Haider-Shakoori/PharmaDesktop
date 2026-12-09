@@ -49,8 +49,9 @@ internal static class ConnectedLicensingPreview
         var dashboard = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 8) };
         var refreshDashboard = new Button { Margin = new Thickness(0, 0, 0, 8), IsEnabled = false };
         var pos = new Button { Margin = new Thickness(0, 0, 0, 8), IsEnabled = false };
+        var stock = new Button { Margin = new Thickness(0, 0, 0, 8), IsEnabled = false };
         var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
-        foreach (var control in new UIElement[] { language, notice, licenseLabel, license, activate, emailLabel, email, passwordLabel, password, signIn, branchLabel, branchPicker, verifyBranch, dashboard, refreshDashboard, pos, signOut, status })
+        foreach (var control in new UIElement[] { language, notice, licenseLabel, license, activate, emailLabel, email, passwordLabel, password, signIn, branchLabel, branchPicker, verifyBranch, dashboard, refreshDashboard, pos, stock, signOut, status })
             panel.Children.Add(control);
 
         string T(string en, string fa, string ps) => (language.SelectedItem as UiLanguage)?.Code switch
@@ -74,6 +75,7 @@ internal static class ConnectedLicensingPreview
             signOut.Content = T("Sign out", "خروج", "وتل");
             refreshDashboard.Content = T("Refresh dashboard", "تازه‌سازی داشبورد", "ډشبورډ تازه کړئ");
             pos.Content = T("Open test POS", "فروش آزمایشی", "ازمایښتي پلور");
+            stock.Content = T("Inventory and purchases", "موجودی و خرید", "زېرمه او پېرود");
         }
 
         language.SelectionChanged += (_, _) => { status.Text = string.Empty; dashboard.Text = string.Empty; Translate(); };
@@ -141,7 +143,7 @@ internal static class ConnectedLicensingPreview
             sessionKey?.Dispose();
             sessionKey = null;
             canPost = false;
-            pos.IsEnabled = false;
+            pos.IsEnabled = stock.IsEnabled = false;
             session = null;
             branchPicker.ItemsSource = null;
             branchPicker.IsEnabled = verifyBranch.IsEnabled = false;
@@ -154,6 +156,7 @@ internal static class ConnectedLicensingPreview
             signOut.IsEnabled = !value && workspace is not null;
             refreshDashboard.IsEnabled = !value && workspace is not null && selectedVerified;
             pos.IsEnabled = !value && workspace is not null && selectedVerified && canPost;
+            stock.IsEnabled = !value && workspace is not null && selectedVerified;
             branchPicker.IsEnabled = !value && sync is not null && branchPicker.Items.Count > 0;
             verifyBranch.IsEnabled = !value && sync is not null && branchPicker.SelectedItem is ConnectedBranchChoice;
         }
@@ -162,7 +165,7 @@ internal static class ConnectedLicensingPreview
             workspace?.ClearSelection();
             selectedVerified = false;
             canPost = false;
-            pos.IsEnabled = false;
+            pos.IsEnabled = stock.IsEnabled = false;
             dashboard.Text = string.Empty;
             refreshDashboard.IsEnabled = false;
             verifyBranch.IsEnabled = !busy && sync is not null && branchPicker.SelectedItem is ConnectedBranchChoice;
@@ -326,6 +329,23 @@ internal static class ConnectedLicensingPreview
             {
                 ClearSession();
                 status.Text = T("POS access unavailable. Retained requests are not deleted.", "دسترسی فروش ممکن نیست. درخواست‌های ذخیره‌شده حذف نمی‌شوند.", "پلور ته لاسرسی نشته. ساتل شوې غوښتنې نه حذف کېږي.");
+            }
+            finally { SetBusy(false); }
+        };
+        stock.Click += async (_, _) =>
+        {
+            if (busy || workspace is null || !selectedVerified) return;
+            SetBusy(true);
+            try
+            {
+                var active = await workspace.VerifyCurrentAsync();
+                ConnectedStockPreview.Show(window, workspace, active, T);
+                await RefreshDashboardAsync();
+            }
+            catch
+            {
+                ClearSession();
+                status.Text = T("Stock review unavailable. Sign in again.", "بررسی موجودی ممکن نیست. دوباره وارد شوید.", "زېرمه نه ښکاري. بیا ننوځئ.");
             }
             finally { SetBusy(false); }
         };

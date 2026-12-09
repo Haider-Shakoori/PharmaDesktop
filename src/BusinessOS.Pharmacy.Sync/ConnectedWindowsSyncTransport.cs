@@ -384,6 +384,18 @@ public sealed class ConnectedWindowsSyncTransport : IBranchCloudSyncTransport, I
         }
     }
 
+    internal async Task<ConnectedStockSnapshot> ReadStockWorkspaceAsync(BranchSyncScope scope, string location, string search, CancellationToken ct)
+    {
+        DemandSession(_session.AccessToken);
+        if (!scope.IncludesLocation(location) || scope.TenantId != _session.TenantId ||
+            scope.UserId != _session.UserId.ToString(CultureInfo.InvariantCulture) || scope.ActivationId != _session.ActivationId ||
+            scope.AccessStamp == Guid.Empty || search.Length > 120)
+            throw Denied();
+        var data = await _client.ReadConnectedStockWorkspaceAsync(_session.AccessToken, scope, location, search.Trim(), ct);
+        DemandSession(_session.AccessToken);
+        return ConnectedStockSnapshot.Parse(data, scope, location);
+    }
+
     private void DemandSession(string token)
     {
         if (!string.Equals(token, _session.AccessToken, StringComparison.Ordinal) ||

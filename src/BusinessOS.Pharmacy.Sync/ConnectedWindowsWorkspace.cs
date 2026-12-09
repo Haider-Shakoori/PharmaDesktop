@@ -122,6 +122,25 @@ public sealed class ConnectedWindowsWorkspace(ConnectedWindowsSession session, C
         finally { _operations.Release(); }
     }
 
+    public async Task<ConnectedStockSnapshot> ReadStockWorkspaceAsync(string location, string query, CancellationToken ct = default)
+    {
+        await _operations.WaitAsync(ct);
+        try
+        {
+            var (scope, generation) = await VerifyAsync(ct);
+            var snapshot = await transport.ReadStockWorkspaceAsync(scope, location, query, ct);
+            var (current, verifiedGeneration) = await VerifyAsync(ct);
+            lock (_state)
+            {
+                DemandGeneration(generation);
+                if (verifiedGeneration != generation || !current.Matches(scope)) throw Denied();
+                return snapshot;
+            }
+        }
+        catch { ClearSelection(); throw; }
+        finally { _operations.Release(); }
+    }
+
     // An operational caller must retain its original durable sale until this
     // returns an accepted matching acknowledgement. Never construct a local
     // sale or grant offline posting rights here.
