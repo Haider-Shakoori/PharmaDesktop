@@ -82,20 +82,47 @@ internal static class ConnectedReleaseReview
         Func<string, string, string, string> t)
     {
         if (!HasTrust) throw new CryptographicException("Independent build-pinned release trust is required.");
-        var manifestPicker = new Microsoft.Win32.OpenFileDialog { Filter = "Release manifest (*.json)|*.json", CheckFileExists = true };
-        if (manifestPicker.ShowDialog(owner) != true) return null;
-        var signaturePicker = new Microsoft.Win32.OpenFileDialog { Filter = "Detached signature (*.sig)|*.sig", CheckFileExists = true };
-        if (signaturePicker.ShowDialog(owner) != true) return null;
-        var manifest = await ReadMetadataAsync(manifestPicker.FileName, 16384);
-        var signature = await ReadMetadataAsync(signaturePicker.FileName, 64);
         var configured = Version.Parse(Pin("DarmaltoonReleaseMinimumVersion")!);
         var installed = typeof(ConnectedReleaseReview).Assembly.GetName().Version ?? throw new CryptographicException("Installed version unavailable.");
         var installedFloor = new Version(installed.Major, installed.Minor, Math.Max(0, installed.Build));
         var minimum = (configured > installedFloor ? configured : installedFloor).ToString(3);
-        using var document = JsonDocument.Parse(manifest, new JsonDocumentOptions { MaxDepth = 8 });
-        var version = document.RootElement.GetProperty("version").GetString() ?? throw new CryptographicException("Release version unavailable.");
         var verifier = new SignedReleaseArtifactVerifier(Pin("DarmaltoonReleasePublicKey")!, "connected_online");
-        _ = verifier.VerifyMetadata(manifest, signature, "stable", version, minimum);
+        var state = new WindowsReleaseVerificationState(Path.Combine(licensingDirectory, "release-integrity"), verifier);
+
+        var source = MessageBox.Show(owner, t(
+            "Yes: check the signed online release feed. No: select local signed metadata. Cancel: close.",
+            "بلی: بررسی منبع آنلاین امضاشده. نخیر: انتخاب مشخصات محلی امضاشده. لغو: بستن.",
+            "هو: آنلاین لاسلیک شوې سرچینه وګورئ. نه: ځايي لاسلیک شوي معلومات وټاکئ. لغوه: تړل."),
+            owner.Title, MessageBoxButton.YesNoCancel, MessageBoxImage.Information);
+        if (source == MessageBoxResult.Cancel || source == MessageBoxResult.None) return null;
+        byte[] manifest, signature;
+        string version;
+        if (source == MessageBoxResult.Yes)
+        {
+            await reauthorize();
+            var discovery = new WindowsReleaseDiscovery(verifier);
+            var release = await discovery.CheckAsync(installedFloor.ToString(3), minimum);
+            if (release is null)
+            {
+                MessageBox.Show(owner, t("The signed feed contains no newer eligible version.", "منبع امضاشده نسخه جدیدتر مجاز ندارد.", "لاسلیک شوې سرچینه نوې مجازه نسخه نه لري."),
+                    owner.Title, MessageBoxButton.OK, MessageBoxImage.Information);
+                return null;
+            }
+            (version, manifest, signature) = (release.Version, release.Manifest, release.Signature);
+        }
+        else
+        {
+            var manifestPicker = new Microsoft.Win32.OpenFileDialog { Filter = "Release manifest (*.json)|*.json", CheckFileExists = true };
+            if (manifestPicker.ShowDialog(owner) != true) return null;
+            var signaturePicker = new Microsoft.Win32.OpenFileDialog { Filter = "Detached signature (*.sig)|*.sig", CheckFileExists = true };
+            if (signaturePicker.ShowDialog(owner) != true) return null;
+            manifest = await ReadMetadataAsync(manifestPicker.FileName, 16384);
+            signature = await ReadMetadataAsync(signaturePicker.FileName, 64);
+            using var document = JsonDocument.Parse(manifest, new JsonDocumentOptions { MaxDepth = 8 });
+            version = document.RootElement.GetProperty("version").GetString() ?? throw new CryptographicException("Release version unavailable.");
+        }
+        await reauthorize();
+        _ = state.ReviewMetadata(manifest, signature, "stable", version, minimum);
 
         var choice = MessageBox.Show(owner, t(
             $"Connected edition {version} has signed metadata. Yes: download from the signed release origin. No: select a local installer. Cancel: close. Nothing will be installed.",
@@ -105,7 +132,6 @@ internal static class ConnectedReleaseReview
         if (choice == MessageBoxResult.Cancel || choice == MessageBoxResult.None) return null;
 
         await reauthorize();
-        var state = new WindowsReleaseVerificationState(Path.Combine(licensingDirectory, "release-integrity"), verifier);
         var staging = Path.Combine(licensingDirectory, "verified-connected-installers");
         string? spool = null;
         try
