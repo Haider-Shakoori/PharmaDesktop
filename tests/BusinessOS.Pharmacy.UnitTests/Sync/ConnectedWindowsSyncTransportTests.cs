@@ -337,9 +337,11 @@ public sealed class ConnectedWindowsSyncTransportTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Dashboard_only_returns_current_branch_and_never_invents_denied_counts(bool wrongBranch)
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    [InlineData(false, null)]
+    [InlineData(true, true)]
+    public async Task Dashboard_only_returns_current_branch_and_never_invents_denied_counts(bool wrongBranch, bool? shiftsEnabled)
     {
         var session = Session();
         using var transport = new ConnectedWindowsSyncTransport(session, new Handler(request =>
@@ -354,9 +356,15 @@ public sealed class ConnectedWindowsSyncTransportTests
             Assert.Equal("/api/v2/desktop/dashboard", path);
             Assert.Equal("?branch_id=branch-a", request.RequestUri.Query);
             Assert.Equal(Revision, Assert.Single(request.Headers.GetValues("X-Darmaltoon-Branch-Scope")));
-            return JsonSerializer.Serialize(new { data = new { schema_version = 1, tenant_id = "tenant-a", user_id = "7",
-                branch_id = wrongBranch ? "branch-b" : "branch-a", scope_revision = Revision, business_date = "2026-12-09",
-                inventory = new { stocked_batches = 10, expired_batches = 2 }, sales = (object?)null } });
+            var data = new Dictionary<string, object?>
+            {
+                ["schema_version"] = 1, ["tenant_id"] = "tenant-a", ["user_id"] = "7",
+                ["branch_id"] = wrongBranch ? "branch-b" : "branch-a", ["scope_revision"] = Revision,
+                ["business_date"] = "2026-12-09", ["inventory"] = new { stocked_batches = 10, expired_batches = 2 },
+                ["sales"] = null,
+            };
+            if (shiftsEnabled.HasValue) data["cashier_shifts_enabled"] = shiftsEnabled.Value;
+            return JsonSerializer.Serialize(new { data });
         }));
         var workspace = new ConnectedWindowsWorkspace(session, transport);
         await workspace.SelectAsync("branch-a");
@@ -369,6 +377,7 @@ public sealed class ConnectedWindowsSyncTransportTests
             Assert.Equal(10, snapshot.StockedBatches);
             Assert.Equal(2, snapshot.ExpiredBatches);
             Assert.Null(snapshot.CompletedToday);
+            Assert.Equal(shiftsEnabled, snapshot.CashierShiftsEnabled);
         }
     }
 

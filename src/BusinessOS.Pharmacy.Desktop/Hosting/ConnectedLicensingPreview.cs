@@ -169,7 +169,14 @@ internal static class ConnectedLicensingPreview
                 T("Business date", "تاریخ کاری", "کاري نېټه") + ": " + snapshot.BusinessDate.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture),
                 T("Stocked batches", "بچ‌های دارای موجودی", "موجودې بستې") + ": " + Format(snapshot.StockedBatches),
                 T("Expired batches", "بچ‌های منقضی", "تېرې بستې") + ": " + Format(snapshot.ExpiredBatches),
-                T("Completed sales today", "فروش‌های تکمیل‌شده امروز", "د نن بشپړ شوي پلورونه") + ": " + Format(snapshot.CompletedToday));
+                T("Completed sales today", "فروش‌های تکمیل‌شده امروز", "د نن بشپړ شوي پلورونه") + ": " + Format(snapshot.CompletedToday),
+                T("Cashier shifts", "شیفت صندوقدار", "د صندوقدار شیفتونه") + ": " +
+                (snapshot.CashierShiftsEnabled switch
+                {
+                    true => T("Enabled", "فعال", "فعال"),
+                    false => T("Disabled", "غیرفعال", "بند"),
+                    null => T("Policy unavailable", "پالیسی در دسترس نیست", "تګلاره نشته"),
+                }));
         }
         async Task VerifyBranchAsync()
         {

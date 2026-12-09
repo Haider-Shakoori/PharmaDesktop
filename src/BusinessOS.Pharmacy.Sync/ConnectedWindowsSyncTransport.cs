@@ -319,8 +319,16 @@ public sealed class ConnectedWindowsSyncTransport : IBranchCloudSyncTransport, I
             int? stocked = inventory.ValueKind == JsonValueKind.Null ? null : Count(inventory, "stocked_batches");
             int? expired = inventory.ValueKind == JsonValueKind.Null ? null : Count(inventory, "expired_batches");
             if (expired > stocked) throw Denied();
+            bool? shiftsEnabled = null;
+            if (data.TryGetProperty("cashier_shifts_enabled", out var shiftPolicy))
+                shiftsEnabled = shiftPolicy.ValueKind switch
+                {
+                    JsonValueKind.True => true,
+                    JsonValueKind.False => false,
+                    _ => throw Denied(),
+                };
             return new(scope.BranchId, date, stocked, expired,
-                sales.ValueKind == JsonValueKind.Null ? null : Count(sales, "completed_today"));
+                sales.ValueKind == JsonValueKind.Null ? null : Count(sales, "completed_today"), shiftsEnabled);
         }
         catch (Exception ex) when (ex is KeyNotFoundException or InvalidOperationException or ArgumentException or JsonException or FormatException or OverflowException)
         {
@@ -347,4 +355,4 @@ public sealed class ConnectedWindowsSyncTransport : IBranchCloudSyncTransport, I
 
 public sealed record ConnectedBranchChoice(string Id, string Name);
 
-public sealed record ConnectedWindowsDashboardSnapshot(string BranchId, DateOnly BusinessDate, int? StockedBatches, int? ExpiredBatches, int? CompletedToday);
+public sealed record ConnectedWindowsDashboardSnapshot(string BranchId, DateOnly BusinessDate, int? StockedBatches, int? ExpiredBatches, int? CompletedToday, bool? CashierShiftsEnabled = null);
