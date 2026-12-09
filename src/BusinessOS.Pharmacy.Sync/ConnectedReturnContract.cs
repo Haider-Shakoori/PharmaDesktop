@@ -49,6 +49,21 @@ public sealed record ConnectedTransferItem(string Id, string Status, string Sour
 }
 public sealed record ConnectedTransferSnapshot(DateOnly BusinessDate, bool CanRequest, bool HasMore, IReadOnlyList<ConnectedTransferDestination> Destinations, IReadOnlyList<ConnectedTransferItem> Items);
 
+public sealed record ConnectedFinanceAccount(string Id, string Code, string Name)
+{
+    public string Label => $"{Code} · {Name}";
+}
+public sealed record ConnectedFinanceExpense(string Id, string Number, decimal Amount, string Status, string Payee)
+{
+    public string Label => $"{Number} · {Payee} · {Amount:0.####} AFN · {Status}";
+}
+public sealed record ConnectedFinanceShift(string Id, decimal OpeningCash);
+public sealed record ConnectedFinanceClosing(string Id, string Status, decimal ExpectedCash, decimal CountedCash, decimal Variance);
+public sealed record ConnectedFinanceSnapshot(DateOnly BusinessDate, bool ShiftsEnabled, bool CanPostExpense, bool CanReverseExpense,
+    bool CanOpenShift, bool CanCloseShift, bool CanFinalize, bool CanApprove, bool CanReopen, ConnectedFinanceShift? Shift,
+    ConnectedFinanceClosing? Closing, IReadOnlyDictionary<string, decimal> Summary, IReadOnlyList<ConnectedFinanceAccount> ExpenseAccounts,
+    IReadOnlyList<ConnectedFinanceAccount> PaymentAccounts, IReadOnlyList<ConnectedFinanceExpense> Expenses, bool ExpensesHasMore);
+
 internal static class ConnectedReturnContract
 {
     private static CloudSyncAuthorizationException Denied() => new("The current purchase return evidence is unavailable.");
@@ -173,6 +188,86 @@ internal static class ConnectedReturnContract
             items.Add(new(id, status, source, destination, actions, lines));
         }
         return new(day, canRequest, e.GetProperty("has_more").GetBoolean(), destinations, items);
+    }
+
+    internal static ConnectedFinanceSnapshot Finance(JsonElement e, BranchSyncScope scope, string location)
+    {
+        var day = Identity(e, scope, location);
+        bool Flag(string field) => e.GetProperty(field).GetBoolean();
+        decimal Signed(JsonElement row, string field)
+        {
+            if (!decimal.TryParse(Text(row, field), NumberStyles.AllowDecimalPoint | NumberStyles.AllowLeadingSign,
+                CultureInfo.InvariantCulture, out var value) || Math.Abs(value) > 999999999999m || decimal.Round(value, 4) != value)
+                throw Denied();
+            return value;
+        }
+        IReadOnlyList<ConnectedFinanceAccount> Accounts(string field)
+        {
+            var rows = e.GetProperty(field);
+            if (rows.GetArrayLength() > 100) throw Denied();
+            var result = new List<ConnectedFinanceAccount>();
+            foreach (var row in rows.EnumerateArray())
+            {
+                Unique(row);
+                var id = Text(row, "id");
+                if (result.Any(x => x.Id == id)) throw Denied();
+                result.Add(new(id, Text(row, "code"), Text(row, "name")));
+            }
+            return result;
+        }
+        ConnectedFinanceShift? shift = null;
+        var shiftRow = e.GetProperty("shift");
+        if (shiftRow.ValueKind != JsonValueKind.Null)
+        {
+            Unique(shiftRow);
+            if (Text(shiftRow, "status") != "open") throw Denied();
+            shift = new(Text(shiftRow, "id"), Money(shiftRow, "opening_cash"));
+        }
+        ConnectedFinanceClosing? closing = null;
+        var closingRow = e.GetProperty("closing");
+        if (closingRow.ValueKind != JsonValueKind.Null)
+        {
+            Unique(closingRow);
+            var status = Text(closingRow, "status");
+            if (status is not ("finalized" or "approved" or "reopened")) throw Denied();
+            closing = new(Text(closingRow, "id"), status, Signed(closingRow, "expected_cash"),
+                Money(closingRow, "counted_cash"), Signed(closingRow, "variance"));
+            if (closing.CountedCash - closing.ExpectedCash != closing.Variance) throw Denied();
+        }
+        var summary = new Dictionary<string, decimal>(StringComparer.Ordinal);
+        var summaryRow = e.GetProperty("summary");
+        if (summaryRow.ValueKind != JsonValueKind.Null)
+        {
+            Unique(summaryRow);
+            if (Text(summaryRow, "business_date") != day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)) throw Denied();
+            foreach (var field in new[] { "gross_sales", "discount_total", "returns_total", "cash_collected", "bank_collected",
+                "mobile_collected", "credit_sales", "opening_cash", "expected_cash" })
+                summary.Add(field, Signed(summaryRow, field));
+        }
+        var expenseRows = e.GetProperty("expenses");
+        if (expenseRows.GetArrayLength() > 50) throw Denied();
+        var expenses = new List<ConnectedFinanceExpense>();
+        foreach (var row in expenseRows.EnumerateArray())
+        {
+            Unique(row);
+            var id = Text(row, "id");
+            var status = Text(row, "status");
+            var amount = Money(row, "amount");
+            if (expenses.Any(x => x.Id == id) || amount <= 0 || status is not ("posted" or "reversed")) throw Denied();
+            expenses.Add(new(id, Text(row, "expense_number"), amount, status, Text(row, "payee", true)));
+        }
+        var enabled = Flag("cashier_shifts_enabled");
+        var canOpen = Flag("can_open_shift");
+        var canClose = Flag("can_close_shift");
+        var canFinalize = Flag("can_finalize");
+        var canApprove = Flag("can_approve");
+        var canReopen = Flag("can_reopen");
+        if ((canOpen && (!enabled || shift is not null)) || (canClose && shift is null) ||
+            (canFinalize && (!enabled || shift is not null)) || (canApprove && closing?.Status != "finalized") ||
+            (canReopen && closing?.Status is not ("finalized" or "approved"))) throw Denied();
+        return new(day, enabled, Flag("can_post_expense"), Flag("can_reverse_expense"), canOpen, canClose,
+            canFinalize, canApprove, canReopen, shift, closing, summary, Accounts("expense_accounts"),
+            Accounts("payment_accounts"), expenses, Flag("expenses_has_more"));
     }
 
     internal static ConnectedSettlementChoices SettlementChoices(JsonElement e, BranchSyncScope scope, string location, string kind)
