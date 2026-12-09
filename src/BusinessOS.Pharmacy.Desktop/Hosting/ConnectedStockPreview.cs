@@ -10,7 +10,7 @@ namespace BusinessOS.Pharmacy.Desktop.Hosting;
 /// <summary>Permission-filtered server review; no local database and no stock mutation.</summary>
 internal static class ConnectedStockPreview
 {
-    internal static void Show(Window owner, ConnectedWindowsWorkspace workspace, ProtectedConnectedPurchaseJournal journal, ProtectedConnectedAdjustmentJournal adjustments, BranchSyncScope scope, Func<string, string, string, string> t)
+    internal static void Show(Window owner, ConnectedWindowsWorkspace workspace, ProtectedConnectedPurchaseJournal journal, ProtectedConnectedAdjustmentJournal adjustments, BranchSyncScope scope, Func<string, string, string, string> t, bool online = false)
     {
         var window = new Window { Owner = owner, Title = t("Inventory and purchasing review", "بررسی موجودی و خرید", "د زېرمې او پېرود کتنه"),
             Width = 840, Height = 690, WindowStartupLocation = WindowStartupLocation.CenterOwner, FlowDirection = owner.FlowDirection };
@@ -61,7 +61,7 @@ internal static class ConnectedStockPreview
         var post = new Button { Content = t("Preview and confirm return", "پیش‌نمایش و تأیید برگشت", "بېرته ورکړه وګورئ او تایید کړئ") };
         var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
         foreach (var control in new UIElement[] {
-            new TextBlock { Text = t("Disposable server only. Return transactions require explicit server authorization.", "فقط سرور آزمایشی؛ برگشت خرید نیازمند اجازه سرور است.", "یوازې ازمایښتي سرور؛ بېرته ورکړه د سرور اجازه غواړي."), TextWrapping = TextWrapping.Wrap },
+            new TextBlock { Text = online ? t("Online transactions require explicit current server authorization.", "معاملات آنلاین نیازمند اجازه فعلی سرور است.", "آنلاین معاملې د سرور اوسنۍ اجازه غواړي.") : t("Disposable server only. Return transactions require explicit server authorization.", "فقط سرور آزمایشی؛ برگشت خرید نیازمند اجازه سرور است.", "یوازې ازمایښتي سرور؛ بېرته ورکړه د سرور اجازه غواړي."), TextWrapping = TextWrapping.Wrap },
             new TextBlock { Text = t("Stock location", "محل ذخیره", "د زېرمې ځای") }, locations,
             new TextBlock { Text = t("Search medicine, batch or invoice number", "جستجوی دوا، بچ یا شماره بل", "درمل، بسته یا بل ولټوئ") }, query, refresh,
             new TextBlock { Text = t("Inventory batches", "بچ‌های موجودی", "د زېرمې بستې") }, stock,

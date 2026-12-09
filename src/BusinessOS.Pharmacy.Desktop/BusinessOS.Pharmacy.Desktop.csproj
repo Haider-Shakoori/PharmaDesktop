@@ -29,7 +29,16 @@
     <DefineConstants>$(DefineConstants);DARMALTOON_CONNECTED_LICENSING_PREVIEW</DefineConstants>
     <Description>Darmaltoon connected activation preview (not for distribution)</Description>
   </PropertyGroup>
-  <ItemGroup Condition="'$(Configuration)' != 'ConnectedLicensingPreview'">
+  <PropertyGroup Condition="'$(Configuration)' == 'Release' And '$(DarmaltoonEnableConnectedOnline)' == 'true' And '$(DarmaltoonConnectedSigningPublicKey)' != ''">
+    <DefineConstants>$(DefineConstants);DARMALTOON_CONNECTED_ONLINE</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(Configuration)' == 'Release' And '$(DarmaltoonEnableConnectedOnline)' == 'true' And '$(DarmaltoonConnectedSigningPublicKey)' != ''">
+    <AssemblyMetadata Include="DarmaltoonConnectedSigningPublicKey" Value="$(DarmaltoonConnectedSigningPublicKey)" />
+  </ItemGroup>
+  <Target Name="ValidateConnectedOnlineBuild" BeforeTargets="PrepareForBuild" Condition="'$(DarmaltoonEnableConnectedOnline)' == 'true'">
+    <Error Condition="'$(Configuration)' != 'Release' Or '$(DarmaltoonConnectedSigningPublicKey)' == ''" Text="Connected online requires a Release build and independently verified licensing signing public key." />
+  </Target>
+  <ItemGroup Condition="'$(Configuration)' != 'ConnectedLicensingPreview' And ('$(Configuration)' != 'Release' Or '$(DarmaltoonEnableConnectedOnline)' != 'true' Or '$(DarmaltoonConnectedSigningPublicKey)' == '')">
     <Compile Remove="Hosting\ConnectedLicensingPreview.cs" />
     <Compile Remove="Hosting\ConnectedPosPreview.cs" />
     <Compile Remove="Hosting\ConnectedStockPreview.cs" />

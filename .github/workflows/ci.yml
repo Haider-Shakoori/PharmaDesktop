@@ -50,6 +50,9 @@ jobs:
       - name: Build connected licensing and POS rehearsal on Windows
         if: github.ref == 'refs/heads/feat/desktop-release-reconciliation-20261209'
         run: dotnet build src/BusinessOS.Pharmacy.Desktop/BusinessOS.Pharmacy.Desktop.csproj --configuration ConnectedLicensingPreview
+      - name: Compile opt-in connected online Release path (build only)
+        if: github.ref == 'refs/heads/feat/desktop-release-reconciliation-20261209'
+        run: dotnet build src/BusinessOS.Pharmacy.Desktop/BusinessOS.Pharmacy.Desktop.csproj --configuration Release -p:DarmaltoonEnableConnectedOnline=true -p:DarmaltoonConnectedSigningPublicKey=11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=
       - name: Run complete Windows unit regressions
         run: dotnet test tests/BusinessOS.Pharmacy.UnitTests/BusinessOS.Pharmacy.UnitTests.csproj --configuration Release
       - name: Run complete Windows integration regressions

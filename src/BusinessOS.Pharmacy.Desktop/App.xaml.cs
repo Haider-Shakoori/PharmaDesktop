@@ -39,6 +39,22 @@ public partial class App : System.Windows.Application
             return;
         }
 #endif
+        if (e.Args.Contains("--connected-online", StringComparer.Ordinal))
+        {
+#if DARMALTOON_CONNECTED_ONLINE
+            if (e.Args.Length != 1)
+            {
+                Shutdown(64);
+                return;
+            }
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            try { ConnectedLicensingPreview.Show(online: true); Shutdown(0); }
+            catch { Shutdown(70); }
+#else
+            Shutdown(64);
+#endif
+            return;
+        }
         if (e.Args.Contains("--connected-licensing-preview", StringComparer.Ordinal))
         {
 #if DARMALTOON_CONNECTED_LICENSING_PREVIEW

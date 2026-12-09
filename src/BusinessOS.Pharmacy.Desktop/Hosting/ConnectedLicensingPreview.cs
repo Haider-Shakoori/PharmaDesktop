@@ -1,4 +1,5 @@
 using System.IO;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Windows;
 using System.Windows.Controls;
@@ -14,11 +15,11 @@ namespace BusinessOS.Pharmacy.Desktop.Hosting;
 /// <summary>Isolated developer preview. It cannot open a pharmacy database or an operational desktop session.</summary>
 internal static class ConnectedLicensingPreview
 {
-    internal static void Show()
+    internal static void Show(bool online = false)
     {
         var window = new Window
         {
-            Title = "Darmaltoon | Connected licensing preview",
+            Title = online ? "Darmaltoon | Connected online workspace" : "Darmaltoon | Connected licensing preview",
             Width = 500,
             SizeToContent = SizeToContent.Height,
             ResizeMode = ResizeMode.NoResize,
@@ -62,19 +63,21 @@ internal static class ConnectedLicensingPreview
         {
             window.FlowDirection = (language.SelectedItem as UiLanguage)?.IsRightToLeft == true
                 ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
-            notice.Text = T("Developer preview only. Use disposable test credentials. Test checkout may write to the pinned test server. No pharmacy database is opened.",
+            notice.Text = online ? T("Connected online workspace: current supported operations only; no offline database or LAN. Requires a live authorized session.",
+                "محیط آنلاین: فقط عملیات پشتیبانی‌شده؛ بدون دیتابیس آفلاین یا شبکه محلی. نشست مجاز آنلاین لازم است.",
+                "آنلاین چاپېریال: یوازې ملاتړ شوي عملیات؛ بې آفلاین ډیټابېس او محلي شبکې. مجازه آنلاین ناسته اړینه ده.") : T("Developer preview only. Use disposable test credentials. Test checkout may write to the pinned test server. No pharmacy database is opened.",
                 "فقط آزمایشی. از حساب آزمایشی استفاده کنید. فروش آزمایشی ممکن است در سرور آزمایشی ثبت شود.",
                 "یوازې ازمایښتي بڼه. ازمایښتي حساب وکاروئ. ازمایښتي پلور ښايي په ازمایښتي سرور کې ثبت شي.");
             licenseLabel.Text = T("Connected license key", "کلید جواز متصل", "د نښلول شوي جواز کیلي");
             emailLabel.Text = T("Pharmacy email", "ایمیل دواخانه", "د درملتون برېښنالیک");
             passwordLabel.Text = T("Password", "رمز عبور", "پټنوم");
             activate.Content = T("Activate", "فعال‌سازی", "فعالول");
-            signIn.Content = T("Verify sign-in", "تأیید ورود", "ننوتل تایید کړئ");
+            signIn.Content = T("Sign in", "ورود", "ننوتل");
             branchLabel.Text = T("Assigned branch", "شعبه تعیین‌شده", "ټاکل شوې څانګه");
             verifyBranch.Content = T("Verify branch access", "تأیید دسترسی شعبه", "څانګې ته لاسرسی تایید کړئ");
             signOut.Content = T("Sign out", "خروج", "وتل");
             refreshDashboard.Content = T("Refresh dashboard", "تازه‌سازی داشبورد", "ډشبورډ تازه کړئ");
-            pos.Content = T("Open test POS", "فروش آزمایشی", "ازمایښتي پلور");
+            pos.Content = online ? T("Open online POS", "فروش آنلاین", "آنلاین پلور") : T("Open test POS", "فروش آزمایشی", "ازمایښتي پلور");
             stock.Content = T("Inventory and purchases", "موجودی و خرید", "زېرمه او پېرود");
         }
 
@@ -82,22 +85,41 @@ internal static class ConnectedLicensingPreview
         Translate();
 
         (StandaloneActivationClient Client, System.Net.Http.HttpClient Transport) test;
-        int port;
-        string certificatePin, signingKey;
+        int port = 0;
+        string certificatePin = "", signingKey;
         try
         {
-            var config = new ConfigurationBuilder().SetBasePath(AppContext.BaseDirectory)
-                .AddJsonFile("connected-preview.json", optional: false, reloadOnChange: false).Build();
-            if (!int.TryParse(config["Port"], System.Globalization.NumberStyles.None,
-                System.Globalization.CultureInfo.InvariantCulture, out port))
-                throw new FormatException();
-            certificatePin = config["CertificateSha256"] ?? "";
-            signingKey = config["SigningPublicKey"] ?? "";
-            test = StandaloneActivationClient.CreateLoopbackPreview(port, certificatePin, signingKey);
+            if (online)
+            {
+#if DARMALTOON_CONNECTED_ONLINE
+                signingKey = typeof(ConnectedLicensingPreview).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
+                    .Single(x => x.Key == "DarmaltoonConnectedSigningPublicKey").Value ?? throw new CryptographicException();
+                if (Convert.FromBase64String(signingKey).Length != 32) throw new CryptographicException();
+                var productionHttp = StandaloneActivationClient.CreateLicensingHttpClient();
+                test = (new StandaloneActivationClient(productionHttp, signingKey), productionHttp);
+#else
+                throw new InvalidOperationException("Connected online is not enabled in this build.");
+#endif
+            }
+            else
+            {
+#if DARMALTOON_CONNECTED_LICENSING_PREVIEW
+                var config = new ConfigurationBuilder().SetBasePath(AppContext.BaseDirectory)
+                    .AddJsonFile("connected-preview.json", optional: false, reloadOnChange: false).Build();
+                if (!int.TryParse(config["Port"], System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture, out port))
+                    throw new FormatException();
+                certificatePin = config["CertificateSha256"] ?? "";
+                signingKey = config["SigningPublicKey"] ?? "";
+                test = StandaloneActivationClient.CreateLoopbackPreview(port, certificatePin, signingKey);
+#else
+                throw new InvalidOperationException("Loopback preview is not enabled in this build.");
+#endif
+            }
         }
-        catch (Exception error) when (error is FormatException or IOException or InvalidOperationException or ArgumentException)
+        catch (Exception error) when (error is FormatException or IOException or InvalidOperationException or ArgumentException or CryptographicException)
         {
-            status.Text = T("The preview requires a pinned local test server. No production connection was attempted.",
+            status.Text = online ? T("Connected online trust is unavailable. No connection was attempted.", "اعتماد آنلاین در دسترس نیست. اتصالی انجام نشد.", "د آنلاین باور معلومات نشته. اړیکه نه ده شوې.") : T("The preview requires a pinned local test server. No production connection was attempted.",
                 "پیش‌نمایش به سرور آزمایشی محلی با گواهی معتبر نیاز دارد. اتصالی به سرور اصلی انجام نشد.",
                 "ازمایښتي بڼه د تایید شوي ځايي سرور اړتیا لري. له اصلي سرور سره اړیکه نه ده شوې.");
             activate.IsEnabled = signIn.IsEnabled = false;
@@ -112,7 +134,7 @@ internal static class ConnectedLicensingPreview
         var root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         if (!Path.IsPathFullyQualified(root))
             throw new IOException("A local Windows profile is required for the connected licensing preview.");
-        var paths = new ApplicationPaths(Path.Combine(root, "Darmaltoon", "ConnectedLicensingPreview"));
+        var paths = new ApplicationPaths(Path.Combine(root, "Darmaltoon", online ? "ConnectedOnline" : "ConnectedLicensingPreview"));
         Directory.CreateDirectory(paths.LicensingDirectory);
         if ((File.GetAttributes(paths.LicensingDirectory) & FileAttributes.ReparsePoint) != 0)
             throw new IOException("The preview requires a regular local licensing directory.");
@@ -129,6 +151,7 @@ internal static class ConnectedLicensingPreview
         bool canPost = false;
         var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
         var selectedVerified = false;
+        var activated = File.Exists(Path.Combine(paths.LicensingDirectory, DetachedProtectedAggregateStore.ConnectedStateName));
         void ClearSession()
         {
             timer.Stop();
@@ -151,8 +174,12 @@ internal static class ConnectedLicensingPreview
         void SetBusy(bool value)
         {
             busy = value;
-            activate.IsEnabled = signIn.IsEnabled = language.IsEnabled = email.IsEnabled =
-                password.IsEnabled = license.IsEnabled = !value;
+            language.IsEnabled = !value;
+            var showLicense = !activated;
+            licenseLabel.Visibility = license.Visibility = activate.Visibility = showLicense ? Visibility.Visible : Visibility.Collapsed;
+            emailLabel.Visibility = email.Visibility = passwordLabel.Visibility = password.Visibility = signIn.Visibility = activated ? Visibility.Visible : Visibility.Collapsed;
+            activate.IsEnabled = license.IsEnabled = !value && showLicense;
+            signIn.IsEnabled = email.IsEnabled = password.IsEnabled = !value && activated;
             signOut.IsEnabled = !value && workspace is not null;
             refreshDashboard.IsEnabled = !value && workspace is not null && selectedVerified;
             pos.IsEnabled = !value && workspace is not null && selectedVerified && canPost;
@@ -223,7 +250,7 @@ internal static class ConnectedLicensingPreview
 
         activate.Click += async (_, _) =>
         {
-            if (busy) return;
+            if (busy || activated) return;
             ClearSession();
             var enteredKey = license.Password;
             license.Clear();
@@ -237,7 +264,8 @@ internal static class ConnectedLicensingPreview
                     var entitlement = await client.ActivateConnectedAsync(enteredKey, key);
                     store.SaveOnlineEntitlement(entitlement, key);
                 }
-                status.Text = T("Activation verified. You can now test sign-in.",
+                activated = true;
+                status.Text = T("Activation verified. You can now sign in.",
                     "فعال‌سازی تأیید شد. اکنون می‌توانید ورود را آزمایش کنید.",
                     "فعالول تایید شول. اوس ننوتل ازمایلای شئ.");
             }
@@ -261,10 +289,19 @@ internal static class ConnectedLicensingPreview
                 var id = await InstallationIdAsync(mayCreate: false);
                 sessionKey = WindowsStandaloneDeviceKey.OpenOrCreate(paths, id);
                 var key = sessionKey;
-                var entitlement = store.ReadForOnlineSignIn(key) ??
-                    throw new InvalidOperationException("An active connected entitlement is required.");
+                var prior = store.ReadIdentityForOnlineVerification(key) ??
+                    throw new InvalidOperationException("A protected connected activation is required.");
+                string entitlement;
+                try { entitlement = store.ReadForOnlineSignIn(key) ?? throw new CryptographicException(); }
+                catch (CryptographicException)
+                {
+                    // Renew the same signed device identity; never ask for a new license or replace protected state.
+                    entitlement = await client.RefreshConnectedAsync(prior, key);
+                    store.SaveOnlineEntitlement(entitlement, key);
+                }
                 session = await client.SignInConnectedAsync(entitlement, key, email.Text, enteredPassword);
-                sync = ConnectedWindowsSyncTransport.CreateLoopbackPreview(session, port, certificatePin, signingKey, key);
+                sync = online ? new ConnectedWindowsSyncTransport(session, client, key) :
+                    ConnectedWindowsSyncTransport.CreateLoopbackPreview(session, port, certificatePin, signingKey, key);
                 workspace = new ConnectedWindowsWorkspace(session, sync);
                 if (!(await sync.GetPolicyAsync()).Enabled)
                     throw new InvalidOperationException("Connected sync rehearsal is not enabled.");
@@ -322,7 +359,7 @@ internal static class ConnectedLicensingPreview
             {
                 var active = await workspace.VerifyCurrentAsync();
                 var journal = new ConnectedWindowsSaleJournal(workspace, new ConnectedWindowsSaleStore(paths));
-                ConnectedPosPreview.Show(window, workspace, journal, active, T);
+                ConnectedPosPreview.Show(window, workspace, journal, active, T, online);
                 await RefreshDashboardAsync();
             }
             catch
@@ -341,7 +378,7 @@ internal static class ConnectedLicensingPreview
                 var active = await workspace.VerifyCurrentAsync();
                 var journal = new ProtectedConnectedPurchaseJournal(workspace, new ConnectedWindowsPurchaseStore(paths));
                 var adjustments = new ProtectedConnectedAdjustmentJournal(workspace, new ConnectedWindowsAdjustmentStore(paths));
-                ConnectedStockPreview.Show(window, workspace, journal, adjustments, active, T);
+                ConnectedStockPreview.Show(window, workspace, journal, adjustments, active, T, online);
                 await RefreshDashboardAsync();
             }
             catch
@@ -381,6 +418,7 @@ internal static class ConnectedLicensingPreview
             if (busy) args.Cancel = true;
             else { ClearSession(); password.Clear(); license.Clear(); }
         };
+        SetBusy(false);
         window.ShowDialog();
     }
 }

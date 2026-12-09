@@ -12,9 +12,9 @@ namespace BusinessOS.Pharmacy.Desktop.Hosting;
 internal static class ConnectedPosPreview
 {
     internal static void Show(Window owner, ConnectedWindowsWorkspace workspace, ConnectedWindowsSaleJournal journal,
-        BranchSyncScope scope, Func<string, string, string, string> t)
+        BranchSyncScope scope, Func<string, string, string, string> t, bool online = false)
     {
-        var window = new Window { Owner = owner, Title = t("Darmaltoon — Test POS", "فروش آزمایشی", "ازمایښتي پلور"),
+        var window = new Window { Owner = owner, Title = online ? t("Darmaltoon — Online POS", "فروش آنلاین", "آنلاین پلور") : t("Darmaltoon — Test POS", "فروش آزمایشی", "ازمایښتي پلور"),
             Width = 680, Height = 720, WindowStartupLocation = WindowStartupLocation.CenterOwner, FlowDirection = owner.FlowDirection };
         var panel = new StackPanel { Margin = new Thickness(16) };
         window.Content = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
@@ -31,7 +31,7 @@ internal static class ConnectedPosPreview
         var retry = new Button { Content = t("Retry retained original", "تلاش دوباره درخواست اصلی", "اصلي غوښتنه بیا ولېږئ") };
         var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
         foreach (var control in new UIElement[] {
-            new TextBlock { Text = t("Disposable server only. Non-prescription, fixed-price cash sales only.", "فقط سرور آزمایشی؛ فروش نقدی ادویه بدون نسخه با قیمت ثابت.", "یوازې ازمایښتي سرور؛ بې نسخې ثابت قیمت نغدي پلور."), TextWrapping = TextWrapping.Wrap },
+            new TextBlock { Text = online ? t("Online non-prescription, fixed-price cash sales only.", "فروش نقدی آنلاین ادویه بدون نسخه با قیمت ثابت.", "یوازې بې نسخې ثابت قیمت آنلاین نغدي پلور.") : t("Disposable server only. Non-prescription, fixed-price cash sales only.", "فقط سرور آزمایشی؛ فروش نقدی ادویه بدون نسخه با قیمت ثابت.", "یوازې ازمایښتي سرور؛ بې نسخې ثابت قیمت نغدي پلور."), TextWrapping = TextWrapping.Wrap },
             new TextBlock { Text = t("Stock location", "محل ذخیره", "د زېرمې ځای") }, locations, query, search, results,
             new TextBlock { Text = t("Quantity", "تعداد", "مقدار") }, quantity, add, cartList, remove, totalLabel, checkout, retry, status })
             panel.Children.Add(control);
