@@ -14,8 +14,24 @@ public sealed class WindowsReleaseDownload(
 {
     public async Task<string> PrepareAsync(
         byte[] manifest, byte[] signature, string channel, string version,
-        string minimumVersion, string privateSpool, CancellationToken cancellationToken = default)
+        string minimumVersion, string privateSpool, CancellationToken cancellationToken = default) =>
+        PrepareCoreAsync(manifest, signature, channel, version, minimumVersion, privateSpool, remember: true, cancellationToken);
+
+    /// <summary>Download for a subsequent publisher-verified handoff. Does not
+    /// advance the accepted release state; the handoff must reverify the file.</summary>
+    public Task<string> DownloadForReviewAsync(
+        byte[] manifest, byte[] signature, string channel, string version,
+        string minimumVersion, string privateSpool, CancellationToken cancellationToken = default) =>
+        PrepareCoreAsync(manifest, signature, channel, version, minimumVersion, privateSpool, remember: false, cancellationToken);
+
+    private async Task<string> PrepareCoreAsync(
+        byte[] manifest, byte[] signature, string channel, string version,
+        string minimumVersion, string privateSpool, bool remember, CancellationToken cancellationToken)
     {
+        manifest = (byte[])manifest.Clone();
+        signature = (byte[])signature.Clone();
+        if (remember && verifier.Edition == "connected_online")
+            throw new CryptographicException("Connected downloads require publisher-verified handoff before acceptance.");
         var metadata = verifier.VerifyMetadata(manifest, signature, channel, version, minimumVersion);
         var root = Path.GetFullPath(privateSpool);
         if (!Directory.Exists(root) || (File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0)
@@ -65,7 +81,10 @@ public sealed class WindowsReleaseDownload(
                     throw new CryptographicException("Release download was incomplete.");
                 file.Flush(flushToDisk: true);
                 // Reverify the exact file before recording the accepted version.
-                await state.VerifyAndRememberAsync(manifest, signature, file, channel, version, minimumVersion, ct);
+                if (remember)
+                    await state.VerifyAndRememberAsync(manifest, signature, file, channel, version, minimumVersion, ct);
+                else
+                    await verifier.VerifyAsync(manifest, signature, file, channel, version, minimumVersion, ct: ct);
             }
             // Caller must independently validate Authenticode and reverify
             // before handoff. A returned path is not installation authority.
