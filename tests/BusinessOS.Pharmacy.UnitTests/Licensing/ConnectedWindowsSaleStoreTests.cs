@@ -26,7 +26,7 @@ public sealed class ConnectedWindowsSaleStoreTests
             Assert.Equal(original, reopened.Read(changed)!.Original);
             Assert.Throws<InvalidOperationException>(() => reopened.Retain(changed, original));
             Assert.Null(reopened.Read(Scope(user: "8")));
-            var accepted = new CloudSyncPushAcknowledgement(original.IdempotencyKey, "accepted", null, null, false, "sale-a", null);
+            var accepted = new ConnectedSaleAcceptance(original.IdempotencyKey, "accepted", false, "sale-a");
             Assert.Throws<InvalidOperationException>(() => reopened.Accept(scope, original, accepted with { IdempotencyKey = "wrong" }));
             Assert.Throws<InvalidOperationException>(() => reopened.Accept(scope, original, accepted with { RequiresReconciliation = true }));
             Assert.Null(reopened.Read(scope)!.ServerId);

@@ -52,7 +52,7 @@ public sealed class ConnectedWindowsSaleStore
         return next;
     }
 
-    public void Accept(BranchSyncScope scope, CloudSyncOutboxItem original, CloudSyncPushAcknowledgement reply)
+    public void Accept(BranchSyncScope scope, CloudSyncOutboxItem original, ConnectedSaleAcceptance reply)
     {
         DemandOriginal(scope, original);
         var previous = ReadStored(scope) ?? throw new InvalidOperationException("No original sale was retained.");
@@ -159,3 +159,6 @@ public sealed class ConnectedWindowsSaleStore
 
 public sealed record ConnectedSaleIntent(int Version, string TenantId, string UserId, string ActivationId,
     string BranchId, string ScopeRevision, CloudSyncOutboxItem Original, string? ServerId);
+
+// Transport-independent acceptance evidence. The sync layer validates the actual server reply.
+public sealed record ConnectedSaleAcceptance(string IdempotencyKey, string Status, bool Retryable, string? ServerId, bool RequiresReconciliation = false);

@@ -50,7 +50,7 @@ public sealed class ConnectedWindowsSaleJournal(ConnectedWindowsWorkspace worksp
         var current = await workspace.VerifyCurrentAsync(ct);
         if (!current.Matches(scope))
             throw new CloudSyncAuthorizationException("Current authority changed. The original sale remains retained.");
-        store.Accept(scope, retained.Original, reply);
+        store.Accept(scope, retained.Original, new ConnectedSaleAcceptance(reply.IdempotencyKey, reply.Status, reply.Retryable, reply.ServerId, reply.RequiresReconciliation));
         return retained with { ServerId = reply.ServerId };
     }
 }
