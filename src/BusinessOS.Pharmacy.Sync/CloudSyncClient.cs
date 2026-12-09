@@ -305,6 +305,25 @@ public sealed partial class CloudSyncClient : ICloudSyncTransport, IBranchCloudS
         new(x.IdempotencyKey, x.Status, x.Code, x.Message, x.Retryable, x.ServerId, x.ServerUpdatedAt)
         { RequiresReconciliation = x.RequiresReconciliation };
 
+    internal async Task<JsonElement> ReadConnectedScopeAsync(string token, CancellationToken cancellationToken)
+    {
+        using var request = CreateRequest(HttpMethod.Get, "/api/v2/desktop/access/branch-scope", token);
+        using var response = await SendAsync(request, cancellationToken);
+        // Bound the preview before parsing; it cannot establish offline authority.
+        using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+        using var bytes = new MemoryStream();
+        var buffer = new byte[8192];
+        int read;
+        while ((read = await stream.ReadAsync(buffer.AsMemory(), cancellationToken)) != 0)
+        {
+            if (bytes.Length + read > 1024 * 1024)
+                throw new CloudSyncTransportException("Connected branch scope exceeds the supported size.", false);
+            bytes.Write(buffer, 0, read);
+        }
+        using var json = JsonDocument.Parse(bytes.ToArray());
+        return json.RootElement.GetProperty("data").Clone();
+    }
+
     public async Task<NativeDesktopScope> GetNativeScopeAsync(string token, CancellationToken cancellationToken = default)
     {
         using var request = CreateRequest(HttpMethod.Get, "/api/v1/desktop/access/branch-scope", token);

@@ -165,7 +165,10 @@ public sealed partial class StandaloneActivationClient
             throw new CryptographicException("The connected sign-in response does not match this installation.");
 
         // The unsigned user profile is never used as authorization.
-        return new ConnectedWindowsSession(accessToken, lease.TenantId, userId, DateTimeOffset.FromUnixTimeSeconds(sessionExpires));
+        return new ConnectedWindowsSession(accessToken, lease.TenantId, userId, DateTimeOffset.FromUnixTimeSeconds(sessionExpires))
+        {
+            ActivationId = lease.ActivationId,
+        };
     }
 
     internal ConnectedLease ReadConnectedLease(string token, IStandaloneDeviceKey key, bool allowExpiredForIdentity = false)
@@ -203,5 +206,6 @@ public sealed partial class StandaloneActivationClient
 
 public sealed record ConnectedWindowsSession(string AccessToken, string TenantId, long UserId, DateTimeOffset ExpiresAt)
 {
+    public string ActivationId { get; internal init; } = string.Empty;
     public override string ToString() => nameof(ConnectedWindowsSession);
 }
