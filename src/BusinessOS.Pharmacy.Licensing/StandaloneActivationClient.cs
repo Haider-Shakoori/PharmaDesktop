@@ -165,6 +165,17 @@ public sealed partial class StandaloneActivationClient
         using var signed = VerifyEnvelope(token);
         var root = signed.RootElement;
         var policy = root.GetProperty("policy");
+        var schema = policy.GetProperty("schema_version").GetInt32();
+        if (schema == 2)
+        {
+            // Existing standalone provisioning still requires a dedicated
+            // desktop-only contract and signed installation allocation.
+            NativeModeSessionGuard.Require(policy, root, "windows", NativeOperation.LocalTransaction);
+            if (NativeOperatingPolicy.FromVerifiedClaims(policy).Desktop != NativeOperatingMode.StandaloneOffline)
+                throw new CryptographicException("The signed mode is not standalone offline.");
+        }
+        else if (root.TryGetProperty("native_mode", out _) || root.TryGetProperty("policy_schema_version", out _))
+            throw new CryptographicException("Unexpected native mode claims.");
         var revision = root.GetProperty("entitlement_version").GetInt32();
         var version = root.GetProperty("license_version").GetInt32();
         var issued = root.GetProperty("issued_at").GetInt64();
@@ -177,7 +188,7 @@ public sealed partial class StandaloneActivationClient
         if (Text(root, "purpose") != "license_entitlements" || root.GetProperty("v").GetInt32() != 1 ||
             Text(root, "platform") != "windows" || Text(root, "device_id") != deviceId ||
             Text(root, "device_key_fingerprint") != Fingerprint(key) ||
-            Text(policy, "edition") != "desktop_only" || policy.GetProperty("schema_version").GetInt32() != 1 ||
+            Text(policy, "edition") != "desktop_only" || schema is not (1 or 2) ||
             policy.GetProperty("entitlement_version").GetInt32() != revision || revision < 1 || version < 1 ||
             !policy.GetProperty("desktop").GetBoolean() || policy.GetProperty("web").GetBoolean() ||
             policy.GetProperty("mobile").GetBoolean() || policy.GetProperty("desktop_cloud_sync").GetBoolean() ||
