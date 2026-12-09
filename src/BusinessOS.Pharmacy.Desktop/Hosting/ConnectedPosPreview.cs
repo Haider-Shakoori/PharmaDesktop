@@ -27,18 +27,26 @@ internal static class ConnectedPosPreview
         var cartList = new ListBox { Height = 125, DisplayMemberPath = nameof(CartLine.Label) };
         var remove = new Button { Content = t("Remove selected", "حذف انتخاب", "ټاکل شوی لرې کړئ") };
         var totalLabel = new TextBlock { FontWeight = FontWeights.Bold };
-        var checkout = new Button { Content = t("Confirm exact cash sale", "تأیید فروش نقدی", "نغدي پلور تایید کړئ") };
+        var customerQuery = new TextBox { MaxLength = 120 };
+        var customerSearch = new Button { Content = t("Find customer", "جستجوی مشتری", "پېرودونکی ولټوئ") };
+        var customers = new ComboBox { DisplayMemberPath = nameof(ConnectedPosCustomer.Label) };
+        var walkIn = new Button { Content = t("Clear customer (walk-in)", "حذف مشتری (نقدی)", "پېرودونکی پاک کړئ") };
+        var credit = new CheckBox { Content = t("Use customer credit", "فروش قرض", "پور پلور") };
+        var cashReceived = new TextBox { MaxLength = 20, Text = "0" };
+        var checkout = new Button { Content = t("Confirm exact sale", "تأیید فروش", "پلور تایید کړئ") };
         var retry = new Button { Content = t("Retry retained original", "تلاش دوباره درخواست اصلی", "اصلي غوښتنه بیا ولېږئ") };
         var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
         foreach (var control in new UIElement[] {
-            new TextBlock { Text = online ? t("Online non-prescription, fixed-price cash sales only.", "فروش نقدی آنلاین ادویه بدون نسخه با قیمت ثابت.", "یوازې بې نسخې ثابت قیمت آنلاین نغدي پلور.") : t("Disposable server only. Non-prescription, fixed-price cash sales only.", "فقط سرور آزمایشی؛ فروش نقدی ادویه بدون نسخه با قیمت ثابت.", "یوازې ازمایښتي سرور؛ بې نسخې ثابت قیمت نغدي پلور."), TextWrapping = TextWrapping.Wrap },
+            new TextBlock { Text = online ? t("Online non-prescription fixed-price sales; authorized customer credit available.", "فروش آنلاین ادویه بدون نسخه با قیمت ثابت؛ قرض با اجازه.", "بې نسخې ثابت قیمت آنلاین پلور؛ مجاز پور.") : t("Disposable server only. Non-prescription fixed-price sales and authorized customer credit.", "فقط سرور آزمایشی؛ فروش ادویه بدون نسخه با قیمت ثابت و قرض مجاز.", "یوازې ازمایښتي سرور؛ بې نسخې ثابت قیمت پلور او مجاز پور."), TextWrapping = TextWrapping.Wrap },
             new TextBlock { Text = t("Stock location", "محل ذخیره", "د زېرمې ځای") }, locations, query, search, results,
-            new TextBlock { Text = t("Quantity", "تعداد", "مقدار") }, quantity, add, cartList, remove, totalLabel, checkout, retry, status })
+            new TextBlock { Text = t("Quantity", "تعداد", "مقدار") }, quantity, add, cartList, remove, totalLabel, customerQuery, customerSearch, customers, walkIn, credit,
+            new TextBlock { Text = t("Cash portion of credit sale", "بخش نقدی فروش قرض", "د پور پلور نغدي برخه") }, cashReceived, checkout, retry, status })
             panel.Children.Add(control);
         var cart = new Dictionary<string, CartLine>(StringComparer.Ordinal);
         var busy = false;
         var ready = false;
         var pending = false;
+        var creditAllowed = false;
         var closed = false;
         var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
         decimal Total() => cart.Values.Sum(x => x.Quantity * x.Medicine.PriceMin);
@@ -51,6 +59,9 @@ internal static class ConnectedPosPreview
             add.IsEnabled = query.IsEnabled && results.SelectedItem is MedicineRow;
             remove.IsEnabled = ready && !busy && !pending && cartList.SelectedItem is CartLine;
             checkout.IsEnabled = ready && !busy && !pending && cart.Count > 0;
+            customerQuery.IsEnabled = customerSearch.IsEnabled = customers.IsEnabled = walkIn.IsEnabled = ready && !busy && !pending && locations.SelectedItem is string;
+            credit.IsEnabled = customers.IsEnabled && creditAllowed && customers.SelectedItem is ConnectedPosCustomer;
+            cashReceived.IsEnabled = credit.IsEnabled && credit.IsChecked == true;
             retry.IsEnabled = ready && !busy && pending;
         }
         async Task InspectAsync()
@@ -72,11 +83,33 @@ internal static class ConnectedPosPreview
                 ready = false;
                 cart.Clear();
                 results.ItemsSource = null;
+                ClearCustomer();
                 status.Text = t("Operation unavailable. Close and sign in again. Any retained original stays protected.", "عملیات ممکن نیست. دوباره وارد شوید. درخواست اصلی محفوظ است.", "کار ممکن نه دی. بیا ننوځئ. اصلي غوښتنه خوندي ده.");
             }
             finally { busy = false; Refresh(); }
         }
-        locations.SelectionChanged += (_, _) => { cart.Clear(); results.ItemsSource = null; Refresh(); };
+        void ClearCustomer()
+        {
+            customers.ItemsSource = null;
+            creditAllowed = false;
+            credit.IsChecked = false;
+            cashReceived.Text = "0";
+        }
+        locations.SelectionChanged += (_, _) => { cart.Clear(); results.ItemsSource = null; ClearCustomer(); Refresh(); };
+        customers.SelectionChanged += (_, _) => { credit.IsChecked = false; cashReceived.Text = "0"; Refresh(); };
+        credit.Checked += (_, _) => Refresh();
+        credit.Unchecked += (_, _) => Refresh();
+        walkIn.Click += (_, _) => { if (!busy && !pending) { ClearCustomer(); customerQuery.Clear(); Refresh(); } };
+        customerSearch.Click += async (_, _) => await RunAsync(async () =>
+        {
+            if (locations.SelectedItem is not string location || string.IsNullOrWhiteSpace(customerQuery.Text)) return;
+            ClearCustomer();
+            var matches = await workspace.SearchPosCustomersAsync(location, customerQuery.Text.Trim());
+            creditAllowed = matches.CreditEnabled;
+            customers.ItemsSource = matches.Customers;
+            customers.SelectedIndex = -1;
+            status.Text = matches.HasMore ? t("Refine customer search.", "جستجوی مشتری را دقیق‌تر کنید.", "د پېرودونکي لټون دقیق کړئ.") : "";
+        });
         results.SelectionChanged += (_, _) => { add.IsEnabled = ready && !busy && !pending && results.SelectedItem is MedicineRow; };
         cartList.SelectionChanged += (_, _) => { remove.IsEnabled = ready && !busy && !pending && cartList.SelectedItem is CartLine; };
         search.Click += async (_, _) => await RunAsync(async () =>
@@ -112,20 +145,38 @@ internal static class ConnectedPosPreview
         {
             if (!ready || busy || pending || cart.Count == 0 || locations.SelectedItem is not string location) return;
             var total = Total();
-            if (MessageBox.Show(window, t("Confirm exact cash received: ", "نقد دریافتی را تأیید کنید: ", "ترلاسه شوې نغدې تایید کړئ: ") + total.ToString("0.####", CultureInfo.InvariantCulture) + " AFN",
+            var customer = customers.SelectedItem as ConnectedPosCustomer;
+            var cash = total;
+            if (credit.IsChecked == true)
+            {
+                if (!creditAllowed || customer is null ||
+                    !decimal.TryParse(cashReceived.Text, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out cash) ||
+                    cash < 0 || cash >= total || decimal.Round(cash, 4) != cash)
+                {
+                    status.Text = t("Select a customer and enter cash less than total.", "مشتری و مبلغ نقدی کمتر از مجموع انتخاب کنید.", "پېرودونکی او له ټول څخه کمې نغدې وټاکئ.");
+                    return;
+                }
+            }
+            var due = total - cash;
+            string Num(decimal amount) => amount.ToString("0.####", CultureInfo.InvariantCulture);
+            if (MessageBox.Show(window, t("Confirm total / cash / credit (AFN): ", "مجموع / نقد / قرض را تأیید کنید: ", "ټول / نغدې / پور تایید کړئ: ") +
+                $"{Num(total)} / {Num(cash)} / {Num(due)}" + (customer is null ? "" : "\n" + customer.Label),
                 window.Title, MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
             var key = Guid.NewGuid().ToString("D");
-            var textTotal = total.ToString("0.####", CultureInfo.InvariantCulture);
+            var payments = new List<object>();
+            if (cash > 0) payments.Add(new { method = "cash", amount = Num(cash) });
+            if (due > 0) payments.Add(new { method = "credit", amount = Num(due) });
             var original = new CloudSyncOutboxItem(key, scope.TenantId, scope.UserId, "sale.completed", key,
                 JsonSerializer.Serialize(new { idempotency_key = key, local_id = key, cashier_user_id = scope.UserId,
-                    stock_location_id = location, expected_checkout_total = textTotal,
-                    lines = cart.Values.Select(x => new { medicine_id = x.Medicine.Id, quantity = x.Quantity.ToString("0.####", CultureInfo.InvariantCulture) }).ToArray(),
-                    payments = new[] { new { method = "cash", amount = textTotal } } }), 0, DateTimeOffset.UtcNow);
+                    stock_location_id = location, customer_id = customer?.Id, checkout_protocol = "connected_checkout_v1", expected_checkout_total = Num(total),
+                    lines = cart.Values.Select(x => new { medicine_id = x.Medicine.Id, quantity = Num(x.Quantity) }).ToArray(),
+                    payments }), 0, DateTimeOffset.UtcNow);
             await RunAsync(async () =>
             {
                 var result = await journal.SubmitAsync(original);
                 cart.Clear();
                 results.ItemsSource = null;
+                ClearCustomer();
                 await InspectAsync();
                 if (result.ServerId is not null) status.Text = t("Accepted sale: ", "فروش ثبت شد: ", "پلور ثبت شو: ") + result.ServerId;
             });

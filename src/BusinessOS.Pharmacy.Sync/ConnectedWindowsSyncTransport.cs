@@ -365,6 +365,7 @@ public sealed class ConnectedWindowsSyncTransport : IBranchCloudSyncTransport, I
                 Need(data, "user_id") != scope.UserId || Need(data, "branch_id") != scope.BranchId ||
                 Need(data, "stock_location_id") != location || Need(data, "scope_revision") != scope.Revision)
                 throw Denied();
+            if (Need(data, "checkout_protocol") != "connected_checkout_v1") throw Denied();
             var items = data.GetProperty("items");
             if (items.GetArrayLength() > 50) throw Denied();
             var ids = new HashSet<string>(StringComparer.Ordinal);
@@ -379,6 +380,51 @@ public sealed class ConnectedWindowsSyncTransport : IBranchCloudSyncTransport, I
                 rows.Add(new(id, Need(item, "code"), Need(item, "name"), Need(item, "sale_unit"), Amount(item, "available"), min, max));
             }
             return new(location, rows, data.GetProperty("has_more").GetBoolean());
+        }
+        catch (Exception ex) when (ex is KeyNotFoundException or InvalidOperationException or ArgumentException or JsonException or FormatException or OverflowException)
+        {
+            throw Denied();
+        }
+    }
+
+    internal async Task<ConnectedPosCustomers> ReadPosCustomersAsync(BranchSyncScope scope, string location, string search, CancellationToken ct)
+    {
+        DemandSession(_session.AccessToken);
+        if (!scope.CanPostSales || !scope.IncludesLocation(location) || scope.TenantId != _session.TenantId ||
+            scope.UserId != _session.UserId.ToString(CultureInfo.InvariantCulture) || scope.ActivationId != _session.ActivationId ||
+            scope.AccessStamp == Guid.Empty || string.IsNullOrWhiteSpace(search) || search.Length > 120) throw Denied();
+        var data = await _client.ReadConnectedPosCustomersAsync(_session.AccessToken, scope, location, search.Trim(), ct);
+        DemandSession(_session.AccessToken);
+        try
+        {
+            static string Need(JsonElement e, string name, bool optional = false)
+            {
+                var f = e.GetProperty(name);
+                if (optional && f.ValueKind == JsonValueKind.Null) return "";
+                var s = f.GetString();
+                if (s is null || (!optional && string.IsNullOrWhiteSpace(s)) || s.Length > 256 || s.Any(char.IsControl)) throw Denied();
+                return s;
+            }
+            static void Unique(JsonElement e)
+            {
+                if (e.ValueKind != JsonValueKind.Object || e.EnumerateObject().Select(p => p.Name).Distinct(StringComparer.Ordinal).Count() != e.EnumerateObject().Count()) throw Denied();
+            }
+            Unique(data);
+            if (data.GetProperty("schema_version").GetInt32() != 1 || Need(data, "tenant_id") != scope.TenantId ||
+                Need(data, "user_id") != scope.UserId || Need(data, "branch_id") != scope.BranchId ||
+                Need(data, "stock_location_id") != location || Need(data, "scope_revision") != scope.Revision) throw Denied();
+            var rows = data.GetProperty("customers");
+            if (rows.GetArrayLength() > 50) throw Denied();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            var result = new List<ConnectedPosCustomer>();
+            foreach (var row in rows.EnumerateArray())
+            {
+                Unique(row);
+                var id = Need(row, "id");
+                if (!seen.Add(id)) throw Denied();
+                result.Add(new(id, Need(row, "name"), Need(row, "phone", true)));
+            }
+            return new(result, data.GetProperty("credit_enabled").GetBoolean(), data.GetProperty("has_more").GetBoolean());
         }
         catch (Exception ex) when (ex is KeyNotFoundException or InvalidOperationException or ArgumentException or JsonException or FormatException or OverflowException)
         {
@@ -477,3 +523,9 @@ public sealed record ConnectedWindowsDashboardSnapshot(string BranchId, DateOnly
 
 public sealed record ConnectedPosMedicine(string Id, string Code, string Name, string Unit, decimal Available, decimal PriceMin, decimal PriceMax);
 public sealed record ConnectedPosCatalog(string LocationId, IReadOnlyList<ConnectedPosMedicine> Items, bool HasMore);
+
+public sealed record ConnectedPosCustomer(string Id, string Name, string Phone)
+{
+    public string Label => string.IsNullOrEmpty(Phone) ? Name : Name + " · " + Phone;
+}
+public sealed record ConnectedPosCustomers(IReadOnlyList<ConnectedPosCustomer> Customers, bool CreditEnabled, bool HasMore);
