@@ -1,0 +1,71 @@
+name: Practical acceptance Windows installers
+
+# Private unsigned acceptance artifacts; never publish or install on a customer PC.
+on:
+  push:
+    branches: [ci/practical-acceptance-windows-20261210]
+    paths:
+      - '.github/workflows/practical-acceptance-windows.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    if: github.ref == 'refs/heads/ci/practical-acceptance-windows-20261210'
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      DARMALTOON_SIGNING_PFX_BASE64: ''
+      DARMALTOON_SIGNING_PFX_PASSWORD: ''
+      DARMALTOON_SIGNING_CERT_THUMBPRINT: ''
+      DARMALTOON_SIGNING_CERT_SHA256: ''
+      DARMALTOON_CONNECTED_SIGNING_PUBLIC_KEY_B64: ''
+      DARMALTOON_RELEASE_MINIMUM_VERSION: '1.0.14'
+      DARMALTOON_RELEASE_PUBLIC_KEY_B64: ${{ vars.DARMALTOON_RELEASE_PUBLIC_KEY_B64 }}
+      INNO_SETUP_LICENSE_KEY: ''
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup installation failed" }
+      - name: Build Windows acceptance installers with approved public release pin
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ([string]::IsNullOrWhiteSpace($env:DARMALTOON_RELEASE_PUBLIC_KEY_B64)) { throw 'Configure approved release public pin in repository variables' }
+          $pin = [Convert]::FromBase64String($env:DARMALTOON_RELEASE_PUBLIC_KEY_B64)
+          if ($pin.Length -ne 32 -or [Convert]::ToHexString($pin).ToLowerInvariant() -in @('d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a','3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c')) { throw 'Invalid or rehearsal release pin' }
+          ./scripts/build-windows-release.ps1 -Version '1.0.14' -OutputDirectory 'artifacts/practical-acceptance' -SkipDashboardScreenshot
+          $out = 'artifacts/practical-acceptance'
+          $manifest = Get-Content (Join-Path $out 'release-manifest.json') -Raw | ConvertFrom-Json
+          if ($manifest.version -ne '1.0.14' -or $manifest.self_contained -ne $true -or @($manifest.artifacts).Count -ne 6) { throw 'Incorrect acceptance manifest' }
+          if ($manifest.production_ready -ne $false -or $manifest.authenticode_required -ne $false -or $manifest.connected_online_only -ne $false) { throw 'Rehearsal must not represent a production release' }
+          $installers = @(Get-ChildItem $out -Filter '*Setup*.exe')
+          if ($installers.Count -ne 3) { throw 'Expected all three deployment packages' }
+          foreach ($mode in @('Standalone', 'MainServer', 'ClientTerminal')) {
+            if (-not (Test-Path (Join-Path $out "Darmaltoon-$mode-Setup-1.0.14-win-x64.exe"))) { throw "Missing $mode rehearsal installer" }
+          }
+          foreach ($installer in $installers) {
+            if ((Get-AuthenticodeSignature -LiteralPath $installer.FullName).Status -ne 'NotSigned') { throw 'Expected an unsigned rehearsal installer' }
+          }
+          Add-Content $env:GITHUB_STEP_SUMMARY "Unsigned practical acceptance candidate; disposable Windows VM only; NOT FOR CUSTOMER DISTRIBUTION. Commit: $env:GITHUB_SHA"
+          foreach ($artifact in $manifest.artifacts) {
+            $file = Get-Item (Join-Path $out $artifact.file)
+            if ($file.Length -ne $artifact.bytes -or (Get-FileHash $file.FullName -Algorithm SHA256).Hash -ne $artifact.sha256) { throw 'Build artifact integrity mismatch' }
+            Add-Content $env:GITHUB_STEP_SUMMARY "- $($file.Name): $($file.Length) bytes; SHA-256 $($artifact.sha256)"
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: darmaltoon-windows-acceptance-${{ github.sha }}
+          path: artifacts/practical-acceptance/
+          retention-days: 7
+          if-no-files-found: error
