@@ -27,6 +27,16 @@ public sealed partial class PosViewModel : ObservableObject
     public bool ShowAvailableMedicines => _showAvailableMedicines;
     public string AvailableMedicinesTitle => Translate("Available medicines", "دواهای موجود", "شته درمل");
     private long _searchGeneration;
+    private const int GridPageSize = 30;
+    private int _gridOffset;
+    private bool _gridHasNext;
+    private string? _gridQuery;
+    private string? _gridLocation;
+    public string PreviousPageLabel => Translate("Previous", "قبلی", "مخکینی");
+    public string NextPageLabel => Translate("Next", "بعدی", "راتلونکی");
+    public string GridPageLabel => Translate($"Page {_gridOffset / GridPageSize + 1}", $"صفحه {_gridOffset / GridPageSize + 1}", $"پاڼه {_gridOffset / GridPageSize + 1}");
+    private bool CanPageGrid => _showAvailableMedicines && !IsBusy && !IsSearching && SelectedLocation is not null &&
+        _gridLocation == SelectedLocation.Id && _gridQuery == SearchText.Trim();
 
     [ObservableProperty] private bool isBusy;
     [ObservableProperty] private bool isSearching;
@@ -98,6 +108,8 @@ public sealed partial class PosViewModel : ObservableObject
             () => !IsBusy &&
                   SelectedLocation is not null &&
                   (_showAvailableMedicines || !string.IsNullOrWhiteSpace(SearchText)));
+        PreviousGridPageCommand = new AsyncRelayCommand(() => SearchProductsCoreAsync(SearchText.Trim(), false, _gridOffset - GridPageSize), () => CanPageGrid && _gridOffset > 0);
+        NextGridPageCommand = new AsyncRelayCommand(() => SearchProductsCoreAsync(SearchText.Trim(), false, _gridOffset + GridPageSize), () => CanPageGrid && _gridHasNext && _gridOffset < 99990);
         AddSearchResultCommand = new RelayCommand<PosProductSearchItem>(
             AddSearchResult,
             item => !IsBusy && item is not null);
@@ -138,6 +150,8 @@ public sealed partial class PosViewModel : ObservableObject
     public IRelayCommand FocusSearchCommand { get; }
     public IRelayCommand FocusCustomerCommand { get; }
     public IAsyncRelayCommand SearchCommand { get; }
+    public IAsyncRelayCommand PreviousGridPageCommand { get; }
+    public IAsyncRelayCommand NextGridPageCommand { get; }
     public IRelayCommand<PosProductSearchItem> AddSearchResultCommand { get; }
     public IRelayCommand AddToCartCommand { get; }
     public IAsyncRelayCommand<PosTopProductItem> QuickAddTopSellerCommand { get; }
@@ -269,6 +283,9 @@ public sealed partial class PosViewModel : ObservableObject
         OnPropertyChanged(nameof(WalkInCustomerText));
         OnPropertyChanged(nameof(PaymentCustomerText));
         OnPropertyChanged(nameof(SearchResultsTitle));
+        OnPropertyChanged(nameof(PreviousPageLabel));
+        OnPropertyChanged(nameof(NextPageLabel));
+        OnPropertyChanged(nameof(GridPageLabel));
         OnPropertyChanged(nameof(AvailableMedicinesTitle));
         OnPropertyChanged(nameof(WalkInAdjustmentLabel));
         OnPropertyChanged(nameof(OriginalInvoiceTotalText));
@@ -358,6 +375,7 @@ public sealed partial class PosViewModel : ObservableObject
 
     private void ApplyPosSettings(PosSettings settings)
     {
+        ResetGridPaging();
         _showAvailableMedicines = settings.ShowAvailableMedicines;
         OnPropertyChanged(nameof(ShowAvailableMedicines));
         OnPropertyChanged(nameof(AvailableMedicinesTitle));
@@ -482,6 +500,7 @@ public sealed partial class PosViewModel : ObservableObject
 
     partial void OnSearchTextChanged(string value)
     {
+        ResetGridPaging();
         SearchCommand.NotifyCanExecuteChanged();
 
         if (_suppressSearchTextChanged)
@@ -547,15 +566,18 @@ public sealed partial class PosViewModel : ObservableObject
 
     private async Task SearchProductsCoreAsync(
         string query,
-        bool autoAddExactBarcode)
+        bool autoAddExactBarcode,
+        int offset = 0)
     {
         if (SelectedLocation is null || (string.IsNullOrWhiteSpace(query) && !_showAvailableMedicines))
         {
             return;
         }
 
+        if (offset < 0 || offset > 100000 || (offset > 0 && !_showAvailableMedicines)) return;
         var locationId = SelectedLocation.Id;
         var generation = ++_searchGeneration;
+        ResetGridPaging();
         IsSearching = true;
 
         try
@@ -564,8 +586,9 @@ public sealed partial class PosViewModel : ObservableObject
                 new PosProductSearchFilter(
                     query,
                     locationId,
-                    _showAvailableMedicines ? 30 : 20,
-                    _showAvailableMedicines));
+                    _showAvailableMedicines ? GridPageSize + 1 : 20,
+                    _showAvailableMedicines,
+                    offset));
 
             if (generation != _searchGeneration || SelectedLocation?.Id != locationId)
             {
@@ -599,7 +622,15 @@ public sealed partial class PosViewModel : ObservableObject
             }
 
             SearchResults.Clear();
-            foreach (var item in results)
+            if (_showAvailableMedicines)
+            {
+                _gridOffset = offset;
+                _gridHasNext = results.Count > GridPageSize;
+                _gridQuery = query;
+                _gridLocation = locationId;
+                OnPropertyChanged(nameof(GridPageLabel));
+            }
+            foreach (var item in results.Take(_showAvailableMedicines ? GridPageSize : 20))
             {
                 SearchResults.Add(item);
             }
@@ -1448,6 +1479,7 @@ public sealed partial class PosViewModel : ObservableObject
 
     private void ClearSearchDraft()
     {
+        ResetGridPaging();
         _suppressSearchTextChanged = true;
         try
         {
@@ -1504,11 +1536,30 @@ public sealed partial class PosViewModel : ObservableObject
         NotifyCommands();
     }
 
+    private void ResetGridPaging()
+    {
+        _gridOffset = 0;
+        _gridHasNext = false;
+        _gridQuery = null;
+        _gridLocation = null;
+        OnPropertyChanged(nameof(GridPageLabel));
+        PreviousGridPageCommand?.NotifyCanExecuteChanged();
+        NextGridPageCommand?.NotifyCanExecuteChanged();
+    }
+
+    partial void OnIsSearchingChanged(bool value)
+    {
+        PreviousGridPageCommand?.NotifyCanExecuteChanged();
+        NextGridPageCommand?.NotifyCanExecuteChanged();
+    }
+
     private void NotifyCommands()
     {
         LoadCommand.NotifyCanExecuteChanged();
         FocusCustomerCommand.NotifyCanExecuteChanged();
         SearchCommand.NotifyCanExecuteChanged();
+        PreviousGridPageCommand.NotifyCanExecuteChanged();
+        NextGridPageCommand.NotifyCanExecuteChanged();
         AddSearchResultCommand.NotifyCanExecuteChanged();
         AddToCartCommand.NotifyCanExecuteChanged();
         RemoveFromCartCommand.NotifyCanExecuteChanged();
