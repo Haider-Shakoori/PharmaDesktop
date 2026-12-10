@@ -4,7 +4,7 @@ name: Licensing v2 compile-only Windows rehearsal
 # supplied, and no binaries or test-key packages are uploaded.
 on:
   push:
-    branches: [feat/licensing-v2-desktop-baseline]
+    branches: [feat/licensing-v2-desktop-baseline, feat/desktop-release-reconciliation-20261209]
     paths:
       - '.github/workflows/licensing-v2-package-rehearsal.yml'
   workflow_dispatch:
@@ -14,13 +14,15 @@ permissions:
 
 jobs:
   package:
-    if: github.ref == 'refs/heads/feat/licensing-v2-desktop-baseline'
+    if: github.ref == 'refs/heads/feat/licensing-v2-desktop-baseline' || github.ref == 'refs/heads/feat/desktop-release-reconciliation-20261209'
     runs-on: windows-2025
     timeout-minutes: 60
     env:
       DARMALTOON_SIGNING_PFX_BASE64: ''
       DARMALTOON_SIGNING_PFX_PASSWORD: ''
       DARMALTOON_SIGNING_CERT_THUMBPRINT: ''
+      DARMALTOON_SIGNING_CERT_SHA256: ''
+      DARMALTOON_CONNECTED_SIGNING_PUBLIC_KEY_B64: ''
       DARMALTOON_RELEASE_MINIMUM_VERSION: '0.0.1'
       INNO_SETUP_LICENSE_KEY: ''
     steps:
@@ -44,8 +46,12 @@ jobs:
           $out = 'artifacts/licensing-compile-only'
           $manifest = Get-Content (Join-Path $out 'release-manifest.json') -Raw | ConvertFrom-Json
           if ($manifest.version -ne '0.0.1' -or $manifest.self_contained -ne $true -or @($manifest.artifacts).Count -ne 6) { throw 'Incorrect compile-only manifest' }
+          if ($manifest.production_ready -ne $false -or $manifest.authenticode_required -ne $false -or $manifest.connected_online_only -ne $false) { throw 'Rehearsal must not represent a production release' }
           $installers = @(Get-ChildItem $out -Filter '*Setup*.exe')
           if ($installers.Count -ne 3) { throw 'Expected all three deployment packages' }
+          foreach ($mode in @('Standalone', 'MainServer', 'ClientTerminal')) {
+            if (-not (Test-Path (Join-Path $out "Darmaltoon-$mode-Setup-0.0.1-win-x64.exe"))) { throw "Missing $mode rehearsal installer" }
+          }
           foreach ($installer in $installers) {
             if ((Get-AuthenticodeSignature -LiteralPath $installer.FullName).Status -ne 'NotSigned') { throw 'Expected an unsigned rehearsal installer' }
           }
