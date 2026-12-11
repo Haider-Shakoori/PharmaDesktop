@@ -45,7 +45,15 @@ internal static class Program
         Directory.CreateDirectory(Path.GetDirectoryName(output)!);
         if (mode == "checkout-probe")
         {
-            RunCheckoutProbe(output);
+            try
+            {
+                RunCheckoutProbe(output);
+            }
+            catch (Exception exception)
+            {
+                Console.Error.WriteLine(exception);
+                Environment.ExitCode = 1;
+            }
             return;
         }
         var now = new DateTimeOffset(2026, 10, 1, 6, 0, 0, TimeSpan.Zero);
@@ -516,6 +524,7 @@ internal static class Program
     private static void RunCheckoutProbe(string output)
     {
         // This is a test-only executable: never boot the installed app or contact a licensing server.
+        Console.WriteLine("QA: construct fixture");
         var root = Path.Combine(Path.GetTempPath(), "darmaltoon-wpf-qa", Guid.NewGuid().ToString("N"));
         var now = DateTimeOffset.UtcNow;
         var session = new FakeSession(now);
@@ -530,11 +539,13 @@ internal static class Program
         var app = new App { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         app.InitializeComponent();
         Exception? error = null;
+        Console.WriteLine("QA: WPF application resources initialized");
         var frame = new DispatcherFrame();
         app.Dispatcher.BeginInvoke(new Action(async () =>
         {
             try
             {
+                Console.WriteLine("QA: initialize local database");
                 await provider.GetRequiredService<ILocalDatabaseInitializer>()
                     .InitializeAsync(session.Current!.TenantId);
                 var medicine = await provider.GetRequiredService<IMedicineCatalogService>().CreateAsync(
@@ -548,6 +559,7 @@ internal static class Program
                     medicine, location.Id, "QA-WPF-LOT", null,
                     DateOnly.FromDateTime(now.UtcDateTime.AddYears(2)), 5m, 4m, 10m, null));
 
+                Console.WriteLine("QA: seeded stock; load POS");
                 var pos = provider.GetRequiredService<IPosService>();
                 var vm = new PosViewModel(pos, permissions, new FakeClock(now),
                     new FakeReceiptPrinter(), new PosSettingsStore());
@@ -565,6 +577,7 @@ internal static class Program
                 vm.Payments.Add(new PosPaymentDraftViewModel("bank", 6m, null));
                 vm.PrintInvoiceAfterPayment = false;
 
+                Console.WriteLine("QA: show payment dialog");
                 var payment = new PaymentWindow(vm) { Width = 720, Height = 760 };
                 var closed = false;
                 payment.Closed += (_, _) => closed = true;
@@ -578,12 +591,14 @@ internal static class Program
                 var peer = new ButtonAutomationPeer(button);
                 var invoke = peer.GetPattern(PatternInterface.Invoke) as IInvokeProvider
                     ?? throw new InvalidOperationException("Checkout button cannot be invoked.");
+                Console.WriteLine("QA: invoke checkout");
                 invoke.Invoke();
                 await app.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
                 var completion = vm.CheckoutCommand.ExecutionTask
                     ?? throw new InvalidOperationException("Invoking checkout did not start its command.");
                 await completion.WaitAsync(TimeSpan.FromSeconds(30));
 
+                Console.WriteLine("QA: checkout command returned");
                 var list = await pos.SearchSalesAsync(new SaleSearchFilter());
                 var sale = list.Count == 1 ? await pos.GetSaleAsync(list[0].Id) : null;
                 if (!closed || vm.Cart.Count != 0 || sale is not null && !(vm.StatusMessage?.Contains(sale.Sale.SaleNumber, StringComparison.Ordinal) ?? false) ||
@@ -597,6 +612,7 @@ internal static class Program
                 if (batches.Single(x => x.BatchNumber == "QA-WPF-LOT").AvailableQuantity != 4m)
                     throw new InvalidOperationException("Checkout did not deduct exactly one unit.");
 
+                Console.WriteLine("QA: render receipt");
                 var receipt = new ReceiptPreviewWindow(sale, new SaleReceiptPrinter()) { Width = 920, Height = 780 };
                 receipt.Show();
                 receipt.UpdateLayout();
@@ -615,7 +631,9 @@ internal static class Program
             }
         }));
         // Pump WPF bindings without calling App.Run() and triggering production startup.
+        Console.WriteLine("QA: enter dispatcher loop");
         Dispatcher.PushFrame(frame);
+        Console.WriteLine("QA: leave dispatcher loop");
         app.Shutdown();
         if (error is not null)
             throw new InvalidOperationException("Synthetic WPF checkout failed.", error);
