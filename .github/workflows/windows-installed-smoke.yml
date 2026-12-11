@@ -1,10 +1,11 @@
-name: Windows standalone installed smoke
+name: Windows standalone and POS QA
 
 on:
   push:
     branches: [ci/windows-installed-smoke-20261211]
     paths:
       - '.github/workflows/windows-installed-smoke.yml'
+      - 'tests/**'
 
 permissions:
   contents: read
@@ -81,16 +82,21 @@ jobs:
           try {
             New-NetFirewallRule -DisplayName $guard -Direction Outbound -Action Block -Profile Any -Program $exe | Out-Null
             New-NetFirewallRule -DisplayName $guard -Direction Outbound -Action Block -Profile Any -Program $updater | Out-Null
-            $proc = Start-Process -FilePath $exe -WorkingDirectory $target -PassThru
-            $opened = $false
-            for ($i = 0; $i -lt 40; $i++) {
-              Start-Sleep -Seconds 1
-              $proc.Refresh()
-              if ($proc.HasExited) { throw "Desktop exited before showing a window, exit $($proc.ExitCode)" }
-              if ($proc.MainWindowHandle -ne [IntPtr]::Zero) { $opened = $true; break }
+            foreach ($launch in 1..2) {
+              $proc = Start-Process -FilePath $exe -WorkingDirectory $target -PassThru
+              $opened = $false
+              for ($i = 0; $i -lt 40; $i++) {
+                Start-Sleep -Seconds 1
+                $proc.Refresh()
+                if ($proc.HasExited) { throw "Desktop launch $launch exited before showing a window, exit $($proc.ExitCode)" }
+                if ($proc.MainWindowHandle -ne [IntPtr]::Zero) { $opened = $true; break }
+              }
+              if (-not $opened) { throw "Desktop launch $launch did not open a window within 40 seconds" }
+              if (-not $proc.CloseMainWindow()) { throw "Desktop launch $launch did not accept a normal close request" }
+              if (-not $proc.WaitForExit(20000)) { throw "Desktop launch $launch did not exit after a normal close request" }
+              if ($proc.ExitCode -ne 0) { throw "Desktop launch $launch closed with exit $($proc.ExitCode)" }
             }
-            if (-not $opened) { throw 'No top-level desktop window observed within 40 seconds' }
-            Add-Content $env:GITHUB_STEP_SUMMARY '- Installed WPF process opened a window while outbound traffic was blocked. No license or customer account entered.'
+            Add-Content $env:GITHUB_STEP_SUMMARY '- Installed WPF app opened and closed twice with app and updater outbound traffic blocked. Activation was not tested.'
           } finally {
             if ($proc -and -not $proc.HasExited) { Stop-Process -Id $proc.Id -Force }
             Remove-NetFirewallRule -DisplayName $guard -ErrorAction SilentlyContinue
@@ -98,3 +104,26 @@ jobs:
             if ($uninstall.ExitCode -ne 0 -or (Test-Path -LiteralPath $exe)) { throw 'Uninstall verification failed' }
             Add-Content $env:GITHUB_STEP_SUMMARY '- Uninstall passed. No binaries published. Activation, workflow UX, LAN, sync and printing are out of scope.'
           }
+
+  windows-regression:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Synthetic split-tender checkout and SQLite reopen
+        shell: pwsh
+        run: |
+          dotnet test tests/BusinessOS.Pharmacy.IntegrationTests/BusinessOS.Pharmacy.IntegrationTests.csproj -c Release --filter "FullyQualifiedName=BusinessOS.Pharmacy.IntegrationTests.Persistence.PosSalesTests.Split_tender_checkout_persists_and_replays_once_after_database_reopen" --logger "trx;LogFileName=checkout-reopen.trx" --results-directory "${{ runner.temp }}/darmaltoon-checkout-results"
+          if ($LASTEXITCODE -ne 0) { throw 'Checkout and database reopen test failed' }
+          [xml]$result = Get-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'darmaltoon-checkout-results/checkout-reopen.trx') -Raw
+          if ($result.TestRun.ResultSummary.Counters.passed -ne '1') { throw 'Expected exactly one checkout acceptance test to pass' }
+          Add-Content $env:GITHUB_STEP_SUMMARY '- Synthetic split tender, persistent sale and payments, idempotent replay, and stock reconciliation passed after SQLite reopen. This is a service/SQLite test, not a POS UI checkout.'
+      - name: Windows unit regression
+        run: dotnet test tests/BusinessOS.Pharmacy.UnitTests/BusinessOS.Pharmacy.UnitTests.csproj -c Release --verbosity minimal
+      - name: Windows integration regression
+        run: dotnet test tests/BusinessOS.Pharmacy.IntegrationTests/BusinessOS.Pharmacy.IntegrationTests.csproj -c Release --no-build --verbosity minimal
