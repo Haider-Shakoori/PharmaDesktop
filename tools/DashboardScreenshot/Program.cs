@@ -538,7 +538,6 @@ internal static class Program
 
         var app = new App { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         app.InitializeComponent();
-        Exception? error = null;
         Console.WriteLine("QA: WPF application resources initialized");
         var frame = new DispatcherFrame();
         app.Dispatcher.BeginInvoke(new Action(async () =>
@@ -636,23 +635,22 @@ internal static class Program
                 var receiptOutput = Path.Combine(Path.GetDirectoryName(output)!, "checkout-receipt.png");
                 CaptureVisual(viewer, receiptOutput, 440, 540);
                 Console.WriteLine("QA: validated and rendered the real receipt document without querying a printer or spooler.");
+                // The runner can hang unwinding its WPF dispatcher after all assertions.
+                // This probe is a disposable process; installed-app shutdown is tested separately.
+                Console.Out.Flush();
+                Environment.Exit(0);
             }
             catch (Exception exception)
             {
-                error = exception;
-            }
-            finally
-            {
-                frame.Continue = false;
+                Console.Error.WriteLine(exception);
+                Console.Error.Flush();
+                Environment.Exit(1);
             }
         }));
         // Pump WPF bindings without calling App.Run() and triggering production startup.
         Console.WriteLine("QA: enter dispatcher loop");
         Dispatcher.PushFrame(frame);
-        Console.WriteLine("QA: leave dispatcher loop");
-        app.Shutdown();
-        if (error is not null)
-            throw new InvalidOperationException("Synthetic WPF checkout failed.", error);
+        throw new InvalidOperationException("WPF probe exited its dispatcher before completing.");
     }
 
     private static Button? FindCheckoutButton(DependencyObject node, ICommand command)
