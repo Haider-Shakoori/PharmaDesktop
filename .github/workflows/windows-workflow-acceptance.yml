@@ -31,13 +31,26 @@ jobs:
           $out = Join-Path $env:RUNNER_TEMP 'darmaltoon-wpf-evidence'
           New-Item -ItemType Directory -Path $out -Force | Out-Null
           if (@(Get-NetFirewallProfile | Where-Object { $_.Enabled -ne $true }).Count -ne 0) { throw 'A required firewall profile is disabled.' }
+          function Invoke-QaProbe([string]$name, [string]$fileName) {
+            $png = Join-Path $out $fileName
+            $stdout = Join-Path $env:RUNNER_TEMP "$name.stdout.log"
+            $stderr = Join-Path $env:RUNNER_TEMP "$name.stderr.log"
+            $probe = Start-Process -FilePath $exe -ArgumentList @('"' + $png + '"', $name) -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
+            $finished = $probe.WaitForExit(90000)
+            if (-not $finished) {
+              Stop-Process -Id $probe.Id -Force -ErrorAction SilentlyContinue
+              $probe.WaitForExit(5000) | Out-Null
+            }
+            if (Test-Path -LiteralPath $stdout) { Get-Content -LiteralPath $stdout }
+            if (Test-Path -LiteralPath $stderr) { Get-Content -LiteralPath $stderr }
+            if (-not $finished) { throw "$name timed out after 90 seconds." }
+            if ($probe.ExitCode -ne 0) { throw "$name failed with exit code $($probe.ExitCode)." }
+          }
           $rule = 'Darmaltoon synthetic WPF outbound block'
           try {
             New-NetFirewallRule -DisplayName $rule -Direction Outbound -Action Block -Profile Any -Program $exe | Out-Null
-            & $exe (Join-Path $out 'checkout-dialog.png') checkout-probe
-            if ($LASTEXITCODE -ne 0) { throw 'WPF checkout probe failed.' }
-            & $exe (Join-Path $out 'barcode-label.png') barcode-label
-            if ($LASTEXITCODE -ne 0) { throw 'WPF barcode preview failed.' }
+            Invoke-QaProbe 'checkout-probe' 'checkout-dialog.png'
+            Invoke-QaProbe 'barcode-label' 'barcode-label.png'
             foreach ($name in 'checkout-dialog.png','checkout-receipt.png','barcode-label.png') {
               $file = Get-Item -LiteralPath (Join-Path $out $name)
               if ($file.Length -lt 1000) { throw "Preview output unexpectedly small: $name" }
