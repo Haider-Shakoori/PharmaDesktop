@@ -612,14 +612,30 @@ internal static class Program
                 if (batches.Single(x => x.BatchNumber == "QA-WPF-LOT").AvailableQuantity != 4m)
                     throw new InvalidOperationException("Checkout did not deduct exactly one unit.");
 
-                Console.WriteLine("QA: render receipt");
-                var receipt = new ReceiptPreviewWindow(sale, new SaleReceiptPrinter()) { Width = 920, Height = 780 };
-                receipt.Show();
-                receipt.UpdateLayout();
+                Console.WriteLine("QA: WPF button saved one split-tender sale and deducted exactly one unit.");
+                // The full workstation preview enumerates print queues. Exercise the same
+                // production document builder and WPF viewer without contacting the runner spooler.
+                var receipt = new SaleReceiptPrinter().CreateDocument(sale, 390d);
+                var receiptText = new System.Windows.Documents.TextRange(receipt.ContentStart, receipt.ContentEnd).Text;
+                if (!receiptText.Contains(sale.Sale.SaleNumber, StringComparison.Ordinal) ||
+                    !receiptText.Contains("Synthetic QA tablet", StringComparison.Ordinal) ||
+                    !receiptText.Contains("CASH", StringComparison.Ordinal) ||
+                    !receiptText.Contains("BANK", StringComparison.Ordinal))
+                    throw new InvalidOperationException("Receipt document omitted the invoice, item, or payments.");
+                var viewer = new FlowDocumentScrollViewer
+                {
+                    Document = receipt,
+                    Width = 440,
+                    Height = 540,
+                    Background = Brushes.White,
+                    IsToolBarVisible = false,
+                    VerticalScrollBarVisibility = ScrollBarVisibility.Hidden,
+                };
+                viewer.Measure(new Size(440, 540));
+                viewer.Arrange(new Rect(0, 0, 440, 540));
                 var receiptOutput = Path.Combine(Path.GetDirectoryName(output)!, "checkout-receipt.png");
-                CaptureVisual((FrameworkElement)receipt.Content, receiptOutput);
-                receipt.Close();
-                Console.WriteLine("WPF checkout button, split tender, one persisted sale, stock deduction, and receipt preview passed.");
+                CaptureVisual(viewer, receiptOutput, 440, 540);
+                Console.WriteLine("QA: validated and rendered the real receipt document without querying a printer or spooler.");
             }
             catch (Exception exception)
             {
