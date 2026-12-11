@@ -1,3 +1,13 @@
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
+using System.Windows.Controls;
+using System.Windows.Threading;
+using BusinessOS.Pharmacy.Application.Abstractions.Inventory;
+using BusinessOS.Pharmacy.Application.Abstractions.Medicines;
+using BusinessOS.Pharmacy.Application.Abstractions.Persistence;
+using BusinessOS.Pharmacy.Infrastructure;
+using BusinessOS.Pharmacy.Infrastructure.Storage;
+using BusinessOS.Pharmacy.Persistence;
 using System.IO;
 using System.Collections.ObjectModel;
 using System.Text.Json;
@@ -33,6 +43,11 @@ internal static class Program
         var output = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.GetFullPath("dashboard-real.png");
         var mode = args.Length > 1 ? args[1].Trim().ToLowerInvariant() : "dashboard";
         Directory.CreateDirectory(Path.GetDirectoryName(output)!);
+        if (mode == "checkout-probe")
+        {
+            RunCheckoutProbe(output);
+            return;
+        }
         var now = new DateTimeOffset(2026, 10, 1, 6, 0, 0, TimeSpan.Zero);
         var clock = new FakeClock(now);
         var permissions = new AllowAllPermissions();
@@ -496,6 +511,127 @@ internal static class Program
         Assert(reloaded.Theme == "Classic", "persistence: Classic roundtrip");
 
         Console.WriteLine("Theme probe finished successfully.");
+    }
+
+    private static void RunCheckoutProbe(string output)
+    {
+        // This is a test-only executable: never boot the installed app or contact a licensing server.
+        var root = Path.Combine(Path.GetTempPath(), "darmaltoon-wpf-qa", Guid.NewGuid().ToString("N"));
+        var now = DateTimeOffset.UtcNow;
+        var session = new FakeSession(now);
+        var permissions = new AllowAllPermissions();
+        var services = new ServiceCollection();
+        services.AddBusinessOSInfrastructure(new ApplicationPaths(root));
+        services.AddSingleton<IUserSessionService>(session);
+        services.AddSingleton<IPermissionAuthorizer>(permissions);
+        services.AddBusinessOSPersistence();
+        using var provider = services.BuildServiceProvider(validateScopes: true);
+
+        var app = new App { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        app.InitializeComponent();
+        Exception? error = null;
+        var frame = new DispatcherFrame();
+        app.Dispatcher.BeginInvoke(new Action(async () =>
+        {
+            try
+            {
+                await provider.GetRequiredService<ILocalDatabaseInitializer>()
+                    .InitializeAsync(session.Current!.TenantId);
+                var medicine = await provider.GetRequiredService<IMedicineCatalogService>().CreateAsync(
+                    new SaveMedicineRequest(null, null, "QA-WPF-001", null,
+                        "Synthetic QA tablet", null, "10 mg", "tablet", "pack", "tablet", 10m, 0m,
+                        false, true, true, true, null));
+                var inventory = provider.GetRequiredService<IInventoryService>();
+                await inventory.EnsureDefaultsAsync();
+                var location = (await inventory.GetReferenceDataAsync()).Locations.Single();
+                await inventory.CreateOpeningStockAsync(new CreateOpeningStockRequest(
+                    medicine, location.Id, "QA-WPF-LOT", null,
+                    DateOnly.FromDateTime(now.UtcDateTime.AddYears(2)), 5m, 4m, 10m, null));
+
+                var pos = provider.GetRequiredService<IPosService>();
+                var vm = new PosViewModel(pos, permissions, new FakeClock(now),
+                    new FakeReceiptPrinter(), new PosSettingsStore());
+                await vm.LoadAsync();
+                vm.SelectedLocation = vm.StockLocations.Single();
+                vm.SearchText = "Synthetic QA tablet";
+                await vm.SearchCommand.ExecuteAsync(null);
+                vm.SelectedProduct = vm.SearchResults.Single(x => x.Id == medicine);
+                vm.AddToCartCommand.Execute(null);
+                if (vm.Cart.Count != 1 || vm.EstimatedGrandTotal != 10m)
+                    throw new InvalidOperationException("Expected one synthetic item at 10 AFN.");
+
+                vm.Payments.Clear();
+                vm.Payments.Add(new PosPaymentDraftViewModel("cash", 4m, null));
+                vm.Payments.Add(new PosPaymentDraftViewModel("bank", 6m, null));
+                vm.PrintInvoiceAfterPayment = false;
+
+                var payment = new PaymentWindow(vm) { Width = 720, Height = 760 };
+                var closed = false;
+                payment.Closed += (_, _) => closed = true;
+                payment.Show();
+                payment.UpdateLayout();
+                CaptureVisual((FrameworkElement)payment.Content, output);
+                var button = FindCheckoutButton(payment, vm.CheckoutCommand)
+                    ?? throw new InvalidOperationException("The real checkout button binding was not found.");
+                if (!button.IsEnabled)
+                    throw new InvalidOperationException("The checkout button is disabled for a fully paid sale.");
+                var peer = new ButtonAutomationPeer(button);
+                var invoke = peer.GetPattern(PatternInterface.Invoke) as IInvokeProvider
+                    ?? throw new InvalidOperationException("Checkout button cannot be invoked.");
+                invoke.Invoke();
+                await app.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+                var completion = vm.CheckoutCommand.ExecutionTask
+                    ?? throw new InvalidOperationException("Invoking checkout did not start its command.");
+                await completion.WaitAsync(TimeSpan.FromSeconds(30));
+
+                var list = await pos.SearchSalesAsync(new SaleSearchFilter());
+                var sale = list.Count == 1 ? await pos.GetSaleAsync(list[0].Id) : null;
+                if (!closed || vm.Cart.Count != 0 || sale is not null && !(vm.StatusMessage?.Contains(sale.Sale.SaleNumber, StringComparison.Ordinal) ?? false) ||
+                    sale is null || sale.Sale.GrandTotal != 10m || sale.Sale.PaidTotal != 10m ||
+                    sale.Sale.DueTotal != 0m || sale.Lines.Single().MedicineId != medicine ||
+                    sale.Payments.Count != 2 || sale.Payments.Single(x => x.Method == "cash").Amount != 4m ||
+                    sale.Payments.Single(x => x.Method == "bank").Amount != 6m)
+                    throw new InvalidOperationException("Checkout did not close the dialog and persist exactly one settled split-tender sale.");
+
+                var batches = await inventory.SearchBatchesAsync(new InventoryBatchFilter(StockLocationId: location.Id));
+                if (batches.Single(x => x.BatchNumber == "QA-WPF-LOT").AvailableQuantity != 4m)
+                    throw new InvalidOperationException("Checkout did not deduct exactly one unit.");
+
+                var receipt = new ReceiptPreviewWindow(sale, new SaleReceiptPrinter()) { Width = 920, Height = 780 };
+                receipt.Show();
+                receipt.UpdateLayout();
+                var receiptOutput = Path.Combine(Path.GetDirectoryName(output)!, "checkout-receipt.png");
+                CaptureVisual((FrameworkElement)receipt.Content, receiptOutput);
+                receipt.Close();
+                Console.WriteLine("WPF checkout button, split tender, one persisted sale, stock deduction, and receipt preview passed.");
+            }
+            catch (Exception exception)
+            {
+                error = exception;
+            }
+            finally
+            {
+                frame.Continue = false;
+            }
+        }));
+        // Pump WPF bindings without calling App.Run() and triggering production startup.
+        Dispatcher.PushFrame(frame);
+        app.Shutdown();
+        if (error is not null)
+            throw new InvalidOperationException("Synthetic WPF checkout failed.", error);
+    }
+
+    private static Button? FindCheckoutButton(DependencyObject node, ICommand command)
+    {
+        if (node is Button button && ReferenceEquals(button.Command, command))
+            return button;
+        for (var index = 0; index < VisualTreeHelper.GetChildrenCount(node); index++)
+        {
+            var match = FindCheckoutButton(VisualTreeHelper.GetChild(node, index), command);
+            if (match is not null)
+                return match;
+        }
+        return null;
     }
 
     private static (int Width, int Height) CaptureVisual(
