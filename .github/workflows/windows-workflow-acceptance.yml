@@ -1,0 +1,79 @@
+name: Windows workflow acceptance
+
+on:
+  push:
+    branches: [ci/windows-installed-smoke-20261211]
+    paths:
+      - '.github/workflows/windows-workflow-acceptance.yml'
+      - 'tools/DashboardScreenshot/**'
+
+permissions:
+  contents: read
+
+jobs:
+  wpf-checkout-and-print-preview:
+    runs-on: windows-2025
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build WPF test harness
+        run: dotnet build tools/DashboardScreenshot/DashboardScreenshot.csproj -c Release
+      - name: Invoke checkout and render synthetic receipt and barcode previews
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = (Resolve-Path 'tools/DashboardScreenshot/bin/Release/net10.0-windows/DashboardScreenshot.exe').Path
+          $out = Join-Path $env:RUNNER_TEMP 'darmaltoon-wpf-evidence'
+          New-Item -ItemType Directory -Path $out -Force | Out-Null
+          if (@(Get-NetFirewallProfile | Where-Object { $_.Enabled -ne $true }).Count -ne 0) { throw 'A required firewall profile is disabled.' }
+          $rule = 'Darmaltoon synthetic WPF outbound block'
+          try {
+            New-NetFirewallRule -DisplayName $rule -Direction Outbound -Action Block -Profile Any -Program $exe | Out-Null
+            & $exe (Join-Path $out 'checkout-dialog.png') checkout-probe
+            if ($LASTEXITCODE -ne 0) { throw 'WPF checkout probe failed.' }
+            & $exe (Join-Path $out 'barcode-label.png') barcode-label
+            if ($LASTEXITCODE -ne 0) { throw 'WPF barcode preview failed.' }
+            foreach ($name in 'checkout-dialog.png','checkout-receipt.png','barcode-label.png') {
+              $file = Get-Item -LiteralPath (Join-Path $out $name)
+              if ($file.Length -lt 1000) { throw "Preview output unexpectedly small: $name" }
+            }
+          } finally {
+            Remove-NetFirewallRule -DisplayName $rule -ErrorAction SilentlyContinue
+          }
+      - name: Upload synthetic preview images
+        uses: actions/upload-artifact@v4
+        with:
+          name: Darmaltoon-Windows-synthetic-previews
+          path: ${{ runner.temp }}/darmaltoon-wpf-evidence/*.png
+          retention-days: 7
+          if-no-files-found: error
+
+  licensing-sync-and-lan-fixtures:
+    runs-on: windows-2025
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: License activation protocol, signed lease, protected Windows storage, and sync transport fixtures
+        shell: pwsh
+        run: |
+          dotnet test tests/BusinessOS.Pharmacy.UnitTests/BusinessOS.Pharmacy.UnitTests.csproj -c Release --filter "FullyQualifiedName~.Licensing.|FullyQualifiedName~.Sync." --logger "trx;LogFileName=licensing-sync.trx" --results-directory "$env:RUNNER_TEMP/fixture-results"
+          if ($LASTEXITCODE -ne 0) { throw 'Licensing or sync fixture failed.' }
+          [xml]$result = Get-Content -LiteralPath "$env:RUNNER_TEMP/fixture-results/licensing-sync.trx" -Raw
+          if ([int]$result.TestRun.ResultSummary.Counters.passed -lt 1) { throw 'No licensing or sync tests passed.' }
+      - name: LAN pairing and sessions, plus SQLite sync application fixtures
+        shell: pwsh
+        run: |
+          dotnet test tests/BusinessOS.Pharmacy.IntegrationTests/BusinessOS.Pharmacy.IntegrationTests.csproj -c Release --filter "FullyQualifiedName~LanFoundationTests|FullyQualifiedName~CloudSyncApplyTests" --logger "trx;LogFileName=lan-sync.trx" --results-directory "$env:RUNNER_TEMP/fixture-results"
+          if ($LASTEXITCODE -ne 0) { throw 'LAN or sync application fixture failed.' }
+          [xml]$result = Get-Content -LiteralPath "$env:RUNNER_TEMP/fixture-results/lan-sync.trx" -Raw
+          if ([int]$result.TestRun.ResultSummary.Counters.passed -lt 1) { throw 'No LAN or sync application tests passed.' }
