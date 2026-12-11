@@ -735,6 +735,75 @@ public sealed class PosSalesTests
         }
     }
 
+    [Fact]
+    public async Task Split_tender_checkout_persists_and_replays_once_after_database_reopen()
+    {
+        var root = CreateTemporaryRoot();
+        try
+        {
+            PosCheckoutRequest request;
+            string saleId;
+            string medicineId;
+            Guid databaseId;
+            await using (var first = BuildProvider(root))
+            {
+                databaseId = (await first.GetRequiredService<ILocalDatabaseInitializer>()
+                    .InitializeAsync("tenant-pos")).DatabaseInstanceId;
+                Assert.NotEqual(Guid.Empty, databaseId);
+
+                medicineId = await CreateMedicineAsync(first, "QA-WIN-RESTART", "Synthetic QA tablet");
+                var inventory = first.GetRequiredService<IInventoryService>();
+                await inventory.EnsureDefaultsAsync();
+                var location = (await inventory.GetReferenceDataAsync()).Locations.Single();
+                await inventory.CreateOpeningStockAsync(new CreateOpeningStockRequest(
+                    medicineId, location.Id, "QA-WIN-LOT", null,
+                    DateOnly.FromDateTime(DateTime.UtcNow.AddYears(2)),
+                    5m, 4m, 10m, null));
+
+                request = new PosCheckoutRequest(
+                    location.Id, null, "qa-win-restart-checkout", "Synthetic Windows QA",
+                    null, null, null,
+                    [new PosCheckoutLineRequest(medicineId, 2m)],
+                    [new PosPaymentRequest("cash", 7m), new PosPaymentRequest("bank", 13m)]);
+                var posted = await first.GetRequiredService<IPosService>().CheckoutAsync(request);
+                saleId = posted.Sale.Id;
+                Assert.Equal(20m, posted.Sale.GrandTotal);
+                Assert.Equal(20m, posted.Sale.PaidTotal);
+                Assert.Equal(0m, posted.Sale.DueTotal);
+            }
+
+            // Close pooled connections before recreating all services against the same SQLite file.
+            SqliteConnection.ClearAllPools();
+            await using var reopened = BuildProvider(root);
+            var identity = await reopened.GetRequiredService<ILocalDatabaseInitializer>()
+                .InitializeAsync("tenant-pos");
+            Assert.Equal(databaseId, identity.DatabaseInstanceId);
+
+            var pos = reopened.GetRequiredService<IPosService>();
+            var persisted = Assert.IsType<SaleDetail>(await pos.GetSaleAsync(saleId));
+            Assert.Equal(2m, Assert.Single(persisted.Lines).Quantity);
+            Assert.Equal(medicineId, Assert.Single(persisted.Lines).MedicineId);
+            Assert.Equal(2, persisted.Payments.Count);
+            Assert.Equal(7m, Assert.Single(persisted.Payments, p => p.Method == "cash").Amount);
+            Assert.Equal(13m, Assert.Single(persisted.Payments, p => p.Method == "bank").Amount);
+
+            var replay = await pos.CheckoutAsync(request);
+            Assert.Equal(saleId, replay.Sale.Id);
+            Assert.Equal(saleId, Assert.Single(await pos.SearchSalesAsync(new SaleSearchFilter())).Id);
+            var finalSale = Assert.IsType<SaleDetail>(await pos.GetSaleAsync(saleId));
+            Assert.Equal(2, finalSale.Payments.Count);
+
+            var batches = await reopened.GetRequiredService<IInventoryService>()
+                .SearchBatchesAsync(new InventoryBatchFilter(StockLocationId: request.StockLocationId));
+            Assert.Equal(3m, Assert.Single(batches, b => b.BatchNumber == "QA-WIN-LOT").AvailableQuantity);
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            DeleteTemporaryRoot(root);
+        }
+    }
+
     private static async Task<string> CreateMedicineAsync(
         ServiceProvider provider,
         string code,
