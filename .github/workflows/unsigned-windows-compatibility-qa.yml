@@ -1,0 +1,82 @@
+name: Unsigned Windows compatibility QA
+on:
+  push:
+    branches: [ci/unsigned-windows-compatibility-qa-20261212]
+    paths: ['.github/workflows/unsigned-windows-compatibility-qa.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      DARMALTOON_SIGNING_PFX_BASE64: ''
+      DARMALTOON_SIGNING_PFX_PASSWORD: ''
+      DARMALTOON_SIGNING_CERT_THUMBPRINT: ''
+      DARMALTOON_SIGNING_CERT_SHA256: ''
+      DARMALTOON_CONNECTED_SIGNING_PUBLIC_KEY_B64: ''
+      DARMALTOON_RELEASE_PUBLIC_KEY_B64: ''
+      DARMALTOON_RELEASE_MINIMUM_VERSION: ''
+      INNO_SETUP_LICENSE_KEY: ''
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify existing licensing trust and run regression
+        shell: pwsh
+        run: |
+          $settings = Get-Content 'src/BusinessOS.Pharmacy.Desktop/appsettings.json' -Raw | ConvertFrom-Json
+          if ($settings.BusinessOS.Licensing.SigningPublicKey -cne 'gtxLpVaUH/6OJ2CfSw2z+8hmUE6vu18Veb5q0IuWH1Y=') { throw 'Existing licensing trust differs from independently checked production public key' }
+          dotnet test tests/BusinessOS.Pharmacy.UnitTests/BusinessOS.Pharmacy.UnitTests.csproj -c Release
+          if ($LASTEXITCODE -ne 0) { throw 'Unit regression failed' }
+          dotnet test tests/BusinessOS.Pharmacy.IntegrationTests/BusinessOS.Pharmacy.IntegrationTests.csproj -c Release
+          if ($LASTEXITCODE -ne 0) { throw 'Integration regression failed' }
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed' }
+      - name: Build unsigned compatibility installers
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # The established non-release-pinned packaging path retains the
+          # committed license and updater verification public keys.
+          ./scripts/build-windows-release.ps1 -Version '1.0.14' -OutputDirectory 'artifacts/compatibility-qa' -SkipDashboardScreenshot
+          $out = 'artifacts/compatibility-qa'
+          $manifest = Get-Content (Join-Path $out 'release-manifest.json') -Raw | ConvertFrom-Json
+          if ($manifest.version -ne '1.0.14' -or $manifest.production_ready -ne $false -or $manifest.release_pins_configured -ne $false -or $manifest.authenticode_required -ne $false -or $manifest.connected_online_only -ne $false) { throw 'Incorrect QA package configuration' }
+          $plain = Join-Path $env:RUNNER_TEMP 'qa-plain'
+          New-Item -ItemType Directory -Path $plain -Force | Out-Null
+          foreach ($mode in @('Standalone', 'MainServer', 'ClientTerminal')) {
+            $name = "Darmaltoon-$mode-Setup-1.0.14-win-x64.exe"
+            $file = Get-Item (Join-Path $out $name)
+            if ((Get-AuthenticodeSignature -LiteralPath $file.FullName).Status -ne 'NotSigned') { throw 'Expected unsigned installer' }
+            $entry = @($manifest.artifacts | Where-Object { $_.file -eq $name })
+            if ($entry.Count -ne 1 -or $file.Length -ne $entry[0].bytes -or (Get-FileHash $file.FullName -Algorithm SHA256).Hash -ne $entry[0].sha256) { throw 'Installer integrity mismatch' }
+            Copy-Item $file.FullName (Join-Path $plain $name)
+          }
+          Get-ChildItem $plain -Filter '*.exe' | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash)  $($_.Name)" } | Set-Content (Join-Path $plain 'SHA256SUMS.txt') -Encoding ascii
+          "Source: $env:GITHUB_SHA. Unsigned compatibility QA; existing license trust retained. Not an activated Licensing 2.0 release. No customer distribution." | Set-Content (Join-Path $plain 'README.txt')
+      - name: Encrypt packages before uploading
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check cryptography
+          if ($LASTEXITCODE -ne 0) { throw 'Encryption dependency installation failed' }
+          python tools/encrypt-qa-artifact.py (Join-Path $env:RUNNER_TEMP 'qa-plain') (Join-Path $env:RUNNER_TEMP 'qa-encrypted')
+          if ($LASTEXITCODE -ne 0) { throw 'QA artifact encryption failed' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Darmaltoon-Windows-1.0.14-unsigned-compatibility-QA-encrypted
+          path: ${{ runner.temp }}/qa-encrypted/
+          retention-days: 7
+          if-no-files-found: error
